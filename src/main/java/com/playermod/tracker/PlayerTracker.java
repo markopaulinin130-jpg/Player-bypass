@@ -2,7 +2,6 @@ package com.playermod.tracker;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.world.ClientWorld;
-import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.ChunkPos;
@@ -186,7 +185,7 @@ public class PlayerTracker {
     private void playSound(MinecraftClient client) {
         if (client.player != null && client.world != null) {
             client.player.playSound(SoundEvents.BLOCK_NOTE_BLOCK_PLING.value(),
-                    SoundCategory.PLAYERS, 1.0f, 1.5f);
+                    1.0f, 1.5f);
         }
     }
 
