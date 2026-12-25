@@ -133,8 +133,12 @@ public class PlayerESP {
         float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
         if (len > 0) { nx /= len; ny /= len; nz /= len; }
 
-        buf.vertex(matrix, (float) from.x, (float) from.y, (float) from.z).color(r, g, b, a).normal(nx, ny, nz);
-        buf.vertex(matrix, (float) to.x, (float) to.y, (float) to.z).color(r, g, b, a).normal(nx, ny, nz);
+        buf.vertex(matrix, (float) from.x, (float) from.y, (float) from.z)
+           .color(r, g, b, a)
+           .normal(matrices.peek(), nx, ny, nz);
+        buf.vertex(matrix, (float) to.x, (float) to.y, (float) to.z)
+           .color(r, g, b, a)
+           .normal(matrices.peek(), nx, ny, nz);
         matrices.pop();
     }
 
