@@ -2,6 +2,7 @@ package com.playermod;
 
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.render.PlayerESP;
+import com.playermod.render.InWorldRenderer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -20,6 +21,7 @@ public class PlayerMod implements ClientModInitializer {
     public static boolean enabled = false;
     private static final PlayerTracker tracker = new PlayerTracker();
     private static final PlayerESP esp = new PlayerESP();
+    private static final InWorldRenderer worldRenderer = new InWorldRenderer(tracker);
 
     private static final KeyMapping.Category PLAYERMOD_CATEGORY =
         KeyMapping.Category.register(Identifier.fromNamespaceAndPath("playermod", "playermod"));
@@ -45,6 +47,13 @@ public class PlayerMod implements ClientModInitializer {
 
         // Initialize chunk monitoring (event-based detection)
         tracker.init();
+
+        // Initialize in-world rendering (3D chunk outlines + floating text)
+        try {
+            worldRenderer.init();
+        } catch (Exception e) {
+            System.err.println("[PlayerBypass] World renderer failed: " + e.getMessage());
+        }
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (toggleKey.consumeClick()) {
