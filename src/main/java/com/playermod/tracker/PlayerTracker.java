@@ -16,9 +16,10 @@ public class PlayerTracker {
     private static final int SCAN_INTERVAL = 20;             // 1 sec scan interval
     private static final int TRIANGULATE_INTERVAL = 40;     // 2 sec
     private static final int CLUSTER_MERGE_DIST = 4;
-    private static final int MIN_CLUSTER_SIZE = 3;         // Need 3+ chunks clustered (was 1)
-    private static final int MIN_PERSIST_BEFORE_TRACK = 40;  // 2 sec before creating TrackedPlayer
-    private static final int MAX_TRACKED = 5;              // Max concurrent tracked players
+    private static final int MIN_CLUSTER_SIZE = 2;          // Need 2+ chunks clustered
+    private static final int MIN_PERSIST_BEFORE_TRACK = 100; // 5 sec before TrackedPlayer
+    private static final int MAX_TRACKED = 1;               // Only 1 tracked player at a time
+    private static final int SELF_IGNORE_RADIUS = 2;        // Ignore chunks within 2c of self
 
     private final ConcurrentHashMap<Integer, TrackedPlayer> tracked = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, PendingDetection> pending = new ConcurrentHashMap<>();
@@ -96,6 +97,12 @@ public class PlayerTracker {
             Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
             suspicious.addAll(polled);
         }
+
+        // FILTER OUT SELF — remove chunks within 2c of player (that's YOU, not a hidden player)
+        ChunkPos selfChunk = client.player.chunkPosition();
+        suspicious.removeIf(cp ->
+            Math.abs(cp.x() - selfChunk.x()) < SELF_IGNORE_RADIUS &&
+            Math.abs(cp.z() - selfChunk.z()) < SELF_IGNORE_RADIUS);
 
         // Packet/sound/timing only as SUPPLEMENTS, not standalone detections
         Set<ChunkPos> packetHints = PacketDetector.getInstance().drainAll();
@@ -190,8 +197,8 @@ public class PlayerTracker {
             // Must be seen for MIN_PERSIST_BEFORE_TRACK ticks
             if (age < MIN_PERSIST_BEFORE_TRACK) continue;
 
-            // Must have been seen 5+ times (not a one-off or brief)
-            if (pd.seenCount < 5) {
+            // Must have been seen 10+ times over 5+ seconds (real player stays = many sightings)
+            if (pd.seenCount < 10) {
                 // If old and not seen enough — fake, remove
                 if (age > MIN_PERSIST_BEFORE_TRACK * 5) {
                     it.remove();
@@ -199,9 +206,17 @@ public class PlayerTracker {
                 continue;
             }
 
+            // Already have max tracked — skip
+            if (tracked.size() >= MAX_TRACKED) continue;
+
             // Verify chunks still exist right now
             Set<ChunkPos> stillLoaded = new HashSet<>();
+            ChunkPos selfChunk = client.player != null ? client.player.chunkPosition() : null;
             for (ChunkPos cp : pd.chunks) {
+                // Skip self chunks
+                if (selfChunk != null &&
+                    Math.abs(cp.x() - selfChunk.x()) < SELF_IGNORE_RADIUS &&
+                    Math.abs(cp.z() - selfChunk.z()) < SELF_IGNORE_RADIUS) continue;
                 if (chunkMonitor.getSuspiciousChunks().contains(cp)) {
                     stillLoaded.add(cp);
                 }
@@ -213,7 +228,7 @@ public class PlayerTracker {
                 continue;
             }
 
-            // PROMOTED — create real TrackedPlayer
+            // PROMOTED — create real TrackedPlayer (max 1)
             TrackedPlayer tp = new TrackedPlayer(pd.id, stillLoaded, pd.firstSeen);
             tracked.put(pd.id, tp);
             it.remove();
