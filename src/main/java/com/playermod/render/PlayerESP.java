@@ -72,7 +72,7 @@ public class PlayerESP {
 
         int lines = 1;
         if (!players.isEmpty()) lines += players.size() * 3;
-        else if (chunkCount > 0) lines += maxShow + (chunkCount > maxShow ? 1 : 0);
+        else if (chunkCount > 0) lines += 1 + maxShow + (chunkCount > maxShow ? 1 : 0);
         else lines += 1;
         int totalH = lines * 10 + 6;
 
@@ -91,6 +91,8 @@ public class PlayerESP {
 
         // Only confirmed chunks shown
         if (chunkCount > 0 && players.isEmpty()) {
+            gfx.text(font, "chunk", x + 4, ty, GRAY, false);
+            ty += 10;
             for (int i = 0; i < maxShow; i++) {
                 ChunkPos cp = nearChunks.get(i);
                 int blockX = cp.x() * 16 + 8;
