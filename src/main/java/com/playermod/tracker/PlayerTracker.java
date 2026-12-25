@@ -55,21 +55,7 @@ public class PlayerTracker {
         // Promote pending detections that have persisted
         promotePending(client, tick);
 
-        // Suschunk notification in chat
-        int currentSus = chunkMonitor.getSuspiciousChunks().size();
-        if (currentSus > 0 && currentSus != lastNotifiedSusCount) {
-            lastNotifiedSusCount = currentSus;
-            for (ChunkPos cp : chunkMonitor.getSuspiciousChunks()) {
-                int bx = cp.x() * 16 + 8;
-                int bz = cp.z() * 16 + 8;
-                notify(client, "\u00a76[PlayerBypass] \u00a7esuschunk at \u00a7f" + bx + ", " + bz
-                        + " \u00a77- possible player underground");
-                break; // only notify newest
-            }
-        }
-        if (currentSus == 0) lastNotifiedSusCount = 0;
-
-        // Player notifications
+        // ONLY notify in chat when CONFIRMED player (not suschunks)
         for (TrackedPlayer tp : tracked.values()) {
             if (!tp.hasNotifiedNew()) {
                 tp.setNotifiedNew(true);
@@ -77,18 +63,18 @@ public class PlayerTracker {
                 if (tp.getEstimatedChunk() != null) {
                     int bx = tp.getEstimatedChunk().x() * 16 + 8;
                     int bz = tp.getEstimatedChunk().z() * 16 + 8;
-                    posInfo = " \u00a7fnear " + bx + ", " + bz;
+                    posInfo = " near " + bx + ", " + bz;
                 }
-                notify(client, "\u00a74[PlayerBypass] \u00a7cPlayer detected underground!" + posInfo);
+                notify(client, "\u00a74\u00a7l[PlayerBypass] \u00a7cPlayer underground!" + posInfo);
                 playSound(client);
             }
             if (tp.isPinpointed() && !tp.hasNotifiedPinpoint()) {
                 tp.setNotifiedPinpoint(true);
                 String posStr = "";
                 if (tp.getEstimatedPos() != null) {
-                    posStr = " \u00a7fat " + (int)tp.getEstimatedPos().x + ", " + (int)tp.getEstimatedPos().z;
+                    posStr = " at " + (int)tp.getEstimatedPos().x + ", " + (int)tp.getEstimatedPos().z;
                 }
-                notify(client, "\u00a74[PlayerBypass] \u00a7aPINPOINTED!" + posStr + " \u00a77- player is here!");
+                notify(client, "\u00a74\u00a7l[PlayerBypass] \u00a7a\u00a7lPINPOINTED!" + posStr);
                 playSound(client);
             }
         }

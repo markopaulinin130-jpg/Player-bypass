@@ -272,6 +272,14 @@ public class ChunkMonitor {
         debugConfirmedReal = 0;
     }
 
+    public long getChunkAge(ChunkPos cp, long currentTick) {
+        Long loadTime = suspiciousChunks.get(cp);
+        if (loadTime != null) return currentTick - loadTime;
+        ChunkRecord rec = chunkRecords.get(cp);
+        if (rec != null) return currentTick - rec.loadTick;
+        return 0;
+    }
+
     public int getDebugTotalLoaded() { return debugTotalLoaded; }
     public int getDebugSuspiciousCount() { return debugSuspiciousCount; }
     public int getLearnedViewDist() { return learnedViewDist; }

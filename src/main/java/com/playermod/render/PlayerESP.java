@@ -16,7 +16,7 @@ import java.util.Set;
 
 public class PlayerESP {
 
-    private static final int BG = 0xFF000000;         // CRNA pozadina
+    private static final int BG = 0xFF000000;
     private static final int BORDER_TOP = 0xFFFF6600;
     private static final int BORDER_SIDE = 0xFF222222;
     private static final int WHITE = 0xFFFFFFFF;
@@ -27,7 +27,12 @@ public class PlayerESP {
     private static final int GREEN = 0xFF55FF55;
     private static final int RED = 0xFFFF5555;
     private static final int YELLOW = 0xFFFFFF55;
-    private static final int SUSCHUNK_COLOR = 0xFFFF6633;
+
+    // Suschunk colors by age/state
+    private static final int SUS_NEW = 0xFFFFFF55;       // yellow - just found
+    private static final int SUS_PERSIST = 0xFFFF8800;    // orange - persisting
+    private static final int SUS_CONFIRMED = 0xFFFF3333;  // red - confirmed real
+    private static final int SUS_SOUND = 0xFFFF55FF;      // magenta - sound correlated
 
     private long lastScanTick = 0;
     private static final int SCAN_INTERVAL_TICKS = 200;
@@ -43,9 +48,10 @@ public class PlayerESP {
 
         int x = 3;
         int y = 3;
-        int w = 155;
+        int w = 160;
 
         Set<ChunkPos> susChunks = monitor.getSuspiciousChunks();
+        Set<ChunkPos> confirmedChunks = monitor.getConfirmedRealChunks();
         int susCount = susChunks.size();
 
         long elapsed = tick - lastScanTick;
@@ -61,7 +67,6 @@ public class PlayerESP {
         else lines += 1;
         int totalH = lines * 10 + 6;
 
-        // CRNA pozadina
         gfx.fill(x, y, x + w, y + 2, BORDER_TOP);
         gfx.fill(x, y + 2, x + w, y + totalH, BG);
         gfx.fill(x, y + 2, x + 1, y + totalH, BORDER_SIDE);
@@ -75,13 +80,31 @@ public class PlayerESP {
         gfx.text(font, scanTxt, x + w - font.width(scanTxt) - 4, ty, DARK, false);
         ty += 11;
 
-        // Suschunk list
+        // Suschunk list with COLORS
         if (susCount > 0 && players.isEmpty()) {
             for (int i = 0; i < maxChunks; i++) {
                 ChunkPos cp = chunkList.get(i);
                 int blockX = cp.x() * 16 + 8;
                 int blockZ = cp.z() * 16 + 8;
-                gfx.text(font, "suschunk " + blockX + ", " + blockZ, x + 4, ty, SUSCHUNK_COLOR, false);
+
+                // Pick color based on chunk state
+                int color;
+                if (confirmedChunks.contains(cp)) {
+                    color = SUS_CONFIRMED; // red = confirmed real player
+                } else {
+                    // Check age
+                    long age = monitor.getChunkAge(cp, tick);
+                    if (age > 400) {
+                        color = SUS_PERSIST; // orange = been there a while
+                    } else {
+                        color = SUS_NEW; // yellow = just appeared
+                    }
+                }
+
+                // Color dot + coords
+                String dot = "\u25CF ";
+                gfx.text(font, dot, x + 3, ty, color, false);
+                gfx.text(font, blockX + ", " + blockZ, x + 3 + font.width(dot), ty, color, false);
                 ty += 10;
             }
             if (susCount > maxChunks) {
