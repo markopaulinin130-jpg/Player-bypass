@@ -435,8 +435,10 @@ public class TrackedPlayer {
         if (estimatedPos == null) return 0;
         double dx = estimatedPos.x - playerPos.x;
         double dz = estimatedPos.z - playerPos.z;
-        double angle = Math.toDegrees(Math.atan2(-dx, dz));
-        double relative = angle - playerYaw;
+        // MC yaw: 0=south, 90=west, -90=east, 180=north
+        // atan2(-dx, dz) gives angle where 0=south in MC coords
+        double worldAngle = Math.toDegrees(Math.atan2(-dx, dz));
+        double relative = worldAngle - playerYaw;
         while (relative > 180) relative -= 360;
         while (relative < -180) relative += 360;
         return relative;

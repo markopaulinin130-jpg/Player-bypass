@@ -190,16 +190,16 @@ public class PlayerTracker {
             // Must be seen for MIN_PERSIST_BEFORE_TRACK ticks
             if (age < MIN_PERSIST_BEFORE_TRACK) continue;
 
-            // Must have been seen multiple times (not a one-off)
-            if (pd.seenCount < 3) {
+            // Must have been seen 5+ times (not a one-off or brief)
+            if (pd.seenCount < 5) {
                 // If old and not seen enough — fake, remove
-                if (age > MIN_PERSIST_BEFORE_TRACK * 3) {
+                if (age > MIN_PERSIST_BEFORE_TRACK * 5) {
                     it.remove();
                 }
                 continue;
             }
 
-            // Verify chunks still exist
+            // Verify chunks still exist right now
             Set<ChunkPos> stillLoaded = new HashSet<>();
             for (ChunkPos cp : pd.chunks) {
                 if (chunkMonitor.getSuspiciousChunks().contains(cp)) {
@@ -207,9 +207,9 @@ public class PlayerTracker {
                 }
             }
 
-            if (stillLoaded.size() < 2) {
-                // Chunks disappeared — was fake
-                it.remove();
+            if (stillLoaded.size() < MIN_CLUSTER_SIZE) {
+                // Not enough chunks still loaded — fake
+                if (age > MIN_PERSIST_BEFORE_TRACK * 5) it.remove();
                 continue;
             }
 

@@ -9,10 +9,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
 
 public class PlayerESP {
 
@@ -28,14 +25,8 @@ public class PlayerESP {
     private static final int RED = 0xFFFF5555;
     private static final int YELLOW = 0xFFFFFF55;
 
-    // Suschunk colors by age/state
-    private static final int SUS_NEW = 0xFFFFFF55;       // yellow - just found
-    private static final int SUS_PERSIST = 0xFFFF8800;    // orange - persisting
-    private static final int SUS_CONFIRMED = 0xFFFF3333;  // red - confirmed real
-    private static final int SUS_SOUND = 0xFFFF55FF;      // magenta - sound correlated
-
     private long lastScanTick = -1;
-    private static final int SCAN_INTERVAL_TICKS = 200;
+    private static final int SCAN_INTERVAL_TICKS = 200; // Visual timer only (10s display)
 
     public void renderHud(GuiGraphicsExtractor gfx, PlayerTracker tracker) {
         Minecraft mc = Minecraft.getInstance();
@@ -48,33 +39,49 @@ public class PlayerESP {
 
         int x = 3;
         int y = 3;
-        int w = 160;
+        int w = 170;
 
-        // Only show CONFIRMED chunks within 12 chunks
-        Set<ChunkPos> confirmedChunks = monitor.getConfirmedRealChunks();
+        // Get suspicious chunks (promoted = passed persistence check)
+        Set<ChunkPos> susChunks = monitor.getSuspiciousChunks();
         ChunkPos playerChunk = mc.player.chunkPosition();
 
         // Filter: only within 12 chunks of player
         List<ChunkPos> nearChunks = new ArrayList<>();
-        for (ChunkPos cp : confirmedChunks) {
+        for (ChunkPos cp : susChunks) {
             int dx = Math.abs(cp.x() - playerChunk.x());
             int dz = Math.abs(cp.z() - playerChunk.z());
             if (Math.max(dx, dz) <= 12) {
                 nearChunks.add(cp);
             }
         }
+        // Sort by distance
+        Vec3 pos = mc.player.position();
+        nearChunks.sort((a, b) -> {
+            double da = Math.sqrt(Math.pow((a.x() * 16 + 8) - pos.x, 2) + Math.pow((a.z() * 16 + 8) - pos.z, 2));
+            double db = Math.sqrt(Math.pow((b.x() * 16 + 8) - pos.x, 2) + Math.pow((b.z() * 16 + 8) - pos.z, 2));
+            return Double.compare(da, db);
+        });
+
         int chunkCount = nearChunks.size();
         int maxShow = Math.min(chunkCount, 6);
 
         if (lastScanTick < 0 || tick - lastScanTick >= SCAN_INTERVAL_TICKS) lastScanTick = tick;
         int scanSec = Math.max(0, (int)((SCAN_INTERVAL_TICKS - (tick - lastScanTick)) / 20));
 
-        int lines = 1;
-        if (!players.isEmpty()) lines += players.size() * 3;
-        else if (chunkCount > 0) lines += 1 + maxShow + (chunkCount > maxShow ? 1 : 0);
-        else lines += 1;
-        int totalH = lines * 10 + 6;
+        // Calculate height
+        int lines = 1; // title
+        if (chunkCount > 0) {
+            lines += 1 + maxShow + (chunkCount > maxShow ? 1 : 0); // "chunk" header + chunks + overflow
+        }
+        if (!players.isEmpty()) {
+            lines += players.size() * 2; // arrow+conf per player
+        }
+        if (chunkCount == 0 && players.isEmpty()) {
+            lines += 1; // "no players"
+        }
+        int totalH = lines * 10 + 8;
 
+        // Draw background
         gfx.fill(x, y, x + w, y + 2, BORDER_TOP);
         gfx.fill(x, y + 2, x + w, y + totalH, BG);
         gfx.fill(x, y + 2, x + 1, y + totalH, BORDER_SIDE);
@@ -83,13 +90,14 @@ public class PlayerESP {
 
         int ty = y + 4;
 
+        // Title line
         gfx.text(font, "PlayerBypass", x + 3, ty, ORANGE, false);
         String scanTxt = "scan " + scanSec + "s";
         gfx.text(font, scanTxt, x + w - font.width(scanTxt) - 4, ty, DARK, false);
         ty += 11;
 
-        // Only confirmed chunks shown
-        if (chunkCount > 0 && players.isEmpty()) {
+        // Always show colored chunks first
+        if (chunkCount > 0) {
             gfx.text(font, "chunk", x + 4, ty, GRAY, false);
             ty += 10;
             for (int i = 0; i < maxShow; i++) {
@@ -99,8 +107,12 @@ public class PlayerESP {
                 int dist = Math.max(Math.abs(cp.x() - playerChunk.x()),
                                     Math.abs(cp.z() - playerChunk.z()));
 
-                // Color by distance
-                int color = dist <= 3 ? GREEN : (dist <= 6 ? YELLOW : (dist <= 9 ? ORANGE : RED));
+                // Color by distance: green=close, yellow=mid, orange=far, red=edge
+                int color;
+                if (dist <= 3) color = GREEN;
+                else if (dist <= 6) color = YELLOW;
+                else if (dist <= 9) color = ORANGE;
+                else color = RED;
 
                 String dot = "\u25CF ";
                 gfx.text(font, dot, x + 3, ty, color, false);
@@ -109,46 +121,44 @@ public class PlayerESP {
             }
             if (chunkCount > maxShow) {
                 gfx.text(font, "+" + (chunkCount - maxShow) + " more", x + 4, ty, DARK, false);
+                ty += 10;
             }
-            return;
         }
 
-        if (players.isEmpty()) {
+        // Then show tracked players with direction arrows
+        if (!players.isEmpty()) {
+            float yaw = mc.player.getYRot();
+            for (TrackedPlayer tp : players) {
+                double angle = tp.getAngleTo(pos, yaw);
+                int dist = tp.getChunkDistance(pos);
+                double conf = tp.getConfidence();
+
+                String arrow = dirArrow(angle);
+                String dir = dirTag(angle);
+                int distColor = dist <= 3 ? GREEN : (dist <= 10 ? YELLOW : WHITE);
+                gfx.text(font, arrow, x + 3, ty, ORANGE, false);
+                gfx.text(font, " " + dist + "c " + dir, x + 3 + font.width(arrow), ty, distColor, false);
+                String time = tp.formatTime(tick);
+                gfx.text(font, time, x + w - font.width(time) - 4, ty, DARK, false);
+                ty += 10;
+
+                if (tp.isPinpointed() && tp.getEstimatedPos() != null) {
+                    gfx.text(font, "@ " + (int)tp.getEstimatedPos().x + ", " + (int)tp.getEstimatedPos().z, x + 4, ty, CYAN, false);
+                } else {
+                    int barW = 50, barH = 5, bx = x + 4, by = ty + 2;
+                    gfx.fill(bx, by, bx + barW, by + barH, 0xFF222222);
+                    int filled = (int)(barW * conf / 100.0);
+                    int barColor = conf >= 70 ? GREEN : (conf >= 40 ? YELLOW : RED);
+                    gfx.fill(bx, by, bx + filled, by + barH, barColor);
+                    gfx.text(font, String.format("%.0f%%", conf), bx + barW + 3, ty, barColor, false);
+                }
+                ty += 10;
+            }
+        }
+
+        // No chunks and no players
+        if (chunkCount == 0 && players.isEmpty()) {
             gfx.text(font, "no players", x + 4, ty, GRAY, false);
-            return;
-        }
-
-        Vec3 pos = mc.player.position();
-        float yaw = mc.player.getYRot();
-
-        for (TrackedPlayer tp : players) {
-            double angle = tp.getAngleTo(pos, yaw);
-            int dist = tp.getChunkDistance(pos);
-            double conf = tp.getConfidence();
-
-            String arrow = dirArrow(angle);
-            String dir = dirTag(angle);
-            int distColor = dist <= 3 ? GREEN : (dist <= 10 ? YELLOW : WHITE);
-            gfx.text(font, arrow, x + 3, ty, ORANGE, false);
-            gfx.text(font, " " + dist + "c " + dir, x + 3 + font.width(arrow), ty, distColor, false);
-            String time = tp.formatTime(tick);
-            gfx.text(font, time, x + w - font.width(time) - 4, ty, DARK, false);
-            ty += 10;
-
-            if (tp.isPinpointed() && tp.getEstimatedPos() != null) {
-                gfx.text(font, "@ " + (int)tp.getEstimatedPos().x + ", " + (int)tp.getEstimatedPos().z, x + 4, ty, CYAN, false);
-            } else {
-                int barW = 50, barH = 5, bx = x + 4, by = ty + 2;
-                gfx.fill(bx, by, bx + barW, by + barH, 0xFF222222);
-                int filled = (int)(barW * conf / 100.0);
-                int barColor = conf >= 70 ? GREEN : (conf >= 40 ? YELLOW : RED);
-                gfx.fill(bx, by, bx + filled, by + barH, barColor);
-                gfx.text(font, String.format("%.0f%%", conf), bx + barW + 3, ty, barColor, false);
-            }
-            ty += 10;
-
-            gfx.fill(x + 3, ty + 2, x + w - 3, ty + 3, 0xFF222222);
-            ty += 10;
         }
     }
 
