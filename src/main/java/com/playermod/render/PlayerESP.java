@@ -1,16 +1,18 @@
 package com.playermod.render;
 
 import com.playermod.tracker.ChunkMonitor;
-import com.playermod.tracker.PacketDetector;
 import com.playermod.tracker.PlayerTracker;
-import com.playermod.tracker.SoundDetector;
 import com.playermod.tracker.TrackedPlayer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
+import java.util.Set;
 
 public class PlayerESP {
 
@@ -25,6 +27,11 @@ public class PlayerESP {
     private static final int GREEN = 0xFF55FF55;
     private static final int RED = 0xFFFF5555;
     private static final int YELLOW = 0xFFFFFF55;
+    private static final int SUSCHUNK_COLOR = 0xFFFF6633;
+
+    // Scanner animation
+    private long lastScanTick = 0;
+    private static final int SCAN_INTERVAL_TICKS = 200; // 10 sec
 
     public void renderHud(GuiGraphicsExtractor gfx, PlayerTracker tracker) {
         Minecraft mc = Minecraft.getInstance();
@@ -37,14 +44,26 @@ public class PlayerESP {
 
         int x = 3;
         int y = 3;
-        int w = 145;
+        int w = 155;
 
-        int suspicious = monitor.getDebugSuspiciousCount();
+        Set<ChunkPos> susChunks = monitor.getSuspiciousChunks();
+        int susCount = susChunks.size();
 
-        // Calculate total height
-        int headerH = 10;
-        int playerH = players.isEmpty() ? 9 : players.size() * 30;
-        int totalH = headerH + playerH + 4;
+        // Scanner timer
+        long elapsed = tick - lastScanTick;
+        if (elapsed >= SCAN_INTERVAL_TICKS) lastScanTick = tick;
+        int scanSec = (int)((SCAN_INTERVAL_TICKS - (tick - lastScanTick)) / 20);
+
+        // Chunk list (max 6 shown)
+        List<ChunkPos> chunkList = new ArrayList<>(susChunks);
+        int maxChunks = Math.min(chunkList.size(), 6);
+
+        // Height calc
+        int lines = 1; // title
+        if (!players.isEmpty()) lines += players.size() * 3;
+        if (susCount > 0) lines += maxChunks;
+        if (susCount == 0 && players.isEmpty()) lines += 1;
+        int totalH = lines * 10 + 6;
 
         // Background + border
         gfx.fill(x, y, x + w, y + 2, BORDER_TOP);
@@ -52,22 +71,37 @@ public class PlayerESP {
         gfx.fill(x, y + 2, x + 1, y + totalH, BORDER_SIDE);
         gfx.fill(x + w - 1, y + 2, x + w, y + totalH, BORDER_SIDE);
 
-        // Title
-        int ty = y + 3;
-        String title = "PlayerBypass";
-        int count = players.size();
-        gfx.text(font, title, x + 3, ty, ORANGE, false);
-        if (count > 0) {
-            String ct = " " + count;
-            gfx.text(font, ct, x + 3 + font.width(title), ty, WHITE, false);
-        }
-        ty += headerH + 1;
+        int ty = y + 4;
 
-        if (players.isEmpty()) {
-            gfx.text(font, suspicious > 0 ? "scanning " + suspicious + "c" : "no players", x + 3, ty, suspicious > 0 ? ORANGE : GRAY, false);
+        // Title line
+        gfx.text(font, "PlayerBypass", x + 3, ty, ORANGE, false);
+        // Scan timer on right
+        String scanTxt = "scan " + scanSec + "s";
+        gfx.text(font, scanTxt, x + w - font.width(scanTxt) - 4, ty, DARK, false);
+        ty += 11;
+
+        // Show suspicious chunks as individual entries
+        if (susCount > 0 && players.isEmpty()) {
+            for (int i = 0; i < maxChunks; i++) {
+                ChunkPos cp = chunkList.get(i);
+                int blockX = cp.x() * 16 + 8;
+                int blockZ = cp.z() * 16 + 8;
+                String chunkTxt = "suschunk " + blockX + ", " + blockZ;
+                gfx.text(font, chunkTxt, x + 4, ty, SUSCHUNK_COLOR, false);
+                ty += 10;
+            }
+            if (susCount > maxChunks) {
+                gfx.text(font, "+" + (susCount - maxChunks) + " more", x + 4, ty, DARK, false);
+            }
             return;
         }
 
+        if (players.isEmpty()) {
+            gfx.text(font, "no players", x + 4, ty, GRAY, false);
+            return;
+        }
+
+        // Tracked players
         Vec3 pos = mc.player.position();
         float yaw = mc.player.getYRot();
 
@@ -76,39 +110,36 @@ public class PlayerESP {
             int dist = tp.getChunkDistance(pos);
             double conf = tp.getConfidence();
 
-            // Arrow + distance
+            // Line 1: arrow + distance + direction + time
             String arrow = dirArrow(angle);
             String dir = dirTag(angle);
             int distColor = dist <= 3 ? GREEN : (dist <= 10 ? YELLOW : WHITE);
             gfx.text(font, arrow, x + 3, ty, ORANGE, false);
             gfx.text(font, " " + dist + "c " + dir, x + 3 + font.width(arrow), ty, distColor, false);
-
-            // Time on right side
             String time = tp.formatTime(tick);
-            gfx.text(font, time, x + w - font.width(time) - 3, ty, DARK, false);
+            gfx.text(font, time, x + w - font.width(time) - 4, ty, DARK, false);
             ty += 10;
 
-            // Confidence or pinpoint
+            // Line 2: pinpoint or confidence bar
             if (tp.isPinpointed() && tp.getEstimatedPos() != null) {
-                String pin = "@ " + (int) tp.getEstimatedPos().x + ", " + (int) tp.getEstimatedPos().z;
-                gfx.text(font, pin, x + 3, ty, CYAN, false);
+                String pin = "@ " + (int)tp.getEstimatedPos().x + ", " + (int)tp.getEstimatedPos().z;
+                gfx.text(font, pin, x + 4, ty, CYAN, false);
             } else {
-                // Mini bar
                 int barW = 50;
                 int barH = 5;
-                int bx = x + 3;
+                int bx = x + 4;
                 int by = ty + 2;
                 gfx.fill(bx, by, bx + barW, by + barH, 0xFF222222);
-                int filled = (int) (barW * conf / 100.0);
+                int filled = (int)(barW * conf / 100.0);
                 int barColor = conf >= 70 ? GREEN : (conf >= 40 ? YELLOW : RED);
                 gfx.fill(bx, by, bx + filled, by + barH, barColor);
                 gfx.text(font, String.format("%.0f%%", conf), bx + barW + 3, ty, barColor, false);
             }
+            ty += 10;
 
-            ty += 12;
             // Separator
-            gfx.fill(x + 3, ty, x + w - 3, ty + 1, 0xFF222222);
-            ty += 8;
+            gfx.fill(x + 3, ty + 2, x + w - 3, ty + 3, 0xFF222222);
+            ty += 10;
         }
     }
 
