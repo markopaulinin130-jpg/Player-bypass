@@ -1,6 +1,7 @@
 package com.playermod.render;
 
 import com.playermod.tracker.ChunkMonitor;
+import com.playermod.tracker.PacketDetector;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.TrackedPlayer;
 import net.minecraft.client.Minecraft;
@@ -50,12 +51,14 @@ public class PlayerESP {
 
         // Debug info line
         drawRect(gfx, x - 2, y - 1, x + w + 2, y + 10, 0x99000000);
+        PacketDetector pd = PacketDetector.getInstance();
         int loaded = monitor.getDebugTotalLoaded();
         int suspicious = monitor.getDebugSuspiciousCount();
-        int viewDist = monitor.getLearnedViewDist();
-        String vdStr = viewDist > 0 ? String.valueOf(viewDist) : "?";
-        String debug = "Chunks:" + loaded + " Sus:" + suspicious + " VD:" + vdStr
-                + " Scans:" + tracker.getDebugScanCount();
+        int svd = pd.getServerViewDistance();
+        int lvd = monitor.getLearnedViewDist();
+        String vdStr = svd > 0 ? String.valueOf(svd) : (lvd > 0 ? String.valueOf(lvd) : "?");
+        int pktHits = pd.getPacketChunkCount();
+        String debug = "C:" + loaded + " S:" + suspicious + " P:" + pktHits + " VD:" + vdStr;
         gfx.text(font, debug, x + 3, y + 1, TEXT_DARK_GRAY, false);
         y += 12;
 

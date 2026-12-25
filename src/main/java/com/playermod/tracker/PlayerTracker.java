@@ -76,9 +76,13 @@ public class PlayerTracker {
         // Method 1: Get suspicious chunks from event-based monitor
         Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
 
-        // Method 2: Also do a full poll scan for anything we missed
+        // Method 2: Full poll scan for anything we missed
         Set<ChunkPos> polledSuspicious = chunkMonitor.scanLoadedChunks(client);
         suspicious.addAll(polledSuspicious);
+
+        // Method 3: Packet-level detection from Mixins
+        Set<ChunkPos> packetHints = PacketDetector.getInstance().drainAll();
+        suspicious.addAll(packetHints);
 
         if (suspicious.isEmpty()) return;
 
@@ -103,10 +107,11 @@ public class PlayerTracker {
 
         Vec3 playerPos = client.player.position();
 
-        // Get current suspicious chunks
+        // Get current suspicious chunks from all sources
         Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
         Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
         suspicious.addAll(polled);
+        suspicious.addAll(PacketDetector.getInstance().drainAll());
 
         for (TrackedPlayer tp : tracked.values()) {
             Set<ChunkPos> relevant = new HashSet<>(tp.getSuspiciousChunks());

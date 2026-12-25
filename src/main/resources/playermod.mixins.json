@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "package": "com.playermod.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "ClientPacketListenerMixin",
+    "EntityPacketMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
