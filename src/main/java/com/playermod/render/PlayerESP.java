@@ -113,8 +113,10 @@ public class PlayerESP {
             gfx.text(font, arrow + " " + distStr, x + 5, y + 1, TEXT_WHITE, false);
             y += 10;
 
-            // Time underground
-            gfx.text(font, "Time: " + tp.formatTime(tick), x + 5, y + 1, TEXT_WHITE, false);
+            // Time + signals
+            String timeStr = "Time: " + tp.formatTime(tick) + "  Sig:" + tp.getSignalCount();
+            if (tp.getSoundSignals() > 0) timeStr += " \u266A" + tp.getSoundSignals();
+            gfx.text(font, timeStr, x + 5, y + 1, TEXT_WHITE, false);
             y += 10;
 
             // Pinpoint status

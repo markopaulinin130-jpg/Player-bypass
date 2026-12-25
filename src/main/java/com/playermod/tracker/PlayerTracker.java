@@ -12,11 +12,11 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class PlayerTracker {
 
-    private static final long STALE_THRESHOLD = 12000; // 10 min
-    private static final int SCAN_INTERVAL = 5;        // Every 5 ticks (was 40)
-    private static final int TRIANGULATE_INTERVAL = 40; // Every 2 sec (was 100)
+    private static final long STALE_THRESHOLD = 12000;     // 10 min
+    private static final int SCAN_INTERVAL = 1;            // EVERY TICK — maximum speed
+    private static final int TRIANGULATE_INTERVAL = 20;    // Every 1 sec (was 40)
     private static final int CLUSTER_MERGE_DIST = 5;
-    private static final int MIN_CLUSTER_SIZE = 1;      // Was 2! Now detects single chunks
+    private static final int MIN_CLUSTER_SIZE = 1;         // Detect single chunks
 
     private final ConcurrentHashMap<Integer, TrackedPlayer> tracked = new ConcurrentHashMap<>();
     private final ChunkMonitor chunkMonitor = new ChunkMonitor();
@@ -33,7 +33,7 @@ public class PlayerTracker {
         if (client.level == null || client.player == null) return;
         long tick = client.level.getGameTime();
 
-        // Tick timing analyzer
+        // Tick timing analyzer every tick
         TimingAnalyzer.getInstance().onTick(client);
 
         // Cleanup stale data
@@ -60,9 +60,14 @@ public class PlayerTracker {
             }
             if (tp.isPinpointed() && !tp.hasNotifiedPinpoint()) {
                 tp.setNotifiedPinpoint(true);
+                String posStr = "";
+                if (tp.getEstimatedPos() != null) {
+                    posStr = " @ " + (int)tp.getEstimatedPos().x + ", " + (int)tp.getEstimatedPos().z;
+                }
                 notify(client, "\u00a7a\u00a7l[PlayerMod] \u00a7fHidden Player #" + tp.getId()
-                        + " \u00a7a\u00a7lPINPOINTED! \u00a7fChunk ["
-                        + tp.getEstimatedChunk().x() + ", " + tp.getEstimatedChunk().z() + "]");
+                        + " \u00a7a\u00a7lPINPOINTED!" + posStr
+                        + " \u00a77(" + tp.getSignalCount() + " signals, "
+                        + tp.getSoundSignals() + " sound)");
                 playSound(client);
                 playSound(client);
             }
@@ -79,24 +84,26 @@ public class PlayerTracker {
         // Method 1: Get suspicious chunks from event-based monitor
         Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
 
-        // Method 2: Full poll scan for anything we missed
-        Set<ChunkPos> polledSuspicious = chunkMonitor.scanLoadedChunks(client);
-        suspicious.addAll(polledSuspicious);
+        // Method 2: Full poll scan (every 5th tick to save performance)
+        Set<ChunkPos> polledSuspicious;
+        if (tick % 5 == 0) {
+            polledSuspicious = chunkMonitor.scanLoadedChunks(client);
+            suspicious.addAll(polledSuspicious);
+        }
 
         // Method 3: Packet-level detection from Mixins
         Set<ChunkPos> packetHints = PacketDetector.getInstance().drainAll();
         suspicious.addAll(packetHints);
 
-        // Method 4: Sound detection — player sounds from outside view distance
+        // Method 4: Sound detection
         Set<ChunkPos> soundHints = SoundDetector.getInstance().drainSoundHints();
         suspicious.addAll(soundHints);
 
-        // Method 5: Timing analysis — lag spikes in certain directions
+        // Method 5: Timing analysis
         Set<ChunkPos> timingHints = TimingAnalyzer.getInstance().drainTimingHints();
         suspicious.addAll(timingHints);
 
-        // ANTI-FAKE: Cross-correlate sound/timing with chunk positions
-        // If sound came from same area as a suspicious chunk, confirm it as real
+        // ANTI-FAKE: Cross-correlate
         for (ChunkPos soundChunk : soundHints) {
             if (chunkMonitor.hasChunkNear(soundChunk.x() * 16.0, soundChunk.z() * 16.0, 3)) {
                 chunkMonitor.confirmChunkReal(soundChunk);
@@ -108,7 +115,7 @@ public class PlayerTracker {
             }
         }
 
-        // ANTI-FAKE: Run movement analysis periodically
+        // Movement analysis every 10 sec
         if (tick % 200 == 0) {
             chunkMonitor.analyzeMovement(tick);
         }
@@ -122,11 +129,59 @@ public class PlayerTracker {
             TrackedPlayer match = findMatch(cl);
             if (match != null) {
                 match.updateChunks(cl, tick);
+                
+                // Route specific signals directly to the tracked player
+                routeSignals(match, cl, soundHints, packetHints, timingHints);
             } else {
-                tracked.put(nextId, new TrackedPlayer(nextId, cl, tick));
+                TrackedPlayer newTp = new TrackedPlayer(nextId, cl, tick);
+                tracked.put(nextId, newTp);
+                routeSignals(newTp, cl, soundHints, packetHints, timingHints);
                 nextId++;
             }
         }
+    }
+    
+    /**
+     * Route sound/packet/timing signals directly to a tracked player
+     * for multi-signal fusion and accurate pinpointing.
+     */
+    private void routeSignals(TrackedPlayer tp, Set<ChunkPos> cluster,
+                               Set<ChunkPos> soundHints, Set<ChunkPos> packetHints,
+                               Set<ChunkPos> timingHints) {
+        // Route sound hits — these give block-level precision
+        for (ChunkPos cp : soundHints) {
+            if (isChunkNearCluster(cp, cluster, 4)) {
+                // Get the actual position from SoundDetector
+                SoundDetector sd = SoundDetector.getInstance();
+                double[] pos = sd.getLastSoundPosition();
+                if (pos != null) {
+                    tp.addSoundPosition(pos[0], pos[1], pos[2]);
+                }
+            }
+        }
+        
+        // Route packet hits
+        for (ChunkPos cp : packetHints) {
+            if (isChunkNearCluster(cp, cluster, 3)) {
+                tp.addPacketHint(cp);
+            }
+        }
+        
+        // Route timing hits
+        for (ChunkPos cp : timingHints) {
+            if (isChunkNearCluster(cp, cluster, 5)) {
+                tp.addTimingHint(cp);
+            }
+        }
+    }
+    
+    private boolean isChunkNearCluster(ChunkPos cp, Set<ChunkPos> cluster, int radius) {
+        for (ChunkPos cl : cluster) {
+            if (Math.abs(cp.x() - cl.x()) <= radius && Math.abs(cp.z() - cl.z()) <= radius) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void triangulate(Minecraft client, long tick) {
@@ -138,8 +193,9 @@ public class PlayerTracker {
 
         // Get current suspicious chunks from all sources
         Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
-        Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
-        suspicious.addAll(polled);
+        if (tick % 5 == 0) {
+            suspicious.addAll(chunkMonitor.scanLoadedChunks(client));
+        }
         suspicious.addAll(PacketDetector.getInstance().drainAll());
         suspicious.addAll(SoundDetector.getInstance().drainSoundHints());
         suspicious.addAll(TimingAnalyzer.getInstance().drainTimingHints());
@@ -215,9 +271,7 @@ public class PlayerTracker {
         if (client.player != null && client.level != null) {
             try {
                 client.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 1.5f);
-            } catch (Exception e) {
-                // Sound API might differ
-            }
+            } catch (Exception e) {}
         }
     }
 
@@ -235,5 +289,6 @@ public class PlayerTracker {
         PacketDetector.getInstance().reset();
         SoundDetector.getInstance().reset();
         TimingAnalyzer.getInstance().reset();
+        nextId = 1;
     }
 }

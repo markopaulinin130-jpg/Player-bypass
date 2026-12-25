@@ -119,6 +119,21 @@ public class SoundDetector {
 
     public int getTotalHits() { return totalHits; }
 
+    /**
+     * Get the most recent sound position (block-level precision).
+     * Returns [x, y, z] or null if no recent hits.
+     */
+    public double[] getLastSoundPosition() {
+        SoundHit last = null;
+        for (SoundHit h : recentHits) {
+            last = h; // ConcurrentLinkedQueue iterates in FIFO order, last = newest
+        }
+        if (last != null) {
+            return new double[]{last.x, last.y, last.z};
+        }
+        return null;
+    }
+
     public List<SoundHit> getRecentHits() {
         return new ArrayList<>(recentHits);
     }
