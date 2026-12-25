@@ -41,15 +41,14 @@ public class PlayerTracker {
             if (!tp.hasNotifiedNew()) {
                 tp.setNotifiedNew(true);
                 notify(client, "\u00a7d\u00a7l[PlayerMod] \u00a7fHidden Player #" + tp.getId()
-                        + " detected! \u00a77Within " + tp.getChunkRadius() + " chunks, "
-                        + String.format("%.0fm", tp.distanceTo(client.player.position())) + " away");
+                        + " detected! \u00a77Within " + tp.getChunkRadius() + " chunks");
                 playSound(client);
             }
             if (tp.isPinpointed() && !tp.hasNotifiedPinpoint()) {
                 tp.setNotifiedPinpoint(true);
                 notify(client, "\u00a7a\u00a7l[PlayerMod] \u00a7fHidden Player #" + tp.getId()
                         + " \u00a7a\u00a7lPINPOINTED! \u00a7fChunk ["
-                        + tp.getEstimatedChunk().x + ", " + tp.getEstimatedChunk().z + "]");
+                        + tp.getEstimatedChunk().getX() + ", " + tp.getEstimatedChunk().getZ() + "]");
                 playSound(client);
                 playSound(client);
             }
@@ -114,10 +113,11 @@ public class PlayerTracker {
     private Set<ChunkPos> findSuspiciousChunks(ClientLevel level, ChunkPos pChunk, int renderDist) {
         Set<ChunkPos> suspicious = new HashSet<>();
         int scanR = renderDist + 12;
-        for (int cx = pChunk.x - scanR; cx <= pChunk.x + scanR; cx++) {
-            for (int cz = pChunk.z - scanR; cz <= pChunk.z + scanR; cz++) {
-                int dx = Math.abs(cx - pChunk.x);
-                int dz = Math.abs(cz - pChunk.z);
+        int px = pChunk.getX(), pz = pChunk.getZ();
+        for (int cx = px - scanR; cx <= px + scanR; cx++) {
+            for (int cz = pz - scanR; cz <= pz + scanR; cz++) {
+                int dx = Math.abs(cx - px);
+                int dz = Math.abs(cz - pz);
                 if (dx <= renderDist + 1 && dz <= renderDist + 1) continue;
 
                 try {
@@ -148,8 +148,8 @@ public class PlayerTracker {
                 Iterator<ChunkPos> it = remaining.iterator();
                 while (it.hasNext()) {
                     ChunkPos c = it.next();
-                    if (Math.abs(c.x - cur.x) <= CLUSTER_MERGE_DIST
-                            && Math.abs(c.z - cur.z) <= CLUSTER_MERGE_DIST) {
+                    if (Math.abs(c.getX() - cur.getX()) <= CLUSTER_MERGE_DIST
+                            && Math.abs(c.getZ() - cur.getZ()) <= CLUSTER_MERGE_DIST) {
                         q.add(c); it.remove();
                     }
                 }
@@ -161,15 +161,15 @@ public class PlayerTracker {
 
     private TrackedPlayer findMatch(Set<ChunkPos> cluster) {
         double cx = 0, cz = 0;
-        for (ChunkPos cp : cluster) { cx += cp.x; cz += cp.z; }
+        for (ChunkPos cp : cluster) { cx += cp.getX(); cz += cp.getZ(); }
         cx /= cluster.size(); cz /= cluster.size();
 
         TrackedPlayer best = null;
         double bestD = Double.MAX_VALUE;
         for (TrackedPlayer tp : tracked.values()) {
             if (tp.getEstimatedChunk() == null) continue;
-            double d = Math.sqrt(Math.pow(tp.getEstimatedChunk().x - cx, 2)
-                    + Math.pow(tp.getEstimatedChunk().z - cz, 2));
+            double d = Math.sqrt(Math.pow(tp.getEstimatedChunk().getX() - cx, 2)
+                    + Math.pow(tp.getEstimatedChunk().getZ() - cz, 2));
             if (d < bestD && d < CLUSTER_MERGE_DIST * 2) { bestD = d; best = tp; }
         }
         return best;
@@ -184,7 +184,7 @@ public class PlayerTracker {
     private void playSound(Minecraft client) {
         if (client.player != null && client.level != null) {
             try {
-                client.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 1.5f);
+                client.player.playSound(SoundEvents.NOTE_BLOCK_PLING, 1.0f, 1.5f);
             } catch (Exception e) {
                 // Sound API might differ
             }
