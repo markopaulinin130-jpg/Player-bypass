@@ -54,16 +54,19 @@ public class PlayerESP {
                 nearChunks.add(cp);
             }
         }
-        // Sort by distance
+        // Pick ONLY the 1 best chunk — oldest (most persistent = most likely real)
         Vec3 pos = mc.player.position();
-        nearChunks.sort((a, b) -> {
-            double da = Math.sqrt(Math.pow((a.x() * 16 + 8) - pos.x, 2) + Math.pow((a.z() * 16 + 8) - pos.z, 2));
-            double db = Math.sqrt(Math.pow((b.x() * 16 + 8) - pos.x, 2) + Math.pow((b.z() * 16 + 8) - pos.z, 2));
-            return Double.compare(da, db);
-        });
+        if (nearChunks.size() > 1) {
+            nearChunks.sort((a, b) -> {
+                long ageA = monitor.getChunkAge(a, tick);
+                long ageB = monitor.getChunkAge(b, tick);
+                return Long.compare(ageB, ageA); // oldest first
+            });
+            nearChunks = new ArrayList<>(nearChunks.subList(0, 1));
+        }
 
         int chunkCount = nearChunks.size();
-        int maxShow = Math.min(chunkCount, 6);
+        int maxShow = 1;
 
         if (lastScanTick < 0 || tick - lastScanTick >= SCAN_INTERVAL_TICKS) lastScanTick = tick;
         int scanSec = Math.max(0, (int)((SCAN_INTERVAL_TICKS - (tick - lastScanTick)) / 20));
@@ -71,7 +74,7 @@ public class PlayerESP {
         // Calculate height
         int lines = 1; // title
         if (chunkCount > 0) {
-            lines += 1 + maxShow + (chunkCount > maxShow ? 1 : 0); // "chunk" header + chunks + overflow
+            lines += 1 + 1; // "chunk" header + 1 chunk
         }
         if (!players.isEmpty()) {
             lines += players.size() * 2; // arrow+conf per player
@@ -127,10 +130,7 @@ public class PlayerESP {
                 gfx.text(font, " " + blockX + ", " + blockZ + " (" + dist + "c)", x + 3 + font.width(arrow), ty, color, false);
                 ty += 10;
             }
-            if (chunkCount > maxShow) {
-                gfx.text(font, "+" + (chunkCount - maxShow) + " more", x + 4, ty, DARK, false);
-                ty += 10;
-            }
+            // Only 1 chunk shown — no overflow
         }
 
         // Then show tracked players with direction arrows
