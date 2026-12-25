@@ -114,9 +114,17 @@ public class PlayerESP {
                 else if (dist <= 9) color = ORANGE;
                 else color = RED;
 
-                String dot = "\u25CF ";
-                gfx.text(font, dot, x + 3, ty, color, false);
-                gfx.text(font, blockX + ", " + blockZ + " (" + dist + "c)", x + 3 + font.width(dot), ty, color, false);
+                // Arrow pointing from player toward this chunk
+                double dx2 = blockX - pos.x;
+                double dz2 = blockZ - pos.z;
+                double worldAngle = Math.toDegrees(Math.atan2(-dx2, dz2));
+                double relAngle = worldAngle - mc.player.getYRot();
+                while (relAngle > 180) relAngle -= 360;
+                while (relAngle < -180) relAngle += 360;
+                String arrow = dirArrow(relAngle);
+
+                gfx.text(font, arrow, x + 3, ty, color, false);
+                gfx.text(font, " " + blockX + ", " + blockZ + " (" + dist + "c)", x + 3 + font.width(arrow), ty, color, false);
                 ty += 10;
             }
             if (chunkCount > maxShow) {
