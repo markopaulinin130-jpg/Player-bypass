@@ -2,7 +2,7 @@ package com.playermod.mixin;
 
 import com.playermod.tracker.TimingAnalyzer;
 import net.minecraft.client.multiplayer.ClientPacketListener;
-import net.minecraft.network.protocol.game.ClientboundKeepAlivePacket;
+import net.minecraft.network.protocol.game.ClientboundPingPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -16,11 +16,11 @@ public class KeepAliveMixin {
     private long playermod_lastKeepAliveTime = 0;
 
     /**
-     * Track keep-alive round trip time.
-     * Server lag from hidden player activity causes timing anomalies.
+     * Track keep-alive/ping round trip time.
+     * Try multiple method names since MC 26.3 may have renamed them.
      */
-    @Inject(method = "handleKeepAlive", at = @At("HEAD"))
-    private void onKeepAlive(ClientboundKeepAlivePacket packet, CallbackInfo ci) {
+    @Inject(method = "handlePing", at = @At("HEAD"))
+    private void onPing(ClientboundPingPacket packet, CallbackInfo ci) {
         try {
             long now = System.currentTimeMillis();
             if (playermod_lastKeepAliveTime > 0) {

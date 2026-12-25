@@ -95,6 +95,24 @@ public class PlayerTracker {
         Set<ChunkPos> timingHints = TimingAnalyzer.getInstance().drainTimingHints();
         suspicious.addAll(timingHints);
 
+        // ANTI-FAKE: Cross-correlate sound/timing with chunk positions
+        // If sound came from same area as a suspicious chunk, confirm it as real
+        for (ChunkPos soundChunk : soundHints) {
+            if (chunkMonitor.hasChunkNear(soundChunk.x() * 16.0, soundChunk.z() * 16.0, 3)) {
+                chunkMonitor.confirmChunkReal(soundChunk);
+            }
+        }
+        for (ChunkPos timingChunk : timingHints) {
+            if (chunkMonitor.hasChunkNear(timingChunk.x() * 16.0, timingChunk.z() * 16.0, 5)) {
+                chunkMonitor.confirmChunkReal(timingChunk);
+            }
+        }
+
+        // ANTI-FAKE: Run movement analysis periodically
+        if (tick % 200 == 0) {
+            chunkMonitor.analyzeMovement(tick);
+        }
+
         if (suspicious.isEmpty()) return;
 
         // Cluster the suspicious chunks

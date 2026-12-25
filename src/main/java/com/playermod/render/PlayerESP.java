@@ -64,10 +64,18 @@ public class PlayerESP {
         int sndHits = sd.getTotalHits();
         int timAnom = ta.getTickAnomalyCount();
         String learnStr = ta.isLearning() ? " LEARN" : "";
+        int fakeF = monitor.getDebugFakeFiltered();
+        int confReal = monitor.getDebugConfirmedReal();
         String debug = "S:" + suspicious + " P:" + pktHits + " Snd:" + sndHits
                 + " T:" + timAnom + " VD:" + vdStr + learnStr;
         gfx.text(font, debug, x + 3, y + 1, TEXT_DARK_GRAY, false);
-        y += 12;
+        y += 10;
+        // Anti-fake stats line
+        if (fakeF > 0 || confReal > 0) {
+            String afLine = "AF:" + fakeF + " filtered | " + confReal + " confirmed";
+            gfx.text(font, afLine, x + 3, y + 1, TEXT_DARK_GRAY, false);
+            y += 10;
+        }
 
         if (players.isEmpty()) {
             drawRect(gfx, x - 2, y - 1, x + w + 2, y + 11, BG_COLOR);
