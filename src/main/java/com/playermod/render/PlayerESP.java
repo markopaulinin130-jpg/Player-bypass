@@ -34,7 +34,7 @@ public class PlayerESP {
     private static final int SUS_CONFIRMED = 0xFFFF3333;  // red - confirmed real
     private static final int SUS_SOUND = 0xFFFF55FF;      // magenta - sound correlated
 
-    private long lastScanTick = 0;
+    private long lastScanTick = -1;
     private static final int SCAN_INTERVAL_TICKS = 200;
 
     public void renderHud(GuiGraphicsExtractor gfx, PlayerTracker tracker) {
@@ -66,9 +66,8 @@ public class PlayerESP {
         int chunkCount = nearChunks.size();
         int maxShow = Math.min(chunkCount, 6);
 
-        long elapsed = tick - lastScanTick;
-        if (elapsed >= SCAN_INTERVAL_TICKS) lastScanTick = tick;
-        int scanSec = (int)((SCAN_INTERVAL_TICKS - (tick - lastScanTick)) / 20);
+        if (lastScanTick < 0 || tick - lastScanTick >= SCAN_INTERVAL_TICKS) lastScanTick = tick;
+        int scanSec = Math.max(0, (int)((SCAN_INTERVAL_TICKS - (tick - lastScanTick)) / 20));
 
         int lines = 1;
         if (!players.isEmpty()) lines += players.size() * 3;

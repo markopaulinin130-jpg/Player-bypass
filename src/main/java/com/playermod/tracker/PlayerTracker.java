@@ -13,11 +13,11 @@ import java.util.concurrent.ConcurrentHashMap;
 public class PlayerTracker {
 
     private static final long STALE_THRESHOLD = 12000;
-    private static final int SCAN_INTERVAL = 200;           // 10 sec scan interval
-    private static final int TRIANGULATE_INTERVAL = 200;    // 10 sec
+    private static final int SCAN_INTERVAL = 20;             // 1 sec scan interval
+    private static final int TRIANGULATE_INTERVAL = 40;     // 2 sec
     private static final int CLUSTER_MERGE_DIST = 4;
     private static final int MIN_CLUSTER_SIZE = 3;         // Need 3+ chunks clustered (was 1)
-    private static final int MIN_PERSIST_BEFORE_TRACK = 100; // 5 sec before creating TrackedPlayer
+    private static final int MIN_PERSIST_BEFORE_TRACK = 40;  // 2 sec before creating TrackedPlayer
     private static final int MAX_TRACKED = 5;              // Max concurrent tracked players
 
     private final ConcurrentHashMap<Integer, TrackedPlayer> tracked = new ConcurrentHashMap<>();

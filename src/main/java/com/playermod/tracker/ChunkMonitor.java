@@ -30,12 +30,12 @@ public class ChunkMonitor {
     private int debugFakeFiltered = 0;
     private int debugConfirmedReal = 0;
 
-    // STRICT thresholds
-    private static final int BURST_THRESHOLD = 2;           // 2+ suspicious in 10 ticks = burst
+    // Balanced thresholds - detect real players, filter RTP bursts
+    private static final int BURST_THRESHOLD = 4;           // 4+ suspicious in 10 ticks = burst (RTP sends many at once)
     private static final int BURST_WINDOW_TICKS = 10;
-    private static final int BURST_COOLDOWN_TICKS = 200;    // 10 sec cooldown after burst (was 40)
-    private static final int MIN_PERSIST_TICKS = 300;       // 15 sec minimum persistence (was 100)
-    private static final int CONFIRM_DELAY_TICKS = 60;      // 3 sec before chunk counts as suspicious
+    private static final int BURST_COOLDOWN_TICKS = 60;     // 3 sec cooldown after burst
+    private static final int MIN_PERSIST_TICKS = 60;        // 3 sec minimum persistence
+    private static final int CONFIRM_DELAY_TICKS = 20;      // 1 sec before chunk counts as suspicious
     private static final int MOVEMENT_CHECK_TICKS = 200;
     private static final int MAX_STALE_TICKS = 6000;
 
