@@ -40,17 +40,11 @@ public class PlayerESP {
         int w = 145;
 
         int suspicious = monitor.getDebugSuspiciousCount();
-        int fakeF = monitor.getDebugFakeFiltered();
-        PacketDetector pd = PacketDetector.getInstance();
-        int svd = pd.getServerViewDistance();
-        int lvd = monitor.getLearnedViewDist();
-        String vd = svd > 0 ? String.valueOf(svd) : (lvd > 0 ? String.valueOf(lvd) : "?");
 
         // Calculate total height
         int headerH = 10;
-        int statsH = 9;
         int playerH = players.isEmpty() ? 9 : players.size() * 30;
-        int totalH = headerH + statsH + playerH + 6;
+        int totalH = headerH + playerH + 4;
 
         // Background + border
         gfx.fill(x, y, x + w, y + 2, BORDER_TOP);
@@ -69,13 +63,8 @@ public class PlayerESP {
         }
         ty += headerH + 1;
 
-        // Stats
-        String stats = "C:" + suspicious + " F:" + fakeF + " VD:" + vd;
-        gfx.text(font, stats, x + 3, ty, DARK, false);
-        ty += statsH + 2;
-
         if (players.isEmpty()) {
-            gfx.text(font, suspicious > 0 ? "scanning..." : "no players", x + 3, ty, GRAY, false);
+            gfx.text(font, suspicious > 0 ? "scanning " + suspicious + "c" : "no players", x + 3, ty, suspicious > 0 ? ORANGE : GRAY, false);
             return;
         }
 
