@@ -4,7 +4,9 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "ClientPacketListenerMixin",
-    "EntityPacketMixin"
+    "EntityPacketMixin",
+    "SoundPacketMixin",
+    "KeepAliveMixin"
   ],
   "injectors": {
     "defaultRequire": 0

@@ -33,6 +33,9 @@ public class PlayerTracker {
         if (client.level == null || client.player == null) return;
         long tick = client.level.getGameTime();
 
+        // Tick timing analyzer
+        TimingAnalyzer.getInstance().onTick(client);
+
         // Cleanup stale data
         chunkMonitor.cleanup(tick);
 
@@ -84,6 +87,14 @@ public class PlayerTracker {
         Set<ChunkPos> packetHints = PacketDetector.getInstance().drainAll();
         suspicious.addAll(packetHints);
 
+        // Method 4: Sound detection — player sounds from outside view distance
+        Set<ChunkPos> soundHints = SoundDetector.getInstance().drainSoundHints();
+        suspicious.addAll(soundHints);
+
+        // Method 5: Timing analysis — lag spikes in certain directions
+        Set<ChunkPos> timingHints = TimingAnalyzer.getInstance().drainTimingHints();
+        suspicious.addAll(timingHints);
+
         if (suspicious.isEmpty()) return;
 
         // Cluster the suspicious chunks
@@ -112,6 +123,8 @@ public class PlayerTracker {
         Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
         suspicious.addAll(polled);
         suspicious.addAll(PacketDetector.getInstance().drainAll());
+        suspicious.addAll(SoundDetector.getInstance().drainSoundHints());
+        suspicious.addAll(TimingAnalyzer.getInstance().drainTimingHints());
 
         for (TrackedPlayer tp : tracked.values()) {
             Set<ChunkPos> relevant = new HashSet<>(tp.getSuspiciousChunks());
@@ -201,5 +214,8 @@ public class PlayerTracker {
     public void clearAll() {
         tracked.clear();
         chunkMonitor.reset();
+        PacketDetector.getInstance().reset();
+        SoundDetector.getInstance().reset();
+        TimingAnalyzer.getInstance().reset();
     }
 }

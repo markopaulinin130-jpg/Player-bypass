@@ -3,6 +3,8 @@ package com.playermod.render;
 import com.playermod.tracker.ChunkMonitor;
 import com.playermod.tracker.PacketDetector;
 import com.playermod.tracker.PlayerTracker;
+import com.playermod.tracker.SoundDetector;
+import com.playermod.tracker.TimingAnalyzer;
 import com.playermod.tracker.TrackedPlayer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -52,13 +54,18 @@ public class PlayerESP {
         // Debug info line
         drawRect(gfx, x - 2, y - 1, x + w + 2, y + 10, 0x99000000);
         PacketDetector pd = PacketDetector.getInstance();
-        int loaded = monitor.getDebugTotalLoaded();
+        SoundDetector sd = SoundDetector.getInstance();
+        TimingAnalyzer ta = TimingAnalyzer.getInstance();
         int suspicious = monitor.getDebugSuspiciousCount();
         int svd = pd.getServerViewDistance();
         int lvd = monitor.getLearnedViewDist();
         String vdStr = svd > 0 ? String.valueOf(svd) : (lvd > 0 ? String.valueOf(lvd) : "?");
         int pktHits = pd.getPacketChunkCount();
-        String debug = "C:" + loaded + " S:" + suspicious + " P:" + pktHits + " VD:" + vdStr;
+        int sndHits = sd.getTotalHits();
+        int timAnom = ta.getTickAnomalyCount();
+        String learnStr = ta.isLearning() ? " LEARN" : "";
+        String debug = "S:" + suspicious + " P:" + pktHits + " Snd:" + sndHits
+                + " T:" + timAnom + " VD:" + vdStr + learnStr;
         gfx.text(font, debug, x + 3, y + 1, TEXT_DARK_GRAY, false);
         y += 12;
 
