@@ -43,6 +43,9 @@ public class PlayerMod implements ClientModInitializer {
             PLAYERMOD_CATEGORY
         ));
 
+        // Initialize chunk monitoring (event-based detection)
+        tracker.init();
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (toggleKey.consumeClick()) {
                 enabled = !enabled;

@@ -12,24 +12,34 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class PlayerTracker {
 
-    private static final long STALE_THRESHOLD = 12000;
-    private static final int SCAN_INTERVAL = 40;
-    private static final int TRIANGULATE_INTERVAL = 100;
+    private static final long STALE_THRESHOLD = 12000; // 10 min
+    private static final int SCAN_INTERVAL = 5;        // Every 5 ticks (was 40)
+    private static final int TRIANGULATE_INTERVAL = 40; // Every 2 sec (was 100)
     private static final int CLUSTER_MERGE_DIST = 5;
-    private static final int MIN_CLUSTER_SIZE = 2;
+    private static final int MIN_CLUSTER_SIZE = 1;      // Was 2! Now detects single chunks
 
     private final ConcurrentHashMap<Integer, TrackedPlayer> tracked = new ConcurrentHashMap<>();
+    private final ChunkMonitor chunkMonitor = new ChunkMonitor();
     private int nextId = 1;
     private long lastScanTick = 0;
     private long lastTriangulateTick = 0;
+    private int debugScanCount = 0;
+
+    public void init() {
+        chunkMonitor.init();
+    }
 
     public void tick(Minecraft client) {
         if (client.level == null || client.player == null) return;
         long tick = client.level.getGameTime();
 
+        // Cleanup stale data
+        chunkMonitor.cleanup(tick);
+
         if (tick - lastScanTick >= SCAN_INTERVAL) {
             lastScanTick = tick;
             scan(client, tick);
+            debugScanCount++;
         }
 
         if (tick - lastTriangulateTick >= TRIANGULATE_INTERVAL) {
@@ -37,6 +47,7 @@ public class PlayerTracker {
             triangulate(client, tick);
         }
 
+        // Notifications
         for (TrackedPlayer tp : tracked.values()) {
             if (!tp.hasNotifiedNew()) {
                 tp.setNotifiedNew(true);
@@ -54,6 +65,7 @@ public class PlayerTracker {
             }
         }
 
+        // Remove stale tracked players
         tracked.entrySet().removeIf(e -> e.getValue().staleness(tick) > STALE_THRESHOLD);
     }
 
@@ -61,13 +73,16 @@ public class PlayerTracker {
         ClientLevel level = client.level;
         if (level == null) return;
 
-        Vec3 playerPos = client.player.position();
-        ChunkPos pChunk = client.player.chunkPosition();
-        int renderDist = client.options.renderDistance().get();
+        // Method 1: Get suspicious chunks from event-based monitor
+        Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
 
-        Set<ChunkPos> suspicious = findSuspiciousChunks(level, pChunk, renderDist);
+        // Method 2: Also do a full poll scan for anything we missed
+        Set<ChunkPos> polledSuspicious = chunkMonitor.scanLoadedChunks(client);
+        suspicious.addAll(polledSuspicious);
+
         if (suspicious.isEmpty()) return;
 
+        // Cluster the suspicious chunks
         List<Set<ChunkPos>> clusters = cluster(suspicious);
 
         for (Set<ChunkPos> cl : clusters) {
@@ -87,10 +102,11 @@ public class PlayerTracker {
         if (level == null) return;
 
         Vec3 playerPos = client.player.position();
-        ChunkPos pChunk = client.player.chunkPosition();
-        int renderDist = client.options.renderDistance().get();
 
-        Set<ChunkPos> suspicious = findSuspiciousChunks(level, pChunk, renderDist);
+        // Get current suspicious chunks
+        Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
+        Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
+        suspicious.addAll(polled);
 
         for (TrackedPlayer tp : tracked.values()) {
             Set<ChunkPos> relevant = new HashSet<>(tp.getSuspiciousChunks());
@@ -108,28 +124,6 @@ public class PlayerTracker {
                 }
             }
         }
-    }
-
-    private Set<ChunkPos> findSuspiciousChunks(ClientLevel level, ChunkPos pChunk, int renderDist) {
-        Set<ChunkPos> suspicious = new HashSet<>();
-        int scanR = renderDist + 12;
-        int px = pChunk.x(), pz = pChunk.z();
-        for (int cx = px - scanR; cx <= px + scanR; cx++) {
-            for (int cz = pz - scanR; cz <= pz + scanR; cz++) {
-                int dx = Math.abs(cx - px);
-                int dz = Math.abs(cz - pz);
-                if (dx <= renderDist + 1 && dz <= renderDist + 1) continue;
-
-                try {
-                    if (level.getChunkSource().hasChunk(cx, cz)) {
-                        suspicious.add(new ChunkPos(cx, cz));
-                    }
-                } catch (Exception e) {
-                    // Skip chunk check errors
-                }
-            }
-        }
-        return suspicious;
     }
 
     private List<Set<ChunkPos>> cluster(Set<ChunkPos> chunks) {
@@ -195,5 +189,12 @@ public class PlayerTracker {
         return tracked.values();
     }
 
-    public void clearAll() { tracked.clear(); }
+    public ChunkMonitor getChunkMonitor() { return chunkMonitor; }
+
+    public int getDebugScanCount() { return debugScanCount; }
+
+    public void clearAll() {
+        tracked.clear();
+        chunkMonitor.reset();
+    }
 }

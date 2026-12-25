@@ -1,5 +1,6 @@
 package com.playermod.render;
 
+import com.playermod.tracker.ChunkMonitor;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.TrackedPlayer;
 import net.minecraft.client.Minecraft;
@@ -16,37 +17,55 @@ public class PlayerESP {
     private static final int TITLE_PINK = 0xFFFF66FF;
     private static final int TEXT_WHITE = 0xFFFFFFFF;
     private static final int TEXT_GRAY = 0xFFAAAAAA;
+    private static final int TEXT_DARK_GRAY = 0xFF666666;
     private static final int GREEN = 0xFF44FF44;
     private static final int ORANGE = 0xFFFFAA00;
     private static final int CYAN = 0xFF44FFFF;
+    private static final int RED = 0xFFFF4444;
 
     public void renderHud(GuiGraphicsExtractor gfx, PlayerTracker tracker) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
 
         Collection<TrackedPlayer> players = tracker.getTrackedPlayers();
+        ChunkMonitor monitor = tracker.getChunkMonitor();
         Font font = mc.font;
         long tick = mc.level.getGameTime();
 
         int x = 4;
         int y = 4;
-        int w = 170;
+        int w = 180;
 
         // Header bar
         drawRect(gfx, x - 2, y - 2, x + w + 2, y + 12, BORDER_PINK);
         drawRect(gfx, x - 1, y - 1, x + w + 1, y + 11, BG_COLOR);
-        String header = "PLAYERMOD";
+        String header;
         if (players.isEmpty()) {
-            header += " - Scanning...";
+            header = "PLAYERMOD - Scanning...";
         } else {
-            header += " - " + players.size() + " Player(s)";
+            header = "PLAYERMOD - " + players.size() + " Player(s)";
         }
         gfx.text(font, header, x + 2, y + 1, TITLE_PINK, false);
         y += 14;
 
+        // Debug info line
+        drawRect(gfx, x - 2, y - 1, x + w + 2, y + 10, 0x99000000);
+        int loaded = monitor.getDebugTotalLoaded();
+        int suspicious = monitor.getDebugSuspiciousCount();
+        int viewDist = monitor.getLearnedViewDist();
+        String vdStr = viewDist > 0 ? String.valueOf(viewDist) : "?";
+        String debug = "Chunks:" + loaded + " Sus:" + suspicious + " VD:" + vdStr
+                + " Scans:" + tracker.getDebugScanCount();
+        gfx.text(font, debug, x + 3, y + 1, TEXT_DARK_GRAY, false);
+        y += 12;
+
         if (players.isEmpty()) {
             drawRect(gfx, x - 2, y - 1, x + w + 2, y + 11, BG_COLOR);
-            gfx.text(font, "No hidden players found", x + 4, y + 1, TEXT_GRAY, false);
+            if (suspicious > 0) {
+                gfx.text(font, suspicious + " suspicious chunks found", x + 4, y + 1, ORANGE, false);
+            } else {
+                gfx.text(font, "No hidden players found", x + 4, y + 1, TEXT_GRAY, false);
+            }
             return;
         }
 
@@ -54,8 +73,7 @@ public class PlayerESP {
         float playerYaw = mc.player.getYRot();
 
         for (TrackedPlayer tp : players) {
-            int entryStart = y;
-            int entryH = 56;
+            int entryH = 58;
 
             // Background
             drawRect(gfx, x - 2, y - 1, x + w + 2, y + entryH, BG_COLOR);
@@ -63,7 +81,8 @@ public class PlayerESP {
             drawRect(gfx, x - 2, y - 1, x, y + entryH, BORDER_PINK);
 
             // "Hidden Player #N"
-            gfx.text(font, "Hidden Player #" + tp.getId(), x + 3, y + 1, TITLE_PINK, false);
+            int titleColor = tp.isPinpointed() ? CYAN : TITLE_PINK;
+            gfx.text(font, "Hidden Player #" + tp.getId(), x + 3, y + 1, titleColor, false);
             y += 11;
 
             // Direction arrow + distance
@@ -71,22 +90,23 @@ public class PlayerESP {
             String arrow = dirArrow(angle);
             String compass = dirLabel(angle);
             int chunkDist = tp.getChunkDistance(playerPos);
-            String distStr = chunkDist + " chunks away";
+            String distStr = chunkDist + " chunks " + compass;
 
-            gfx.text(font, arrow + " " + compass + "  " + distStr, x + 5, y + 1, TEXT_WHITE, false);
+            gfx.text(font, arrow + " " + distStr, x + 5, y + 1, TEXT_WHITE, false);
             y += 10;
 
-            // Time
+            // Time underground
             gfx.text(font, "Time: " + tp.formatTime(tick), x + 5, y + 1, TEXT_WHITE, false);
             y += 10;
 
-            // Pinpoint %
+            // Pinpoint status
             double conf = tp.getConfidence();
-            int confColor = conf >= 95 ? CYAN : (conf >= 50 ? GREEN : ORANGE);
             if (tp.isPinpointed()) {
-                gfx.text(font, "PINPOINTED!", x + 5, y + 1, CYAN, false);
+                gfx.text(font, "\u2714 PINPOINTED!", x + 5, y + 1, CYAN, false);
             } else {
-                gfx.text(font, "Pinpoint: " + String.format("%.0f%%", conf), x + 5, y + 1, confColor, false);
+                int confColor = conf >= 70 ? GREEN : (conf >= 40 ? ORANGE : RED);
+                String bar = makeBar(conf);
+                gfx.text(font, "Pinpoint: " + bar + " " + String.format("%.0f%%", conf), x + 5, y + 1, confColor, false);
             }
             y += 10;
 
@@ -95,12 +115,24 @@ public class PlayerESP {
                 String pos = "@ " + (int) tp.getEstimatedPos().x + ", " + (int) tp.getEstimatedPos().z;
                 gfx.text(font, pos, x + 5, y + 1, CYAN, false);
             } else if (!tp.getSuggestedDirName().isEmpty()) {
-                String walk = "> Walk " + tp.getSuggestedDirName() + " ~" + tp.getSuggestedWalkDist() + "b";
+                String walk = "\u2192 Walk " + tp.getSuggestedDirName() + " ~" + tp.getSuggestedWalkDist() + "b to narrow";
                 gfx.text(font, walk, x + 5, y + 1, ORANGE, false);
+            } else {
+                gfx.text(font, "\u2192 Move around to triangulate", x + 5, y + 1, TEXT_GRAY, false);
             }
 
-            y += 16;
+            y += 18;
         }
+    }
+
+    private String makeBar(double percent) {
+        int filled = (int)(percent / 10);
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < 10; i++) {
+            sb.append(i < filled ? "|" : ".");
+        }
+        sb.append("]");
+        return sb.toString();
     }
 
     private void drawRect(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2, int color) {
