@@ -4,7 +4,6 @@ import com.playermod.tracker.ChunkMonitor;
 import com.playermod.tracker.PacketDetector;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.SoundDetector;
-import com.playermod.tracker.TimingAnalyzer;
 import com.playermod.tracker.TrackedPlayer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -15,16 +14,17 @@ import java.util.Collection;
 
 public class PlayerESP {
 
-    private static final int BG_COLOR = 0xCC000000;
-    private static final int BORDER = 0xFFFF8800;
-    private static final int TITLE_COLOR = 0xFFFFAA00;
-    private static final int TEXT_WHITE = 0xFFFFFFFF;
-    private static final int TEXT_GRAY = 0xFFAAAAAA;
-    private static final int TEXT_DARK = 0xFF666666;
-    private static final int GREEN = 0xFF44FF44;
-    private static final int ORANGE = 0xFFFFAA00;
-    private static final int CYAN = 0xFF44FFFF;
-    private static final int RED = 0xFFFF4444;
+    private static final int BG = 0xAA000000;
+    private static final int BORDER_TOP = 0xFFFF6600;
+    private static final int BORDER_SIDE = 0xFF332200;
+    private static final int WHITE = 0xFFFFFFFF;
+    private static final int GRAY = 0xFF999999;
+    private static final int DARK = 0xFF555555;
+    private static final int ORANGE = 0xFFFF8800;
+    private static final int CYAN = 0xFF00FFCC;
+    private static final int GREEN = 0xFF55FF55;
+    private static final int RED = 0xFFFF5555;
+    private static final int YELLOW = 0xFFFFFF55;
 
     public void renderHud(GuiGraphicsExtractor gfx, PlayerTracker tracker) {
         Minecraft mc = Minecraft.getInstance();
@@ -35,36 +35,47 @@ public class PlayerESP {
         Font font = mc.font;
         long tick = mc.level.getGameTime();
 
-        int x = 4;
-        int y = 4;
-        int w = 170;
+        int x = 3;
+        int y = 3;
+        int w = 145;
 
-        // Header
-        drawRect(gfx, x - 2, y - 2, x + w + 2, y + 12, BORDER);
-        drawRect(gfx, x - 1, y - 1, x + w + 1, y + 11, BG_COLOR);
-        String header = players.isEmpty()
-                ? "PlayerBypass - Scanning..."
-                : "PlayerBypass - " + players.size() + " Found";
-        gfx.text(font, header, x + 2, y + 1, TITLE_COLOR, false);
-        y += 14;
-
-        // Stats line
         int suspicious = monitor.getDebugSuspiciousCount();
         int fakeF = monitor.getDebugFakeFiltered();
         PacketDetector pd = PacketDetector.getInstance();
-        SoundDetector sd = SoundDetector.getInstance();
         int svd = pd.getServerViewDistance();
         int lvd = monitor.getLearnedViewDist();
         String vd = svd > 0 ? String.valueOf(svd) : (lvd > 0 ? String.valueOf(lvd) : "?");
 
-        drawRect(gfx, x - 2, y - 1, x + w + 2, y + 9, 0x99000000);
-        gfx.text(font, "Chunks:" + suspicious + " Fake:" + fakeF + " VD:" + vd, x + 2, y, TEXT_DARK, false);
-        y += 11;
+        // Calculate total height
+        int headerH = 10;
+        int statsH = 9;
+        int playerH = players.isEmpty() ? 9 : players.size() * 30;
+        int totalH = headerH + statsH + playerH + 6;
+
+        // Background + border
+        gfx.fill(x, y, x + w, y + 2, BORDER_TOP);
+        gfx.fill(x, y + 2, x + w, y + totalH, BG);
+        gfx.fill(x, y + 2, x + 1, y + totalH, BORDER_SIDE);
+        gfx.fill(x + w - 1, y + 2, x + w, y + totalH, BORDER_SIDE);
+
+        // Title
+        int ty = y + 3;
+        String title = "PlayerBypass";
+        int count = players.size();
+        gfx.text(font, title, x + 3, ty, ORANGE, false);
+        if (count > 0) {
+            String ct = " " + count;
+            gfx.text(font, ct, x + 3 + font.width(title), ty, WHITE, false);
+        }
+        ty += headerH + 1;
+
+        // Stats
+        String stats = "C:" + suspicious + " F:" + fakeF + " VD:" + vd;
+        gfx.text(font, stats, x + 3, ty, DARK, false);
+        ty += statsH + 2;
 
         if (players.isEmpty()) {
-            drawRect(gfx, x - 2, y - 1, x + w + 2, y + 10, BG_COLOR);
-            String msg = suspicious > 0 ? suspicious + " suspicious chunks" : "No hidden players";
-            gfx.text(font, msg, x + 3, y + 1, suspicious > 0 ? ORANGE : TEXT_GRAY, false);
+            gfx.text(font, suspicious > 0 ? "scanning..." : "no players", x + 3, ty, GRAY, false);
             return;
         }
 
@@ -72,48 +83,44 @@ public class PlayerESP {
         float yaw = mc.player.getYRot();
 
         for (TrackedPlayer tp : players) {
-            drawRect(gfx, x - 2, y - 1, x + w + 2, y + 48, BG_COLOR);
-            drawRect(gfx, x - 2, y - 1, x, y + 48, BORDER);
-
-            // Title
-            int tc = tp.isPinpointed() ? CYAN : TITLE_COLOR;
-            gfx.text(font, "Hidden Player #" + tp.getId(), x + 3, y + 1, tc, false);
-            y += 11;
-
-            // Direction + distance
             double angle = tp.getAngleTo(pos, yaw);
             int dist = tp.getChunkDistance(pos);
-            gfx.text(font, dirArrow(angle) + " " + dist + " chunks " + dirLabel(angle), x + 4, y, TEXT_WHITE, false);
-            y += 10;
-
-            // Time
-            gfx.text(font, "Time: " + tp.formatTime(tick), x + 4, y, TEXT_GRAY, false);
-            y += 10;
-
-            // Pinpoint
             double conf = tp.getConfidence();
+
+            // Arrow + distance
+            String arrow = dirArrow(angle);
+            String dir = dirTag(angle);
+            int distColor = dist <= 3 ? GREEN : (dist <= 10 ? YELLOW : WHITE);
+            gfx.text(font, arrow, x + 3, ty, ORANGE, false);
+            gfx.text(font, " " + dist + "c " + dir, x + 3 + font.width(arrow), ty, distColor, false);
+
+            // Time on right side
+            String time = tp.formatTime(tick);
+            gfx.text(font, time, x + w - font.width(time) - 3, ty, DARK, false);
+            ty += 10;
+
+            // Confidence or pinpoint
             if (tp.isPinpointed() && tp.getEstimatedPos() != null) {
-                String p = "\u2714 PINPOINTED @ " + (int) tp.getEstimatedPos().x + ", " + (int) tp.getEstimatedPos().z;
-                gfx.text(font, p, x + 4, y, CYAN, false);
+                String pin = "@ " + (int) tp.getEstimatedPos().x + ", " + (int) tp.getEstimatedPos().z;
+                gfx.text(font, pin, x + 3, ty, CYAN, false);
             } else {
-                int cc = conf >= 70 ? GREEN : (conf >= 40 ? ORANGE : RED);
-                gfx.text(font, makeBar(conf) + " " + String.format("%.0f%%", conf), x + 4, y, cc, false);
+                // Mini bar
+                int barW = 50;
+                int barH = 5;
+                int bx = x + 3;
+                int by = ty + 2;
+                gfx.fill(bx, by, bx + barW, by + barH, 0xFF222222);
+                int filled = (int) (barW * conf / 100.0);
+                int barColor = conf >= 70 ? GREEN : (conf >= 40 ? YELLOW : RED);
+                gfx.fill(bx, by, bx + filled, by + barH, barColor);
+                gfx.text(font, String.format("%.0f%%", conf), bx + barW + 3, ty, barColor, false);
             }
 
-            y += 16;
+            ty += 12;
+            // Separator
+            gfx.fill(x + 3, ty, x + w - 3, ty + 1, 0xFF222222);
+            ty += 8;
         }
-    }
-
-    private String makeBar(double pct) {
-        int f = (int)(pct / 10);
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < 10; i++) sb.append(i < f ? "|" : ".");
-        sb.append("]");
-        return sb.toString();
-    }
-
-    private void drawRect(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2, int c) {
-        gfx.fill(x1, y1, x2, y2, c);
     }
 
     private String dirArrow(double a) {
@@ -128,15 +135,15 @@ public class PlayerESP {
         return "?";
     }
 
-    private String dirLabel(double a) {
-        if (a >= -22.5 && a < 22.5) return "Ahead";
-        if (a >= 22.5 && a < 67.5) return "Front-R";
-        if (a >= 67.5 && a < 112.5) return "Right";
-        if (a >= 112.5 && a < 157.5) return "Back-R";
-        if (a >= 157.5 || a < -157.5) return "Behind";
-        if (a >= -157.5 && a < -112.5) return "Back-L";
-        if (a >= -112.5 && a < -67.5) return "Left";
-        if (a >= -67.5 && a < -22.5) return "Front-L";
+    private String dirTag(double a) {
+        if (a >= -22.5 && a < 22.5) return "ahead";
+        if (a >= 22.5 && a < 67.5) return "FR";
+        if (a >= 67.5 && a < 112.5) return "right";
+        if (a >= 112.5 && a < 157.5) return "BR";
+        if (a >= 157.5 || a < -157.5) return "behind";
+        if (a >= -157.5 && a < -112.5) return "BL";
+        if (a >= -112.5 && a < -67.5) return "left";
+        if (a >= -67.5 && a < -22.5) return "FL";
         return "?";
     }
 }
