@@ -10,7 +10,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -21,30 +21,34 @@ public class PlayerMod implements ClientModInitializer {
     private static final PlayerTracker tracker = new PlayerTracker();
     private static final PlayerESP esp = new PlayerESP();
 
+    private static final KeyMapping.Category PLAYERMOD_CATEGORY =
+        KeyMapping.Category.register(ResourceLocation.fromNamespaceAndPath("playermod", "playermod"));
+
     private KeyMapping toggleKey;
     private KeyMapping clearKey;
 
     @Override
     public void onInitializeClient() {
         toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-            "Toggle Player Detector",
+            "key.playermod.toggle",
+            InputConstants.Type.KEYBOARD,
             InputConstants.KEY_RSHIFT,
-            "PlayerMod"
+            PLAYERMOD_CATEGORY
         ));
 
         clearKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-            "Clear Detections",
+            "key.playermod.clear",
+            InputConstants.Type.KEYBOARD,
             InputConstants.KEY_K,
-            "PlayerMod"
+            PLAYERMOD_CATEGORY
         ));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (toggleKey.consumeClick()) {
                 enabled = !enabled;
                 if (client.player != null) {
-                    client.player.displayClientMessage(
-                        Component.literal("\u00a7e[PlayerMod] " + (enabled ? "\u00a7aEnabled" : "\u00a7cDisabled")),
-                        false
+                    client.player.sendSystemMessage(
+                        Component.literal("\u00a7e[PlayerMod] " + (enabled ? "\u00a7aEnabled" : "\u00a7cDisabled"))
                     );
                 }
             }
@@ -52,9 +56,8 @@ public class PlayerMod implements ClientModInitializer {
             if (clearKey.consumeClick()) {
                 tracker.clearAll();
                 if (client.player != null) {
-                    client.player.displayClientMessage(
-                        Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all tracked players"),
-                        false
+                    client.player.sendSystemMessage(
+                        Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all tracked players")
                     );
                 }
             }
@@ -71,7 +74,7 @@ public class PlayerMod implements ClientModInitializer {
         );
     }
 
-    private static void renderHud(GuiGraphics guiGraphics, DeltaTracker deltaTracker) {
+    private static void renderHud(GuiGraphicsExtractor guiGraphics, DeltaTracker deltaTracker) {
         if (enabled) {
             try {
                 esp.renderHud(guiGraphics, tracker);

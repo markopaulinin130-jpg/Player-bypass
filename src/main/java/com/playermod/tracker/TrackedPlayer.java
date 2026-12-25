@@ -82,8 +82,8 @@ public class TrackedPlayer {
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
         int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
         for (ChunkPos cp : suspiciousChunks) {
-            minX = Math.min(minX, cp.getX()); maxX = Math.max(maxX, cp.getX());
-            minZ = Math.min(minZ, cp.getZ()); maxZ = Math.max(maxZ, cp.getZ());
+            minX = Math.min(minX, cp.x()); maxX = Math.max(maxX, cp.x());
+            minZ = Math.min(minZ, cp.z()); maxZ = Math.max(maxZ, cp.z());
         }
 
         double dx, dz;
@@ -135,7 +135,7 @@ public class TrackedPlayer {
         if (suspiciousChunks.isEmpty()) return;
         double ax = 0, az = 0;
         for (ChunkPos cp : suspiciousChunks) {
-            ax += (cp.getX() << 4) + 8; az += (cp.getZ() << 4) + 8;
+            ax += (cp.x() << 4) + 8; az += (cp.z() << 4) + 8;
         }
         ax /= suspiciousChunks.size(); az /= suspiciousChunks.size();
         estimatedPos = new Vec3(ax, -30, az);
@@ -155,7 +155,7 @@ public class TrackedPlayer {
 
     private boolean isNear(ChunkPos cp) {
         for (ChunkPos e : suspiciousChunks)
-            if (Math.abs(e.getX() - cp.getX()) <= 2 && Math.abs(e.getZ() - cp.getZ()) <= 2) return true;
+            if (Math.abs(e.x() - cp.x()) <= 2 && Math.abs(e.z() - cp.z()) <= 2) return true;
         return false;
     }
 
@@ -175,8 +175,8 @@ public class TrackedPlayer {
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
         int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
         for (ChunkPos cp : suspiciousChunks) {
-            minX = Math.min(minX, cp.getX()); maxX = Math.max(maxX, cp.getX());
-            minZ = Math.min(minZ, cp.getZ()); maxZ = Math.max(maxZ, cp.getZ());
+            minX = Math.min(minX, cp.x()); maxX = Math.max(maxX, cp.x());
+            minZ = Math.min(minZ, cp.z()); maxZ = Math.max(maxZ, cp.z());
         }
         return Math.max(maxX - minX, maxZ - minZ) + 1;
     }

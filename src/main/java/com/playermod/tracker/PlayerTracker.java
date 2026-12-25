@@ -48,7 +48,7 @@ public class PlayerTracker {
                 tp.setNotifiedPinpoint(true);
                 notify(client, "\u00a7a\u00a7l[PlayerMod] \u00a7fHidden Player #" + tp.getId()
                         + " \u00a7a\u00a7lPINPOINTED! \u00a7fChunk ["
-                        + tp.getEstimatedChunk().getX() + ", " + tp.getEstimatedChunk().getZ() + "]");
+                        + tp.getEstimatedChunk().x() + ", " + tp.getEstimatedChunk().z() + "]");
                 playSound(client);
                 playSound(client);
             }
@@ -113,7 +113,7 @@ public class PlayerTracker {
     private Set<ChunkPos> findSuspiciousChunks(ClientLevel level, ChunkPos pChunk, int renderDist) {
         Set<ChunkPos> suspicious = new HashSet<>();
         int scanR = renderDist + 12;
-        int px = pChunk.getX(), pz = pChunk.getZ();
+        int px = pChunk.x(), pz = pChunk.z();
         for (int cx = px - scanR; cx <= px + scanR; cx++) {
             for (int cz = pz - scanR; cz <= pz + scanR; cz++) {
                 int dx = Math.abs(cx - px);
@@ -148,8 +148,8 @@ public class PlayerTracker {
                 Iterator<ChunkPos> it = remaining.iterator();
                 while (it.hasNext()) {
                     ChunkPos c = it.next();
-                    if (Math.abs(c.getX() - cur.getX()) <= CLUSTER_MERGE_DIST
-                            && Math.abs(c.getZ() - cur.getZ()) <= CLUSTER_MERGE_DIST) {
+                    if (Math.abs(c.x() - cur.x()) <= CLUSTER_MERGE_DIST
+                            && Math.abs(c.z() - cur.z()) <= CLUSTER_MERGE_DIST) {
                         q.add(c); it.remove();
                     }
                 }
@@ -161,15 +161,15 @@ public class PlayerTracker {
 
     private TrackedPlayer findMatch(Set<ChunkPos> cluster) {
         double cx = 0, cz = 0;
-        for (ChunkPos cp : cluster) { cx += cp.getX(); cz += cp.getZ(); }
+        for (ChunkPos cp : cluster) { cx += cp.x(); cz += cp.z(); }
         cx /= cluster.size(); cz /= cluster.size();
 
         TrackedPlayer best = null;
         double bestD = Double.MAX_VALUE;
         for (TrackedPlayer tp : tracked.values()) {
             if (tp.getEstimatedChunk() == null) continue;
-            double d = Math.sqrt(Math.pow(tp.getEstimatedChunk().getX() - cx, 2)
-                    + Math.pow(tp.getEstimatedChunk().getZ() - cz, 2));
+            double d = Math.sqrt(Math.pow(tp.getEstimatedChunk().x() - cx, 2)
+                    + Math.pow(tp.getEstimatedChunk().z() - cz, 2));
             if (d < bestD && d < CLUSTER_MERGE_DIST * 2) { bestD = d; best = tp; }
         }
         return best;
@@ -177,14 +177,14 @@ public class PlayerTracker {
 
     private void notify(Minecraft client, String msg) {
         if (client.player != null) {
-            client.player.displayClientMessage(Component.literal(msg), false);
+            client.player.sendSystemMessage(Component.literal(msg));
         }
     }
 
     private void playSound(Minecraft client) {
         if (client.player != null && client.level != null) {
             try {
-                client.player.playSound(SoundEvents.NOTE_BLOCK_PLING, 1.0f, 1.5f);
+                client.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 1.5f);
             } catch (Exception e) {
                 // Sound API might differ
             }
