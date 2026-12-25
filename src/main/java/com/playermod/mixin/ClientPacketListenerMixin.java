@@ -26,8 +26,8 @@ public class ClientPacketListenerMixin {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null) return;
 
-            int chunkX = packet.getX();
-            int chunkZ = packet.getZ();
+            int chunkX = packet.x();
+            int chunkZ = packet.z();
             int playerChunkX = mc.player.chunkPosition().x();
             int playerChunkZ = mc.player.chunkPosition().z();
 
@@ -45,7 +45,7 @@ public class ClientPacketListenerMixin {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null) return;
 
-            BlockPos pos = packet.getPos();
+            BlockPos pos = packet.pos();
             int playerChunkX = mc.player.chunkPosition().x();
             int playerChunkZ = mc.player.chunkPosition().z();
 
@@ -80,7 +80,7 @@ public class ClientPacketListenerMixin {
     @Inject(method = "handleSetChunkCacheRadius", at = @At("HEAD"))
     private void onSetViewDistance(ClientboundSetChunkCacheRadiusPacket packet, CallbackInfo ci) {
         try {
-            PacketDetector.getInstance().setServerViewDistance(packet.getRadius());
+            PacketDetector.getInstance().setServerViewDistance(packet.radius());
         } catch (Exception ignored) {}
     }
 }
