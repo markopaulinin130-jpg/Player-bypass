@@ -5,8 +5,7 @@
   "client": [
     "ClientPacketListenerMixin",
     "EntityPacketMixin",
-    "SoundPacketMixin",
-    "KeepAliveMixin"
+    "SoundPacketMixin"
   ],
   "injectors": {
     "defaultRequire": 0
