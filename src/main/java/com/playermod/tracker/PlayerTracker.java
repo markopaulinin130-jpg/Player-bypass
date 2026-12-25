@@ -1,21 +1,20 @@
 package com.playermod.tracker;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.sound.SoundEvents;
-import net.minecraft.text.Text;
-import net.minecraft.util.math.ChunkPos;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.chunk.WorldChunk;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class PlayerTracker {
 
-    private static final long STALE_THRESHOLD = 12000;  // 10 minutes
-    private static final int SCAN_INTERVAL = 40;         // every 2 sec
-    private static final int TRIANGULATE_INTERVAL = 100; // every 5 sec
+    private static final long STALE_THRESHOLD = 12000;
+    private static final int SCAN_INTERVAL = 40;
+    private static final int TRIANGULATE_INTERVAL = 100;
     private static final int CLUSTER_MERGE_DIST = 5;
     private static final int MIN_CLUSTER_SIZE = 2;
 
@@ -24,9 +23,9 @@ public class PlayerTracker {
     private long lastScanTick = 0;
     private long lastTriangulateTick = 0;
 
-    public void tick(MinecraftClient client) {
-        if (client.world == null || client.player == null) return;
-        long tick = client.world.getTime();
+    public void tick(Minecraft client) {
+        if (client.level == null || client.player == null) return;
+        long tick = client.level.getGameTime();
 
         if (tick - lastScanTick >= SCAN_INTERVAL) {
             lastScanTick = tick;
@@ -38,38 +37,36 @@ public class PlayerTracker {
             triangulate(client, tick);
         }
 
-        // notifications
         for (TrackedPlayer tp : tracked.values()) {
             if (!tp.hasNotifiedNew()) {
                 tp.setNotifiedNew(true);
-                notify(client, "§d§l[PlayerMod] §fHidden Player #" + tp.getId()
-                        + " detected! §7Within " + tp.getChunkRadius() + " chunks, "
-                        + String.format("%.0fm", tp.distanceTo(client.player.getPos())) + " away");
+                notify(client, "\u00a7d\u00a7l[PlayerMod] \u00a7fHidden Player #" + tp.getId()
+                        + " detected! \u00a77Within " + tp.getChunkRadius() + " chunks, "
+                        + String.format("%.0fm", tp.distanceTo(client.player.position())) + " away");
                 playSound(client);
             }
             if (tp.isPinpointed() && !tp.hasNotifiedPinpoint()) {
                 tp.setNotifiedPinpoint(true);
-                notify(client, "§a§l[PlayerMod] §fHidden Player #" + tp.getId()
-                        + " §a§lPINPOINTED! §fChunk ["
+                notify(client, "\u00a7a\u00a7l[PlayerMod] \u00a7fHidden Player #" + tp.getId()
+                        + " \u00a7a\u00a7lPINPOINTED! \u00a7fChunk ["
                         + tp.getEstimatedChunk().x + ", " + tp.getEstimatedChunk().z + "]");
                 playSound(client);
-                playSound(client); // double ding for pinpoint
+                playSound(client);
             }
         }
 
-        // prune stale
         tracked.entrySet().removeIf(e -> e.getValue().staleness(tick) > STALE_THRESHOLD);
     }
 
-    private void scan(MinecraftClient client, long tick) {
-        ClientWorld world = client.world;
-        if (world == null) return;
+    private void scan(Minecraft client, long tick) {
+        ClientLevel level = client.level;
+        if (level == null) return;
 
-        Vec3d playerPos = client.player.getPos();
-        ChunkPos pChunk = new ChunkPos((int) playerPos.x >> 4, (int) playerPos.z >> 4);
-        int renderDist = client.options.getViewDistance().getValue();
+        Vec3 playerPos = client.player.position();
+        ChunkPos pChunk = client.player.chunkPosition();
+        int renderDist = client.options.renderDistance().get();
 
-        Set<ChunkPos> suspicious = findSuspiciousChunks(world, pChunk, renderDist);
+        Set<ChunkPos> suspicious = findSuspiciousChunks(level, pChunk, renderDist);
         if (suspicious.isEmpty()) return;
 
         List<Set<ChunkPos>> clusters = cluster(suspicious);
@@ -85,16 +82,16 @@ public class PlayerTracker {
         }
     }
 
-    private void triangulate(MinecraftClient client, long tick) {
+    private void triangulate(Minecraft client, long tick) {
         if (tracked.isEmpty()) return;
-        ClientWorld world = client.world;
-        if (world == null) return;
+        ClientLevel level = client.level;
+        if (level == null) return;
 
-        Vec3d playerPos = client.player.getPos();
-        ChunkPos pChunk = new ChunkPos((int) playerPos.x >> 4, (int) playerPos.z >> 4);
-        int renderDist = client.options.getViewDistance().getValue();
+        Vec3 playerPos = client.player.position();
+        ChunkPos pChunk = client.player.chunkPosition();
+        int renderDist = client.options.renderDistance().get();
 
-        Set<ChunkPos> suspicious = findSuspiciousChunks(world, pChunk, renderDist);
+        Set<ChunkPos> suspicious = findSuspiciousChunks(level, pChunk, renderDist);
 
         for (TrackedPlayer tp : tracked.values()) {
             Set<ChunkPos> relevant = new HashSet<>(tp.getSuspiciousChunks());
@@ -103,30 +100,32 @@ public class PlayerTracker {
                 double oldConf = tp.getConfidence();
                 tp.addSample(playerPos, relevant, tick);
 
-                // notify on confidence jumps
                 double newConf = tp.getConfidence();
                 if (newConf - oldConf >= 10 && newConf < 100 && !tp.isPinpointed()) {
-                    notify(client, "§e[PlayerMod] §fPlayer #" + tp.getId()
-                            + " narrowed to " + tp.getChunkRadius() + " chunks §7("
-                            + String.format("%.0f%%", newConf) + ") §f→ Walk "
+                    notify(client, "\u00a7e[PlayerMod] \u00a7fPlayer #" + tp.getId()
+                            + " narrowed to " + tp.getChunkRadius() + " chunks \u00a77("
+                            + String.format("%.0f%%", newConf) + ") \u00a7f\u2192 Walk "
                             + tp.getSuggestedDirName() + " ~" + tp.getSuggestedWalkDist() + " blocks");
                 }
             }
         }
     }
 
-    private Set<ChunkPos> findSuspiciousChunks(ClientWorld world, ChunkPos pChunk, int renderDist) {
+    private Set<ChunkPos> findSuspiciousChunks(ClientLevel level, ChunkPos pChunk, int renderDist) {
         Set<ChunkPos> suspicious = new HashSet<>();
         int scanR = renderDist + 12;
         for (int cx = pChunk.x - scanR; cx <= pChunk.x + scanR; cx++) {
             for (int cz = pChunk.z - scanR; cz <= pChunk.z + scanR; cz++) {
                 int dx = Math.abs(cx - pChunk.x);
                 int dz = Math.abs(cz - pChunk.z);
-                if (dx <= renderDist + 1 && dz <= renderDist + 1) continue; // inside our render dist
+                if (dx <= renderDist + 1 && dz <= renderDist + 1) continue;
 
-                WorldChunk chunk = world.getChunkManager().getWorldChunk(cx, cz);
-                if (chunk != null && !chunk.isEmpty()) {
-                    suspicious.add(new ChunkPos(cx, cz));
+                try {
+                    if (level.getChunkSource().hasChunk(cx, cz)) {
+                        suspicious.add(new ChunkPos(cx, cz));
+                    }
+                } catch (Exception e) {
+                    // Skip chunk check errors
                 }
             }
         }
@@ -176,16 +175,19 @@ public class PlayerTracker {
         return best;
     }
 
-    private void notify(MinecraftClient client, String msg) {
+    private void notify(Minecraft client, String msg) {
         if (client.player != null) {
-            client.player.sendMessage(Text.literal(msg), false);
+            client.player.displayClientMessage(Component.literal(msg), false);
         }
     }
 
-    private void playSound(MinecraftClient client) {
-        if (client.player != null && client.world != null) {
-            client.player.playSound(SoundEvents.BLOCK_NOTE_BLOCK_PLING.value(),
-                    1.0f, 1.5f);
+    private void playSound(Minecraft client) {
+        if (client.player != null && client.level != null) {
+            try {
+                client.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1.0f, 1.5f);
+            } catch (Exception e) {
+                // Sound API might differ
+            }
         }
     }
 
@@ -193,5 +195,5 @@ public class PlayerTracker {
         return tracked.values();
     }
 
-    public void clear() { tracked.clear(); }
+    public void clearAll() { tracked.clear(); }
 }

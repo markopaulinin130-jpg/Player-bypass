@@ -4,69 +4,77 @@ import com.playermod.tracker.PlayerTracker;
 import com.playermod.render.PlayerESP;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.util.InputUtil;
-import net.minecraft.text.Text;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+import com.mojang.blaze3d.platform.InputConstants;
 import org.lwjgl.glfw.GLFW;
 
 public class PlayerMod implements ClientModInitializer {
 
-    public static final String MOD_ID = "playermod";
-    private static PlayerMod instance;
+    public static boolean enabled = false;
+    private static final PlayerTracker tracker = new PlayerTracker();
+    private static final PlayerESP esp = new PlayerESP();
 
-    private PlayerTracker tracker;
-    private PlayerESP esp;
-    private boolean enabled = true;
-
-    private KeyBinding toggleKey;
-    private KeyBinding clearKey;
+    private KeyMapping toggleKey;
+    private KeyMapping clearKey;
 
     @Override
     public void onInitializeClient() {
-        instance = this;
-        tracker = new PlayerTracker();
-        esp = new PlayerESP(tracker);
-
-        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Toggle Player Detector", InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_RIGHT_SHIFT, "PlayerMod"
+        toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+            "Toggle Player Detector",
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_RIGHT_SHIFT,
+            "PlayerMod"
         ));
 
-        clearKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "Clear Detections", InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_K, "PlayerMod"
+        clearKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+            "Clear Detections",
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_K,
+            "PlayerMod"
         ));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (toggleKey.wasPressed()) {
+            if (toggleKey.consumeClick()) {
                 enabled = !enabled;
                 if (client.player != null) {
-                    client.player.sendMessage(Text.literal(
-                            "§6§l[PlayerMod] §f" + (enabled ? "§aEnabled" : "§cDisabled")), true);
+                    client.player.displayClientMessage(
+                        Component.literal("\u00a7e[PlayerMod] " + (enabled ? "\u00a7aEnabled" : "\u00a7cDisabled")),
+                        false
+                    );
                 }
             }
 
-            if (clearKey.wasPressed()) {
-                tracker.clear();
+            if (clearKey.consumeClick()) {
+                tracker.clearAll();
                 if (client.player != null) {
-                    client.player.sendMessage(Text.literal(
-                            "§6§l[PlayerMod] §fDetections cleared"), true);
+                    client.player.displayClientMessage(
+                        Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all tracked players"),
+                        false
+                    );
                 }
             }
 
-            if (enabled && client.player != null && client.world != null) {
+            if (enabled && client.level != null && client.player != null) {
                 tracker.tick(client);
             }
         });
 
-        WorldRenderEvents.LAST.register(context -> {
-            if (enabled) esp.render(context);
+        HudRenderCallback.EVENT.register((guiGraphics, deltaTracker) -> {
+            if (enabled) {
+                try {
+                    esp.renderHud(guiGraphics, tracker);
+                } catch (Exception e) {
+                    // Silently prevent rendering crashes
+                }
+            }
         });
     }
 
-    public static PlayerMod getInstance() { return instance; }
-    public PlayerTracker getTracker() { return tracker; }
-    public boolean isEnabled() { return enabled; }
+    public static PlayerTracker getTracker() {
+        return tracker;
+    }
 }

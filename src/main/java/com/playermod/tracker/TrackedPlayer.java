@@ -1,7 +1,7 @@
 package com.playermod.tracker;
 
-import net.minecraft.util.math.ChunkPos;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -14,7 +14,7 @@ public class TrackedPlayer {
     private final long firstDetectedTick;
 
     private Set<ChunkPos> suspiciousChunks = new HashSet<>();
-    private Vec3d estimatedPos;
+    private Vec3 estimatedPos;
     private ChunkPos estimatedChunk;
 
     private final List<TriangulationSample> samples = new ArrayList<>();
@@ -24,8 +24,7 @@ public class TrackedPlayer {
     private boolean notifiedNew = false;
     private boolean notifiedPinpoint = false;
 
-    // guidance arrow: which way to walk for best triangulation
-    private Vec3d suggestedWalkDir = null;
+    private Vec3 suggestedWalkDir = null;
     private String suggestedDirName = "";
     private int suggestedWalkDist = 48;
 
@@ -52,7 +51,7 @@ public class TrackedPlayer {
         recalcEstimate();
     }
 
-    public void addSample(Vec3d playerPos, Set<ChunkPos> visible, long tick) {
+    public void addSample(Vec3 playerPos, Set<ChunkPos> visible, long tick) {
         samples.add(new TriangulationSample(playerPos, visible, tick));
         lastUpdateTick = tick;
 
@@ -73,12 +72,7 @@ public class TrackedPlayer {
         computeGuidance(playerPos);
     }
 
-    /**
-     * Figure out where to walk next to narrow down the detection.
-     * Walk perpendicular to the longest axis of the suspicious region,
-     * orbiting around the target so each sample cuts the area differently.
-     */
-    private void computeGuidance(Vec3d playerPos) {
+    private void computeGuidance(Vec3 playerPos) {
         if (suspiciousChunks.size() <= 1 || estimatedPos == null) {
             suggestedWalkDir = null;
             suggestedDirName = "";
@@ -92,7 +86,6 @@ public class TrackedPlayer {
             minZ = Math.min(minZ, cp.z); maxZ = Math.max(maxZ, cp.z);
         }
 
-        // walk perpendicular to the longer spread
         double dx, dz;
         if ((maxX - minX) >= (maxZ - minZ)) {
             dx = 0; dz = 1;
@@ -100,10 +93,9 @@ public class TrackedPlayer {
             dx = 1; dz = 0;
         }
 
-        // if we already walked this direction, rotate 90
         if (samples.size() >= 2 && playerPos != null) {
-            Vec3d first = samples.get(0).playerPos;
-            Vec3d last = samples.get(samples.size() - 1).playerPos;
+            Vec3 first = samples.get(0).playerPos;
+            Vec3 last = samples.get(samples.size() - 1).playerPos;
             double wdx = last.x - first.x, wdz = last.z - first.z;
             double wlen = Math.sqrt(wdx * wdx + wdz * wdz);
             if (wlen > 16) {
@@ -114,9 +106,8 @@ public class TrackedPlayer {
             }
         }
 
-        // orbit: pick the side we haven't sampled from yet
-        if (samples.size() > 0 && estimatedPos != null) {
-            Vec3d lastP = samples.get(samples.size() - 1).playerPos;
+        if (!samples.isEmpty() && estimatedPos != null) {
+            Vec3 lastP = samples.get(samples.size() - 1).playerPos;
             double cross = (lastP.x - estimatedPos.x) * dz - (lastP.z - estimatedPos.z) * dx;
             if (cross > 0) { dx = -dx; dz = -dz; }
         }
@@ -124,13 +115,12 @@ public class TrackedPlayer {
         double len = Math.sqrt(dx * dx + dz * dz);
         if (len > 0) { dx /= len; dz /= len; }
 
-        suggestedWalkDir = new Vec3d(dx, 0, dz);
+        suggestedWalkDir = new Vec3(dx, 0, dz);
         suggestedDirName = dirName(dx, dz);
         suggestedWalkDist = Math.max(32, getChunkRadius() * 16);
     }
 
     private String dirName(double x, double z) {
-        // MC: +Z = south, +X = east
         if (Math.abs(x) < 0.3 && z > 0) return "South";
         if (Math.abs(x) < 0.3 && z < 0) return "North";
         if (x > 0 && Math.abs(z) < 0.3) return "East";
@@ -148,7 +138,7 @@ public class TrackedPlayer {
             ax += (cp.x << 4) + 8; az += (cp.z << 4) + 8;
         }
         ax /= suspiciousChunks.size(); az /= suspiciousChunks.size();
-        estimatedPos = new Vec3d(ax, -30, az);
+        estimatedPos = new Vec3(ax, -30, az);
         estimatedChunk = new ChunkPos((int) ax >> 4, (int) az >> 4);
     }
 
@@ -191,21 +181,38 @@ public class TrackedPlayer {
         return Math.max(maxX - minX, maxZ - minZ) + 1;
     }
 
-    public double distanceTo(Vec3d pos) {
+    public double distanceTo(Vec3 pos) {
         return estimatedPos == null ? -1 : pos.distanceTo(estimatedPos);
+    }
+
+    public double getAngleTo(Vec3 playerPos, float playerYaw) {
+        if (estimatedPos == null) return 0;
+        double dx = estimatedPos.x - playerPos.x;
+        double dz = estimatedPos.z - playerPos.z;
+        double angle = Math.toDegrees(Math.atan2(-dx, dz));
+        double relative = angle - playerYaw;
+        while (relative > 180) relative -= 360;
+        while (relative < -180) relative += 360;
+        return relative;
+    }
+
+    public int getChunkDistance(Vec3 playerPos) {
+        if (estimatedPos == null) return 0;
+        double dx = estimatedPos.x - playerPos.x;
+        double dz = estimatedPos.z - playerPos.z;
+        return (int)(Math.sqrt(dx * dx + dz * dz) / 16);
     }
 
     public long staleness(long tick) { return tick - lastUpdateTick; }
 
-    // getters
     public int getId() { return id; }
-    public Vec3d getEstimatedPos() { return estimatedPos; }
+    public Vec3 getEstimatedPos() { return estimatedPos; }
     public ChunkPos getEstimatedChunk() { return estimatedChunk; }
     public Set<ChunkPos> getSuspiciousChunks() { return suspiciousChunks; }
     public double getConfidence() { return confidencePercent; }
     public boolean isPinpointed() { return pinpointed; }
     public long getFirstDetectedTick() { return firstDetectedTick; }
-    public Vec3d getSuggestedWalkDir() { return suggestedWalkDir; }
+    public Vec3 getSuggestedWalkDir() { return suggestedWalkDir; }
     public String getSuggestedDirName() { return suggestedDirName; }
     public int getSuggestedWalkDist() { return suggestedWalkDist; }
     public boolean hasNotifiedNew() { return notifiedNew; }
@@ -215,10 +222,10 @@ public class TrackedPlayer {
     public int getSampleCount() { return samples.size(); }
 
     private static class TriangulationSample {
-        final Vec3d playerPos;
+        final Vec3 playerPos;
         final Set<ChunkPos> chunks;
         final long tick;
-        TriangulationSample(Vec3d p, Set<ChunkPos> c, long t) {
+        TriangulationSample(Vec3 p, Set<ChunkPos> c, long t) {
             playerPos = p; chunks = new HashSet<>(c); tick = t;
         }
     }
