@@ -12,7 +12,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
 
 public class PlayerMod implements ClientModInitializer {
@@ -22,7 +22,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final PlayerESP esp = new PlayerESP();
 
     private static final KeyMapping.Category PLAYERMOD_CATEGORY =
-        KeyMapping.Category.register(ResourceLocation.fromNamespaceAndPath("playermod", "playermod"));
+        KeyMapping.Category.register(Identifier.fromNamespaceAndPath("playermod", "playermod"));
 
     private KeyMapping toggleKey;
     private KeyMapping clearKey;
@@ -69,7 +69,7 @@ public class PlayerMod implements ClientModInitializer {
 
         HudElementRegistry.attachElementAfter(
             VanillaHudElements.CHAT,
-            ResourceLocation.fromNamespaceAndPath("playermod", "overlay"),
+            Identifier.fromNamespaceAndPath("playermod", "overlay"),
             PlayerMod::renderHud
         );
     }
