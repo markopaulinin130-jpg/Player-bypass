@@ -11,47 +11,33 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Monitors chunk load/unload events to detect hidden players.
- *
- * ANTI-FAKE SYSTEM:
- * DonutSMP sends fake "decoy" chunks on RTP to fool player bypass mods.
- * We distinguish real from fake by:
- * 1. BURST DETECTION: Fake chunks arrive in large bursts (5+ at once) during RTP.
- *    Real hidden player chunks trickle in 1-3 at a time as the player moves.
- * 2. PERSISTENCE: Real player chunks stay loaded as long as the player is there.
- *    Fake decoy chunks disappear quickly (within seconds).
- * 3. MOVEMENT: Real player chunks shift position gradually as the player moves/mines.
- *    Fake chunks are static — they appear and vanish, never move.
- * 4. CORRELATION: Real player chunks correlate with sound/timing signals.
- *    Fake chunks have zero correlation with other detection methods.
+ * ULTRA-STRICT anti-fake filtering to prevent false positives.
  */
 public class ChunkMonitor {
 
     private final ConcurrentHashMap<ChunkPos, Long> suspiciousChunks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ChunkPos, Long> allLoadedChunks = new ConcurrentHashMap<>();
-
-    // Anti-fake tracking
     private final ConcurrentHashMap<ChunkPos, ChunkRecord> chunkRecords = new ConcurrentHashMap<>();
     private final LinkedList<Long> recentSuspiciousLoadTimes = new LinkedList<>();
-    private int burstCount = 0;
     private long lastBurstTick = 0;
 
-    // View distance learning
     private int learnedViewDist = -1;
     private int maxObservedDist = 0;
     private long learningUntilTick = -1;
 
-    // Debug counters
     private int debugTotalLoaded = 0;
     private int debugSuspiciousCount = 0;
     private int debugFakeFiltered = 0;
     private int debugConfirmedReal = 0;
 
-    // Thresholds
-    private static final int BURST_THRESHOLD = 4;       // 4+ suspicious chunks in 10 ticks = burst (fake)
-    private static final int BURST_WINDOW_TICKS = 10;    // Window for burst detection
-    private static final int MIN_PERSIST_TICKS = 100;    // Real chunks persist at least 5 sec (100 ticks)
-    private static final int MOVEMENT_CHECK_TICKS = 200; // Check for movement pattern after 10 sec
-    private static final int MAX_STALE_TICKS = 6000;     // Remove old records after 5 min
+    // STRICT thresholds
+    private static final int BURST_THRESHOLD = 2;           // 2+ suspicious in 10 ticks = burst
+    private static final int BURST_WINDOW_TICKS = 10;
+    private static final int BURST_COOLDOWN_TICKS = 200;    // 10 sec cooldown after burst (was 40)
+    private static final int MIN_PERSIST_TICKS = 300;       // 15 sec minimum persistence (was 100)
+    private static final int CONFIRM_DELAY_TICKS = 60;      // 3 sec before chunk counts as suspicious
+    private static final int MOVEMENT_CHECK_TICKS = 200;
+    private static final int MAX_STALE_TICKS = 6000;
 
     public void init() {
         ClientChunkEvents.CHUNK_LOAD.register(this::onChunkLoad);
@@ -87,36 +73,32 @@ public class ChunkMonitor {
 
         int viewDist = getEffectiveViewDist(mc);
 
-        // Chunk is outside our view distance = potentially suspicious
         if (dx > viewDist || dz > viewDist) {
-            // Track load time for burst detection
+            // Burst detection
             recentSuspiciousLoadTimes.add(tick);
             while (!recentSuspiciousLoadTimes.isEmpty() &&
                    tick - recentSuspiciousLoadTimes.peek() > BURST_WINDOW_TICKS) {
                 recentSuspiciousLoadTimes.poll();
             }
 
-            // BURST DETECTION: If many suspicious chunks load at once, it's likely fake
+            // BURST: multiple suspicious chunks at once = fake RTP
             if (recentSuspiciousLoadTimes.size() >= BURST_THRESHOLD) {
-                burstCount++;
                 lastBurstTick = tick;
-                debugFakeFiltered++;
-                // Mark as potentially fake but still record for later analysis
-                chunkRecords.put(cp, new ChunkRecord(tick, true, false));
-                return; // Don't add to suspicious yet
-            }
-
-            // If we just had a burst, chunks loading right after are likely also fake
-            if (tick - lastBurstTick < 40) { // 2 seconds after burst
                 debugFakeFiltered++;
                 chunkRecords.put(cp, new ChunkRecord(tick, true, false));
                 return;
             }
 
-            // Looks like a real suspicious chunk — record and track
-            suspiciousChunks.put(cp, tick);
+            // Cooldown after burst — anything loading soon after is also fake
+            if (tick - lastBurstTick < BURST_COOLDOWN_TICKS) {
+                debugFakeFiltered++;
+                chunkRecords.put(cp, new ChunkRecord(tick, true, false));
+                return;
+            }
+
+            // Record as PENDING — not suspicious yet, needs to persist
             chunkRecords.put(cp, new ChunkRecord(tick, false, false));
-            debugSuspiciousCount = suspiciousChunks.size();
+            // DON'T add to suspiciousChunks yet — wait for confirmation
         }
     }
 
@@ -126,12 +108,11 @@ public class ChunkMonitor {
         allLoadedChunks.remove(cp);
         debugTotalLoaded = allLoadedChunks.size();
 
-        // Check if this was a short-lived chunk (likely fake)
         ChunkRecord rec = chunkRecords.get(cp);
         if (rec != null) {
             long lifetime = tick - rec.loadTick;
             if (lifetime < MIN_PERSIST_TICKS) {
-                // Short-lived = fake decoy, remove from suspicious
+                // Short-lived = fake
                 suspiciousChunks.remove(cp);
                 rec.markedFake = true;
                 debugFakeFiltered++;
@@ -149,8 +130,31 @@ public class ChunkMonitor {
     }
 
     /**
-     * Full scan of loaded chunks, also with fake detection.
+     * Called each tick to promote pending chunks to suspicious after CONFIRM_DELAY.
+     * Only chunks that have been loaded for 3+ seconds get counted.
      */
+    public void tickConfirmation(long currentTick) {
+        for (Map.Entry<ChunkPos, ChunkRecord> entry : chunkRecords.entrySet()) {
+            ChunkRecord rec = entry.getValue();
+            if (rec.markedFake) continue;
+            if (rec.promoted) continue;
+
+            long age = currentTick - rec.loadTick;
+            if (age >= CONFIRM_DELAY_TICKS) {
+                // Check it's still loaded
+                if (allLoadedChunks.containsKey(entry.getKey())) {
+                    suspiciousChunks.put(entry.getKey(), rec.loadTick);
+                    rec.promoted = true;
+                    debugSuspiciousCount = suspiciousChunks.size();
+                } else {
+                    // Was unloaded before confirmation — fake
+                    rec.markedFake = true;
+                    debugFakeFiltered++;
+                }
+            }
+        }
+    }
+
     public Set<ChunkPos> scanLoadedChunks(Minecraft mc) {
         if (mc.level == null || mc.player == null) return Collections.emptySet();
 
@@ -163,20 +167,16 @@ public class ChunkMonitor {
             for (int cz = playerChunk.z() - scanR; cz <= playerChunk.z() + scanR; cz++) {
                 int dx = Math.abs(cx - playerChunk.x());
                 int dz = Math.abs(cz - playerChunk.z());
-
                 if (dx <= viewDist && dz <= viewDist) continue;
 
                 try {
                     if (mc.level.getChunkSource().hasChunk(cx, cz)) {
                         ChunkPos cp = new ChunkPos(cx, cz);
-
-                        // Check if this chunk has been flagged as fake
                         ChunkRecord rec = chunkRecords.get(cp);
                         if (rec != null && rec.markedFake) continue;
-
-                        suspicious.add(cp);
-                        if (!suspiciousChunks.containsKey(cp)) {
-                            suspiciousChunks.put(cp, mc.level.getGameTime());
+                        // Only count if promoted (confirmed persistent)
+                        if (rec != null && rec.promoted) {
+                            suspicious.add(cp);
                         }
                     }
                 } catch (Exception ignored) {}
@@ -187,14 +187,7 @@ public class ChunkMonitor {
         return suspicious;
     }
 
-    /**
-     * Analyze chunks for movement patterns.
-     * Real players cause chunks to shift over time; fake ones are static.
-     * Call this periodically (every ~200 ticks).
-     */
     public void analyzeMovement(long currentTick) {
-        // Count how many confirmed-real chunks have nearby neighbors that loaded later
-        // This indicates a moving player (new chunks load as old ones are left behind)
         int movingClusters = 0;
 
         for (Map.Entry<ChunkPos, ChunkRecord> entry : chunkRecords.entrySet()) {
@@ -202,7 +195,6 @@ public class ChunkMonitor {
             if (rec.markedFake || currentTick - rec.loadTick < MOVEMENT_CHECK_TICKS) continue;
 
             ChunkPos cp = entry.getKey();
-            // Check if newer suspicious chunks appeared near this one
             for (Map.Entry<ChunkPos, ChunkRecord> other : chunkRecords.entrySet()) {
                 if (other.getKey().equals(cp)) continue;
                 ChunkRecord otherRec = other.getValue();
@@ -210,7 +202,6 @@ public class ChunkMonitor {
 
                 int dx = Math.abs(cp.x() - other.getKey().x());
                 int dz = Math.abs(cp.z() - other.getKey().z());
-                // Adjacent chunk loaded later = movement
                 if (dx <= 3 && dz <= 3 && otherRec.loadTick > rec.loadTick) {
                     rec.confirmedReal = true;
                     movingClusters++;
@@ -222,16 +213,12 @@ public class ChunkMonitor {
         debugConfirmedReal = movingClusters;
     }
 
-    /**
-     * Confirm a chunk as real based on correlation with other detection methods.
-     * Called by PlayerTracker when sound/timing also points to this area.
-     */
     public void confirmChunkReal(ChunkPos cp) {
         ChunkRecord rec = chunkRecords.get(cp);
         if (rec != null) {
             rec.confirmedReal = true;
             rec.markedFake = false;
-            // Re-add to suspicious if it was filtered
+            rec.promoted = true;
             if (!suspiciousChunks.containsKey(cp)) {
                 suspiciousChunks.put(cp, rec.loadTick);
                 debugSuspiciousCount = suspiciousChunks.size();
@@ -239,14 +226,9 @@ public class ChunkMonitor {
         }
     }
 
-    /**
-     * Check if a position correlates with any suspicious chunk.
-     * Used for cross-referencing sound/timing detections.
-     */
     public boolean hasChunkNear(double x, double z, int radius) {
         int chunkX = (int) Math.floor(x) >> 4;
         int chunkZ = (int) Math.floor(z) >> 4;
-
         for (ChunkPos cp : suspiciousChunks.keySet()) {
             if (Math.abs(cp.x() - chunkX) <= radius && Math.abs(cp.z() - chunkZ) <= radius) {
                 return true;
@@ -265,9 +247,6 @@ public class ChunkMonitor {
         return new HashSet<>(suspiciousChunks.keySet());
     }
 
-    /**
-     * Get only chunks confirmed as real by persistence + movement + correlation.
-     */
     public Set<ChunkPos> getConfirmedRealChunks() {
         Set<ChunkPos> real = new HashSet<>();
         for (Map.Entry<ChunkPos, ChunkRecord> entry : chunkRecords.entrySet()) {
@@ -286,7 +265,6 @@ public class ChunkMonitor {
         learnedViewDist = -1;
         maxObservedDist = 0;
         learningUntilTick = -1;
-        burstCount = 0;
         lastBurstTick = 0;
         debugTotalLoaded = 0;
         debugSuspiciousCount = 0;
@@ -300,18 +278,17 @@ public class ChunkMonitor {
     public int getDebugFakeFiltered() { return debugFakeFiltered; }
     public int getDebugConfirmedReal() { return debugConfirmedReal; }
 
-    /**
-     * Internal record for tracking chunk lifecycle.
-     */
     private static class ChunkRecord {
         final long loadTick;
         boolean markedFake;
         boolean confirmedReal;
+        boolean promoted; // passed confirmation delay
 
         ChunkRecord(long loadTick, boolean markedFake, boolean confirmedReal) {
             this.loadTick = loadTick;
             this.markedFake = markedFake;
             this.confirmedReal = confirmedReal;
+            this.promoted = false;
         }
     }
 }

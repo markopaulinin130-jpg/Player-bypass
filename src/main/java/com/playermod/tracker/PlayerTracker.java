@@ -12,13 +12,16 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class PlayerTracker {
 
-    private static final long STALE_THRESHOLD = 12000;     // 10 min
-    private static final int SCAN_INTERVAL = 1;            // EVERY TICK — maximum speed
-    private static final int TRIANGULATE_INTERVAL = 20;    // Every 1 sec (was 40)
-    private static final int CLUSTER_MERGE_DIST = 5;
-    private static final int MIN_CLUSTER_SIZE = 1;         // Detect single chunks
+    private static final long STALE_THRESHOLD = 12000;
+    private static final int SCAN_INTERVAL = 1;
+    private static final int TRIANGULATE_INTERVAL = 20;
+    private static final int CLUSTER_MERGE_DIST = 4;
+    private static final int MIN_CLUSTER_SIZE = 3;         // Need 3+ chunks clustered (was 1)
+    private static final int MIN_PERSIST_BEFORE_TRACK = 100; // 5 sec before creating TrackedPlayer
+    private static final int MAX_TRACKED = 5;              // Max concurrent tracked players
 
     private final ConcurrentHashMap<Integer, TrackedPlayer> tracked = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, PendingDetection> pending = new ConcurrentHashMap<>();
     private final ChunkMonitor chunkMonitor = new ChunkMonitor();
     private int nextId = 1;
     private long lastScanTick = 0;
@@ -33,11 +36,9 @@ public class PlayerTracker {
         if (client.level == null || client.player == null) return;
         long tick = client.level.getGameTime();
 
-        // Tick timing analyzer every tick
         TimingAnalyzer.getInstance().onTick(client);
-
-        // Cleanup stale data
         chunkMonitor.cleanup(tick);
+        chunkMonitor.tickConfirmation(tick);
 
         if (tick - lastScanTick >= SCAN_INTERVAL) {
             lastScanTick = tick;
@@ -49,6 +50,9 @@ public class PlayerTracker {
             lastTriangulateTick = tick;
             triangulate(client, tick);
         }
+
+        // Promote pending detections that have persisted
+        promotePending(client, tick);
 
         // Notifications
         for (TrackedPlayer tp : tracked.values()) {
@@ -65,48 +69,39 @@ public class PlayerTracker {
                     posStr = " @ " + (int)tp.getEstimatedPos().x + ", " + (int)tp.getEstimatedPos().z;
                 }
                 notify(client, "\u00a7a\u00a7l[PlayerMod] \u00a7fHidden Player #" + tp.getId()
-                        + " \u00a7a\u00a7lPINPOINTED!" + posStr
-                        + " \u00a77(" + tp.getSignalCount() + " signals, "
-                        + tp.getSoundSignals() + " sound)");
-                playSound(client);
+                        + " \u00a7a\u00a7lPINPOINTED!" + posStr);
                 playSound(client);
             }
         }
 
-        // Remove stale tracked players
+        // Remove stale
         tracked.entrySet().removeIf(e -> e.getValue().staleness(tick) > STALE_THRESHOLD);
+        // Remove stale pending
+        pending.entrySet().removeIf(e -> tick - e.getValue().firstSeen > 6000);
     }
 
     private void scan(Minecraft client, long tick) {
         ClientLevel level = client.level;
         if (level == null) return;
 
-        // Method 1: Get suspicious chunks from event-based monitor
+        // Only use CONFIRMED suspicious chunks (passed persistence check)
         Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
 
-        // Method 2: Full poll scan (every 5th tick to save performance)
-        Set<ChunkPos> polledSuspicious;
         if (tick % 5 == 0) {
-            polledSuspicious = chunkMonitor.scanLoadedChunks(client);
-            suspicious.addAll(polledSuspicious);
+            Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
+            suspicious.addAll(polled);
         }
 
-        // Method 3: Packet-level detection from Mixins
+        // Packet/sound/timing only as SUPPLEMENTS, not standalone detections
         Set<ChunkPos> packetHints = PacketDetector.getInstance().drainAll();
-        suspicious.addAll(packetHints);
-
-        // Method 4: Sound detection
         Set<ChunkPos> soundHints = SoundDetector.getInstance().drainSoundHints();
-        suspicious.addAll(soundHints);
-
-        // Method 5: Timing analysis
         Set<ChunkPos> timingHints = TimingAnalyzer.getInstance().drainTimingHints();
-        suspicious.addAll(timingHints);
 
-        // ANTI-FAKE: Cross-correlate
+        // Cross-correlate: only add hints if they match existing suspicious chunks
         for (ChunkPos soundChunk : soundHints) {
             if (chunkMonitor.hasChunkNear(soundChunk.x() * 16.0, soundChunk.z() * 16.0, 3)) {
                 chunkMonitor.confirmChunkReal(soundChunk);
+                suspicious.add(soundChunk);
             }
         }
         for (ChunkPos timingChunk : timingHints) {
@@ -114,44 +109,129 @@ public class PlayerTracker {
                 chunkMonitor.confirmChunkReal(timingChunk);
             }
         }
+        // Packet hints only count if near existing suspicious
+        for (ChunkPos pkt : packetHints) {
+            if (chunkMonitor.hasChunkNear(pkt.x() * 16.0, pkt.z() * 16.0, 3)) {
+                suspicious.add(pkt);
+            }
+        }
 
-        // Movement analysis every 10 sec
         if (tick % 200 == 0) {
             chunkMonitor.analyzeMovement(tick);
         }
 
         if (suspicious.isEmpty()) return;
 
-        // Cluster the suspicious chunks
+        // Cluster — strict minimum
         List<Set<ChunkPos>> clusters = cluster(suspicious);
 
         for (Set<ChunkPos> cl : clusters) {
+            // Try to match to existing tracked player
             TrackedPlayer match = findMatch(cl);
             if (match != null) {
                 match.updateChunks(cl, tick);
-                
-                // Route specific signals directly to the tracked player
                 routeSignals(match, cl, soundHints, packetHints, timingHints);
-            } else {
-                TrackedPlayer newTp = new TrackedPlayer(nextId, cl, tick);
-                tracked.put(nextId, newTp);
-                routeSignals(newTp, cl, soundHints, packetHints, timingHints);
-                nextId++;
+            } else if (tracked.size() < MAX_TRACKED) {
+                // Don't create TrackedPlayer immediately — add to pending
+                addPending(cl, tick, soundHints, packetHints, timingHints);
             }
         }
     }
-    
+
     /**
-     * Route sound/packet/timing signals directly to a tracked player
-     * for multi-signal fusion and accurate pinpointing.
+     * Pending detection — must persist for MIN_PERSIST_BEFORE_TRACK ticks
+     * before becoming a real TrackedPlayer.
      */
+    private void addPending(Set<ChunkPos> cluster, long tick,
+                            Set<ChunkPos> soundHints, Set<ChunkPos> packetHints,
+                            Set<ChunkPos> timingHints) {
+        // Find existing pending near this cluster
+        for (PendingDetection pd : pending.values()) {
+            if (clustersOverlap(pd.chunks, cluster)) {
+                pd.chunks.addAll(cluster);
+                pd.lastSeen = tick;
+                pd.seenCount++;
+                // Count correlated signals
+                for (ChunkPos s : soundHints) {
+                    if (isChunkNearCluster(s, cluster, 4)) pd.soundCorrelations++;
+                }
+                return;
+            }
+        }
+
+        // New pending
+        PendingDetection pd = new PendingDetection();
+        pd.id = nextId++;
+        pd.chunks = new HashSet<>(cluster);
+        pd.firstSeen = tick;
+        pd.lastSeen = tick;
+        pd.seenCount = 1;
+        pd.soundCorrelations = 0;
+        for (ChunkPos s : soundHints) {
+            if (isChunkNearCluster(s, cluster, 4)) pd.soundCorrelations++;
+        }
+        pending.put(pd.id, pd);
+    }
+
+    /**
+     * Promote pending detections that have persisted long enough.
+     */
+    private void promotePending(Minecraft client, long tick) {
+        Iterator<Map.Entry<Integer, PendingDetection>> it = pending.entrySet().iterator();
+        while (it.hasNext()) {
+            PendingDetection pd = it.next().getValue();
+            long age = tick - pd.firstSeen;
+
+            // Must be seen for MIN_PERSIST_BEFORE_TRACK ticks
+            if (age < MIN_PERSIST_BEFORE_TRACK) continue;
+
+            // Must have been seen multiple times (not a one-off)
+            if (pd.seenCount < 3) {
+                // If old and not seen enough — fake, remove
+                if (age > MIN_PERSIST_BEFORE_TRACK * 3) {
+                    it.remove();
+                }
+                continue;
+            }
+
+            // Verify chunks still exist
+            Set<ChunkPos> stillLoaded = new HashSet<>();
+            for (ChunkPos cp : pd.chunks) {
+                if (chunkMonitor.getSuspiciousChunks().contains(cp)) {
+                    stillLoaded.add(cp);
+                }
+            }
+
+            if (stillLoaded.size() < 2) {
+                // Chunks disappeared — was fake
+                it.remove();
+                continue;
+            }
+
+            // PROMOTED — create real TrackedPlayer
+            TrackedPlayer tp = new TrackedPlayer(pd.id, stillLoaded, pd.firstSeen);
+            tracked.put(pd.id, tp);
+            it.remove();
+        }
+    }
+
+    private boolean clustersOverlap(Set<ChunkPos> a, Set<ChunkPos> b) {
+        for (ChunkPos ca : a) {
+            for (ChunkPos cb : b) {
+                if (Math.abs(ca.x() - cb.x()) <= CLUSTER_MERGE_DIST
+                        && Math.abs(ca.z() - cb.z()) <= CLUSTER_MERGE_DIST) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private void routeSignals(TrackedPlayer tp, Set<ChunkPos> cluster,
                                Set<ChunkPos> soundHints, Set<ChunkPos> packetHints,
                                Set<ChunkPos> timingHints) {
-        // Route sound hits — these give block-level precision
         for (ChunkPos cp : soundHints) {
             if (isChunkNearCluster(cp, cluster, 4)) {
-                // Get the actual position from SoundDetector
                 SoundDetector sd = SoundDetector.getInstance();
                 double[] pos = sd.getLastSoundPosition();
                 if (pos != null) {
@@ -159,22 +239,18 @@ public class PlayerTracker {
                 }
             }
         }
-        
-        // Route packet hits
         for (ChunkPos cp : packetHints) {
             if (isChunkNearCluster(cp, cluster, 3)) {
                 tp.addPacketHint(cp);
             }
         }
-        
-        // Route timing hits
         for (ChunkPos cp : timingHints) {
             if (isChunkNearCluster(cp, cluster, 5)) {
                 tp.addTimingHint(cp);
             }
         }
     }
-    
+
     private boolean isChunkNearCluster(ChunkPos cp, Set<ChunkPos> cluster, int radius) {
         for (ChunkPos cl : cluster) {
             if (Math.abs(cp.x() - cl.x()) <= radius && Math.abs(cp.z() - cl.z()) <= radius) {
@@ -190,30 +266,13 @@ public class PlayerTracker {
         if (level == null) return;
 
         Vec3 playerPos = client.player.position();
-
-        // Get current suspicious chunks from all sources
         Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
-        if (tick % 5 == 0) {
-            suspicious.addAll(chunkMonitor.scanLoadedChunks(client));
-        }
-        suspicious.addAll(PacketDetector.getInstance().drainAll());
-        suspicious.addAll(SoundDetector.getInstance().drainSoundHints());
-        suspicious.addAll(TimingAnalyzer.getInstance().drainTimingHints());
 
         for (TrackedPlayer tp : tracked.values()) {
             Set<ChunkPos> relevant = new HashSet<>(tp.getSuspiciousChunks());
             relevant.retainAll(suspicious);
             if (!relevant.isEmpty()) {
-                double oldConf = tp.getConfidence();
                 tp.addSample(playerPos, relevant, tick);
-
-                double newConf = tp.getConfidence();
-                if (newConf - oldConf >= 10 && newConf < 100 && !tp.isPinpointed()) {
-                    notify(client, "\u00a7e[PlayerMod] \u00a7fPlayer #" + tp.getId()
-                            + " narrowed to " + tp.getChunkRadius() + " chunks \u00a77("
-                            + String.format("%.0f%%", newConf) + ") \u00a7f\u2192 Walk "
-                            + tp.getSuggestedDirName() + " ~" + tp.getSuggestedWalkDist() + " blocks");
-                }
             }
         }
     }
@@ -280,15 +339,24 @@ public class PlayerTracker {
     }
 
     public ChunkMonitor getChunkMonitor() { return chunkMonitor; }
-
     public int getDebugScanCount() { return debugScanCount; }
 
     public void clearAll() {
         tracked.clear();
+        pending.clear();
         chunkMonitor.reset();
         PacketDetector.getInstance().reset();
         SoundDetector.getInstance().reset();
         TimingAnalyzer.getInstance().reset();
         nextId = 1;
+    }
+
+    private static class PendingDetection {
+        int id;
+        Set<ChunkPos> chunks;
+        long firstSeen;
+        long lastSeen;
+        int seenCount;
+        int soundCorrelations;
     }
 }
