@@ -50,20 +50,29 @@ public class PlayerESP {
         int y = 3;
         int w = 160;
 
-        Set<ChunkPos> susChunks = monitor.getSuspiciousChunks();
+        // Only show CONFIRMED chunks within 12 chunks
         Set<ChunkPos> confirmedChunks = monitor.getConfirmedRealChunks();
-        int susCount = susChunks.size();
+        ChunkPos playerChunk = mc.player.chunkPosition();
+
+        // Filter: only within 12 chunks of player
+        List<ChunkPos> nearChunks = new ArrayList<>();
+        for (ChunkPos cp : confirmedChunks) {
+            int dx = Math.abs(cp.x() - playerChunk.x());
+            int dz = Math.abs(cp.z() - playerChunk.z());
+            if (Math.max(dx, dz) <= 12) {
+                nearChunks.add(cp);
+            }
+        }
+        int chunkCount = nearChunks.size();
+        int maxShow = Math.min(chunkCount, 6);
 
         long elapsed = tick - lastScanTick;
         if (elapsed >= SCAN_INTERVAL_TICKS) lastScanTick = tick;
         int scanSec = (int)((SCAN_INTERVAL_TICKS - (tick - lastScanTick)) / 20);
 
-        List<ChunkPos> chunkList = new ArrayList<>(susChunks);
-        int maxChunks = Math.min(chunkList.size(), 6);
-
         int lines = 1;
         if (!players.isEmpty()) lines += players.size() * 3;
-        else if (susCount > 0) lines += maxChunks + (susCount > maxChunks ? 1 : 0);
+        else if (chunkCount > 0) lines += maxShow + (chunkCount > maxShow ? 1 : 0);
         else lines += 1;
         int totalH = lines * 10 + 6;
 
@@ -80,35 +89,25 @@ public class PlayerESP {
         gfx.text(font, scanTxt, x + w - font.width(scanTxt) - 4, ty, DARK, false);
         ty += 11;
 
-        // Suschunk list with COLORS
-        if (susCount > 0 && players.isEmpty()) {
-            for (int i = 0; i < maxChunks; i++) {
-                ChunkPos cp = chunkList.get(i);
+        // Only confirmed chunks shown
+        if (chunkCount > 0 && players.isEmpty()) {
+            for (int i = 0; i < maxShow; i++) {
+                ChunkPos cp = nearChunks.get(i);
                 int blockX = cp.x() * 16 + 8;
                 int blockZ = cp.z() * 16 + 8;
+                int dist = Math.max(Math.abs(cp.x() - playerChunk.x()),
+                                    Math.abs(cp.z() - playerChunk.z()));
 
-                // Pick color based on chunk state
-                int color;
-                if (confirmedChunks.contains(cp)) {
-                    color = SUS_CONFIRMED; // red = confirmed real player
-                } else {
-                    // Check age
-                    long age = monitor.getChunkAge(cp, tick);
-                    if (age > 400) {
-                        color = SUS_PERSIST; // orange = been there a while
-                    } else {
-                        color = SUS_NEW; // yellow = just appeared
-                    }
-                }
+                // Color by distance
+                int color = dist <= 3 ? GREEN : (dist <= 6 ? YELLOW : (dist <= 9 ? ORANGE : RED));
 
-                // Color dot + coords
                 String dot = "\u25CF ";
                 gfx.text(font, dot, x + 3, ty, color, false);
-                gfx.text(font, blockX + ", " + blockZ, x + 3 + font.width(dot), ty, color, false);
+                gfx.text(font, blockX + ", " + blockZ + " (" + dist + "c)", x + 3 + font.width(dot), ty, color, false);
                 ty += 10;
             }
-            if (susCount > maxChunks) {
-                gfx.text(font, "+" + (susCount - maxChunks) + " more", x + 4, ty, DARK, false);
+            if (chunkCount > maxShow) {
+                gfx.text(font, "+" + (chunkCount - maxShow) + " more", x + 4, ty, DARK, false);
             }
             return;
         }

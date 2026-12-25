@@ -161,7 +161,7 @@ public class ChunkMonitor {
         Set<ChunkPos> suspicious = new HashSet<>();
         ChunkPos playerChunk = mc.player.chunkPosition();
         int viewDist = getEffectiveViewDist(mc);
-        int scanR = viewDist + 16;
+        int scanR = Math.min(viewDist + 12, 12); // Max 12 chunks away
 
         for (int cx = playerChunk.x() - scanR; cx <= playerChunk.x() + scanR; cx++) {
             for (int cz = playerChunk.z() - scanR; cz <= playerChunk.z() + scanR; cz++) {
