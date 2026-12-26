@@ -58,6 +58,11 @@ public class UltimateScanner {
     private static final int MIN_ACTIVITY = 4;
     private static final int MIN_BREATHS = 2;
 
+    // Block Update Counter (Specter-style)
+    private static final int UPDATE_CHECK_INTERVAL = 100; // Every 5 sec
+    private static final double UPDATE_RATIO_THRESHOLD = 3.0; // 3x avg = suspicious
+    private static final int MIN_UPDATES_TO_FLAG = 8; // Min updates to flag chunk
+
     // Triangulation
     private static final double MIN_READING_DIST = 32.0;
     private static final int TRI_THRESHOLD = 3;
@@ -90,6 +95,11 @@ public class UltimateScanner {
     private int learnedViewDist = -1;
     private int maxObservedDist = 0;
     private long learningUntilTick = -1;
+
+    // --- Block Update Counter ---
+    private final ConcurrentHashMap<Long, int[]> blockUpdates = new ConcurrentHashMap<>(); // [count, lastResetTick]
+    private int totalUpdateChunks = 0;
+    private long totalUpdateSum = 0;
 
     // --- Triangulation ---
     private final List<TriReading> readings = new ArrayList<>();
@@ -163,21 +173,27 @@ public class UltimateScanner {
             }
         }
 
-        // --- 4. DEEP SCAN queue ---
+        // --- 4. BLOCK UPDATE COUNTER (Specter-style) ---
+        countBlockUpdates(mc, playerChunk, simDist, gameTick);
+        if (ticks % UPDATE_CHECK_INTERVAL == 0) {
+            analyzeBlockUpdates(playerChunk, gameTick);
+        }
+
+        // --- 5. DEEP SCAN queue ---
         if (gameTick % 40 == 0) {
             queueDeepScan(mc, playerChunk);
         }
         processDeepQueue(mc, gameTick);
 
-        // --- 5. CHUNK MONITOR confirmation ---
+        // --- 6. CHUNK MONITOR confirmation ---
         tickChunkMonitor(gameTick);
 
-        // --- 6. FEED TARGETS (every second) ---
+        // --- 7. FEED TARGETS (every second) ---
         if (ticks % 20 == 0) {
             feedTargets(playerChunk, gameTick);
         }
 
-        // --- 7. TRIANGULATION (every 3 sec) ---
+        // --- 8. TRIANGULATION (every 3 sec) ---
         if (gameTick - lastTriTick >= 60) {
             lastTriTick = gameTick;
             Set<ChunkPos> sus = getSuspiciousChunks(playerChunk);
@@ -186,7 +202,7 @@ public class UltimateScanner {
             }
         }
 
-        // --- 8. CLEANUP ---
+        // --- 9. CLEANUP ---
         if (ticks % 1200 == 0) {
             cleanup(gameTick, playerChunk);
         }
@@ -252,6 +268,101 @@ public class UltimateScanner {
         ev.events++;
         ev.lastEvidence = tick;
         ev.types.add(type);
+    }
+
+    // ==================== BLOCK UPDATE COUNTER ====================
+
+    /**
+     * Count block state changes per chunk every tick.
+     * Chunks near a player get MORE random tick updates (crop growth, leaf decay,
+     * fluid flow, fire spread, etc). By counting ALL changes per chunk,
+     * we find where players are — even when hidden.
+     * This is likely what Specter uses for fast detection.
+     */
+    private void countBlockUpdates(Minecraft mc, ChunkPos playerChunk, int simDist, long tick) {
+        if (mc.level == null) return;
+
+        for (Map.Entry<Long, ChunkSnapshot> entry : snapshots.entrySet()) {
+            ChunkSnapshot snap = entry.getValue();
+            if (!snap.initialized || snap.chunk == null) continue;
+
+            int cx = (int)(entry.getKey() >> 32);
+            int cz = (int)(long) entry.getKey();
+            int chunkDist = Math.max(Math.abs(cx - playerChunk.x()), Math.abs(cz - playerChunk.z()));
+            if (chunkDist < SELF_IGNORE || chunkDist > MAX_RANGE) continue;
+
+            // Sample random positions in chunk to count changes
+            LevelChunk chunk = snap.chunk;
+            int changes = 0;
+
+            // Check surface + underground for ANY block change
+            for (Map.Entry<BlockPos, BlockState> be : snap.surfaceBlocks.entrySet()) {
+                BlockPos pos = be.getKey();
+                BlockState before = be.getValue();
+                try {
+                    BlockState now = chunk.getBlockState(pos);
+                    if (!now.equals(before)) changes++;
+                } catch (Exception ignored) {}
+            }
+
+            // Also sample a few underground positions for random tick detection
+            Random rng = new Random(tick * 31 + cx * 7 + cz);
+            for (int s = 0; s < 8; s++) {
+                int sx = rng.nextInt(16);
+                int sy = DEEP_Y_START + rng.nextInt(DEEP_Y_END - DEEP_Y_START);
+                int sz = rng.nextInt(16);
+                BlockPos sp = new BlockPos(chunk.getPos().getMinBlockX() + sx, sy,
+                                           chunk.getPos().getMinBlockZ() + sz);
+                try {
+                    BlockState state = chunk.getBlockState(sp);
+                    // Count blocks that indicate activity (lit furnaces, flowing water changes etc)
+                    String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                    if (id.contains("lit_") || id.contains("campfire") || id.contains("candle")) {
+                        changes += 2; // Lit furnaces = strong signal
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            if (changes > 0) {
+                long key = entry.getKey();
+                int[] data = blockUpdates.computeIfAbsent(key, k -> new int[]{0, (int) tick});
+                data[0] += changes;
+            }
+        }
+    }
+
+    private void analyzeBlockUpdates(ChunkPos playerChunk, long tick) {
+        if (blockUpdates.isEmpty()) return;
+
+        // Calculate average updates per chunk
+        int total = 0, count = 0;
+        for (int[] data : blockUpdates.values()) {
+            total += data[0];
+            count++;
+        }
+        if (count == 0) return;
+        double avg = (double) total / count;
+        if (avg < 1) avg = 1;
+
+        // Flag chunks with significantly more updates than average
+        for (Map.Entry<Long, int[]> entry : blockUpdates.entrySet()) {
+            int updates = entry.getValue()[0];
+            double ratio = updates / avg;
+
+            if (ratio >= UPDATE_RATIO_THRESHOLD && updates >= MIN_UPDATES_TO_FLAG) {
+                int cx = (int)(entry.getKey() >> 32);
+                int cz = (int)(long) entry.getKey();
+                int chunkDist = Math.max(Math.abs(cx - playerChunk.x()), Math.abs(cz - playerChunk.z()));
+                if (chunkDist >= SELF_IGNORE && chunkDist <= MAX_RANGE) {
+                    ChunkPos cp = new ChunkPos(cx, cz);
+                    int conf = Math.min(85, 40 + (int)(ratio * 5));
+                    lockTarget(cp, TargetType.PLAYER, "UPD×" + updates, 0, conf, tick);
+                }
+            }
+        }
+
+        // Reset counters
+        blockUpdates.clear();
     }
 
     // ==================== DEEP SCAN ====================
@@ -566,12 +677,13 @@ public class UltimateScanner {
     public int getTargetCount() { return targets.size(); }
     public int getReadingCount() { return readings.size(); }
     public int getScanCount() { return scanCount; }
+    public int getUpdateCount() { int t=0; for(int[] d:blockUpdates.values()) t+=d[0]; return t; }
 
     // ==================== RESET ====================
 
     public void resetAll() {
         targets.clear(); nextTargetId = 1;
-        snapshots.clear(); tickingChunks.clear(); eatingEntities.clear();
+        snapshots.clear(); tickingChunks.clear(); eatingEntities.clear(); blockUpdates.clear();
         deepChunks.clear(); deepScanned.clear(); deepQueue.clear();
         suspiciousChunks.clear(); allLoaded.clear(); chunkRecords.clear();
         recentBurstTimes.clear(); activityLog.clear(); breathLog.clear();

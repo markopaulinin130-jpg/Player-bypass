@@ -87,6 +87,8 @@ public class PlayerESP {
         drawStat(gfx, font, "D:", sc.getDeepCount(), 0xFFFF55FF, ox, ty);
         ox += font.width("D:" + sc.getDeepCount()) + 3;
         drawStat(gfx, font, "S:", sc.getSusCount(), 0xFFAAAAFF, ox, ty);
+        ox += font.width("S:" + sc.getSusCount()) + 3;
+        drawStat(gfx, font, "U:", sc.getUpdateCount(), 0xFFFFAA00, ox, ty);
         ty += 10;
 
         // Targets + tri
