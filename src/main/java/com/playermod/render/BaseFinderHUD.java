@@ -190,10 +190,10 @@ public class BaseFinderHUD {
 
         boolean moving = finder.isPlayerMovementDetected();
         boolean guaranteed = finder.hasGuaranteedBlocks();
-        boolean renderBubble = finder.isRenderBubbleDetected();
+        boolean soundDetected = finder.isSoundPlayerDetected();
         String label1;
-        if (renderBubble) {
-            // RENDER BUBBLE = 100% player, anti-ESP leak detected
+        if (soundDetected) {
+            // SOUND = 100% player, exact coordinates from sound packet
             label1 = "PLAYER " + conf + "%";
         } else if (moving) {
             // Movement detected = 100% player there right now
@@ -206,7 +206,7 @@ public class BaseFinderHUD {
             label1 = "AREA " + conf + "%";
         }
         String label2 = dist + "m";
-        if (renderBubble) label2 += "  \u279c ESP";
+        if (soundDetected) label2 += "  \u279c SOUND";
         else if (moving) label2 += "  \u279c LIVE";
         else if (guaranteed) label2 += "  \u279c UNRAIDED";
         else label2 += "  \u279c CHECK";

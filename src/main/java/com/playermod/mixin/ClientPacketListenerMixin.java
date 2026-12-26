@@ -6,6 +6,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -40,7 +41,18 @@ public class ClientPacketListenerMixin {
         } catch (Exception ignored) {}
     }
 
-    // Light updates are tracked via block updates of light-emitting blocks
-    // (torches, lanterns, redstone lamps, etc.) in BaseFinder.onBlockUpdate()
-    // No need for separate light packet interception — block changes are more reliable
+    // === v19.3: SOUND PACKET INTERCEPTION ===
+    // Anti-ESP blocks BLOCK data below y=0, but NOT sound packets!
+    // Player sounds (footsteps, mining, eating, damage) include EXACT coordinates.
+    // If we hear player sounds from below y=0 = 100% PLAYER there.
+    @Inject(method = "handleSoundEvent", at = @At("TAIL"), require = 0)
+    private void playermod$onSound(ClientboundSoundPacket packet, CallbackInfo ci) {
+        if (!PlayerMod.enabled) return;
+        try {
+            BaseFinder.getInstance().onSoundPacket(
+                packet.getX(), packet.getY(), packet.getZ(),
+                packet.getSound().value().location().getPath()
+            );
+        } catch (Exception ignored) {}
+    }
 }

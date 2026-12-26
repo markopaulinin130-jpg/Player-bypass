@@ -131,6 +131,14 @@ public class BaseFinder {
     private volatile boolean renderBubbleDetected = false;
     private volatile double renderBubbleX = 0, renderBubbleZ = 0;
 
+    // === v19.3: SOUND PACKET DETECTION ===
+    // Anti-ESP blocks block data but NOT sound packets!
+    // Player sounds below y=0 = 100% player with EXACT coordinates
+    private volatile boolean soundPlayerDetected = false;
+    private volatile double soundPlayerX = 0, soundPlayerY = 0, soundPlayerZ = 0;
+    private final List<long[]> soundTimestamps = new CopyOnWriteArrayList<>(); // [timestamp, x*1000, z*1000]
+    private static final Set<String> PLAYER_SOUNDS = new HashSet<>();
+
     // === LIGHT CHANGE DETECTION ===
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
     private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
@@ -307,6 +315,65 @@ public class BaseFinder {
         RENDER_BUBBLE_BLOCKS.add(Blocks.SAND);
         RENDER_BUBBLE_BLOCKS.add(Blocks.SANDSTONE);
         RENDER_BUBBLE_BLOCKS.add(Blocks.MUD);
+
+        // === PLAYER SOUNDS — sounds ONLY a player makes ===
+        // These sounds below y=0 = 100% player
+        PLAYER_SOUNDS.add("entity.player.hurt");
+        PLAYER_SOUNDS.add("entity.player.death");
+        PLAYER_SOUNDS.add("entity.player.attack.strong");
+        PLAYER_SOUNDS.add("entity.player.attack.weak");
+        PLAYER_SOUNDS.add("entity.player.attack.sweep");
+        PLAYER_SOUNDS.add("entity.player.attack.crit");
+        PLAYER_SOUNDS.add("entity.player.attack.knockback");
+        PLAYER_SOUNDS.add("entity.player.attack.nodamage");
+        PLAYER_SOUNDS.add("entity.player.burp");
+        PLAYER_SOUNDS.add("entity.player.breath");
+        PLAYER_SOUNDS.add("entity.player.swim");
+        PLAYER_SOUNDS.add("entity.player.splash");
+        PLAYER_SOUNDS.add("entity.player.splash.high_speed");
+        PLAYER_SOUNDS.add("entity.player.big_fall");
+        PLAYER_SOUNDS.add("entity.player.small_fall");
+        PLAYER_SOUNDS.add("entity.player.levelup");
+        // Mining/placing sounds — could be player
+        PLAYER_SOUNDS.add("entity.item.pickup");
+        PLAYER_SOUNDS.add("entity.experience_orb.pickup");
+        // Armor/equip
+        PLAYER_SOUNDS.add("item.armor.equip_netherite");
+        PLAYER_SOUNDS.add("item.armor.equip_diamond");
+        PLAYER_SOUNDS.add("item.armor.equip_iron");
+        PLAYER_SOUNDS.add("item.armor.equip_gold");
+        PLAYER_SOUNDS.add("item.armor.equip_chain");
+        PLAYER_SOUNDS.add("item.armor.equip_leather");
+        PLAYER_SOUNDS.add("item.armor.equip_elytra");
+        // Eating/drinking
+        PLAYER_SOUNDS.add("entity.generic.eat");
+        PLAYER_SOUNDS.add("entity.generic.drink");
+        // Chest/container interaction
+        PLAYER_SOUNDS.add("block.chest.open");
+        PLAYER_SOUNDS.add("block.chest.close");
+        PLAYER_SOUNDS.add("block.ender_chest.open");
+        PLAYER_SOUNDS.add("block.ender_chest.close");
+        PLAYER_SOUNDS.add("block.barrel.open");
+        PLAYER_SOUNDS.add("block.barrel.close");
+        PLAYER_SOUNDS.add("block.shulker_box.open");
+        PLAYER_SOUNDS.add("block.shulker_box.close");
+        // Crafting/anvil
+        PLAYER_SOUNDS.add("block.anvil.use");
+        PLAYER_SOUNDS.add("block.enchantment_table.use");
+        PLAYER_SOUNDS.add("block.brewing_stand.brew");
+        // Totem
+        PLAYER_SOUNDS.add("item.totem.use");
+        // Elytra
+        PLAYER_SOUNDS.add("item.elytra.flying");
+        // Trident
+        PLAYER_SOUNDS.add("item.trident.throw");
+        PLAYER_SOUNDS.add("item.trident.return");
+        // Crossbow/bow
+        PLAYER_SOUNDS.add("item.crossbow.shoot");
+        PLAYER_SOUNDS.add("entity.arrow.shoot");
+        PLAYER_SOUNDS.add("item.crossbow.loading_start");
+        PLAYER_SOUNDS.add("item.crossbow.loading_middle");
+        PLAYER_SOUNDS.add("item.crossbow.loading_end");
     }
 
     public static BaseFinder getInstance() {
@@ -513,78 +580,6 @@ public class BaseFinder {
         Block block = state.getBlock();
         int blockY = pos.getY();
 
-        // === v19.2: RENDER BUBBLE ESP ===
-        // ONLY active when YOU are underground (below y=0).
-        // When on surface, server sends chunk data below y=0 during loading = NOT render bubble.
-        // When YOU are underground, anti-ESP hides everything except ~3 blocks around players.
-        // Block updates from NATURAL terrain far from you = another player's render bubble.
-        Minecraft mcEsp = Minecraft.getInstance();
-        boolean playerUnderground = mcEsp.player != null && mcEsp.player.getY() < 0;
-        if (playerUnderground && blockY < 0 && RENDER_BUBBLE_BLOCKS.contains(block)) {
-            // Skip blocks very close to us — that's OUR render bubble, not another player's
-            double distToPlayer = mcEsp.player != null ?
-                Math.sqrt(Math.pow(pos.getX() - mcEsp.player.getX(), 2) + Math.pow(pos.getZ() - mcEsp.player.getZ(), 2)) : 0;
-            if (distToPlayer < 16) return; // Skip blocks within 16 blocks of us — our own bubble
-            renderBubbleHits.merge(chunkKey, 1, Integer::sum);
-            
-            // Track timestamps for recent detection
-            long now = System.currentTimeMillis();
-            long[] stamps = renderBubbleTimestamps.computeIfAbsent(chunkKey, k -> new long[8]);
-            System.arraycopy(stamps, 1, stamps, 0, stamps.length - 1);
-            stamps[stamps.length - 1] = now;
-            
-            // Count recent hits in this chunk
-            int recentHits = 0;
-            for (long t : stamps) {
-                if (t > 0 && now - t < RENDER_BUBBLE_WINDOW_MS) recentHits++;
-            }
-            
-            // 3+ natural block updates below y=0 in 8 seconds = RENDER BUBBLE = PLAYER
-            if (recentHits >= RENDER_BUBBLE_THRESHOLD && !renderBubbleDetected) {
-                renderBubbleDetected = true;
-                renderBubbleX = pos.getX();
-                renderBubbleZ = pos.getZ();
-                
-                // INSTANT detection — this is 100% a player
-                bypassState = BypassState.PINPOINTED;
-                bypassCentroidX = pos.getX();
-                bypassCentroidZ = pos.getZ();
-                bypassSpreadRadius = 5; // Very tight — render bubble is small
-                bypassConfidence = 99;
-                smoothedConfidence = 99;
-                centroidLocked = true;
-                lockedCentroidX = pos.getX();
-                lockedCentroidZ = pos.getZ();
-                
-                Minecraft mc = Minecraft.getInstance();
-                if (mc.player != null) {
-                    mc.player.sendSystemMessage(
-                        net.minecraft.network.chat.Component.literal(
-                            "\u00a7a[ESP] \u00a76\u00a7lRENDER BUBBLE DETECTED! \u00a7fPlayer at " + 
-                            pos.getX() + ", " + pos.getZ() + " (y=" + blockY + ")")
-                    );
-                    try {
-                        mc.player.playSound(
-                            net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(),
-                            1.0F, 2.5F);
-                    } catch (Exception ignored) {}
-                }
-                return; // Don't process further — this IS the signal
-            }
-            
-            // Update render bubble position (average of recent hits)
-            if (renderBubbleDetected) {
-                // EMA to track moving bubble
-                renderBubbleX = renderBubbleX * 0.7 + pos.getX() * 0.3;
-                renderBubbleZ = renderBubbleZ * 0.7 + pos.getZ() * 0.3;
-                // Update centroid to follow bubble
-                lockedCentroidX = renderBubbleX;
-                lockedCentroidZ = renderBubbleZ;
-                bypassCentroidX = renderBubbleX;
-                bypassCentroidZ = renderBubbleZ;
-            }
-        }
-
         // === v19.2: AGGRESSIVE ENVIRONMENTAL FILTER ===
         // ANYTHING that updates on its own WITHOUT a player = NOT a live signal
         // This includes: redstone, farms, nature, weather, gravity, growth, decay
@@ -679,6 +674,78 @@ public class BaseFinder {
             }
         }
     }
+
+    // ==========================================
+    // v19.3: SOUND PACKET DETECTION
+    // Anti-ESP blocks block data, NOT sound packets!
+    // Player sounds below y=0 = 100% PLAYER
+    // ==========================================
+
+    public void onSoundPacket(double x, double y, double z, String soundPath) {
+        // Only care about sounds below y=0 (underground)
+        if (y >= 0) return;
+        
+        // Check if it's a player-specific sound
+        boolean isPlayerSound = PLAYER_SOUNDS.contains(soundPath);
+        
+        // Also catch any sound with "player" in the path
+        if (!isPlayerSound && soundPath.contains("player")) {
+            isPlayerSound = true;
+        }
+        
+        // Also catch step/footstep sounds (walking) — these have block-specific names
+        // e.g. block.stone.step, block.deepslate.step, block.wood.step
+        if (!isPlayerSound && soundPath.contains(".step")) {
+            isPlayerSound = true;
+        }
+        
+        // Also catch block break/place sounds (mining) below y=0
+        if (!isPlayerSound && (soundPath.contains(".break") || soundPath.contains(".place"))) {
+            isPlayerSound = true;
+        }
+        
+        if (!isPlayerSound) return;
+        
+        // PLAYER SOUND DETECTED BELOW y=0!
+        soundPlayerDetected = true;
+        soundPlayerX = x;
+        soundPlayerY = y;
+        soundPlayerZ = z;
+        
+        // Track for confirmation (multiple sounds = more certain)
+        long now = System.currentTimeMillis();
+        soundTimestamps.add(new long[]{now, (long)(x * 1000), (long)(z * 1000)});
+        // Clean old timestamps (older than 30s)
+        soundTimestamps.removeIf(t -> now - t[0] > 30000);
+        
+        // INSTANT PINPOINT — sound = player, period
+        bypassState = BypassState.PINPOINTED;
+        bypassCentroidX = x;
+        bypassCentroidZ = z;
+        bypassSpreadRadius = 3; // Sound gives exact position
+        bypassConfidence = 100;
+        smoothedConfidence = 100;
+        centroidLocked = true;
+        lockedCentroidX = x;
+        lockedCentroidZ = z;
+        
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            mc.player.sendSystemMessage(
+                net.minecraft.network.chat.Component.literal(
+                    "\u00a7a[SOUND] \u00a7c\u00a7lPLAYER DETECTED! \u00a7fSound: " + soundPath + 
+                    " at " + (int)x + ", " + (int)y + ", " + (int)z)
+            );
+            try {
+                mc.player.playSound(
+                    net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(),
+                    1.0F, 2.5F);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public boolean isSoundPlayerDetected() { return soundPlayerDetected; }
+    public double getSoundPlayerY() { return soundPlayerY; }
 
     // ==========================================
     // LIGHT UPDATE PACKET
@@ -1755,6 +1822,8 @@ public class BaseFinder {
         renderBubbleHits.clear();
         renderBubbleTimestamps.clear();
         renderBubbleDetected = false;
+        soundPlayerDetected = false;
+        soundTimestamps.clear();
         dugChecker.reset();
         trailLength = 0;
         lastPos = null;
@@ -1803,6 +1872,8 @@ public class BaseFinder {
         renderBubbleHits.clear();
         renderBubbleTimestamps.clear();
         renderBubbleDetected = false;
+        soundPlayerDetected = false;
+        soundTimestamps.clear();
         // NOTE: persistentSignals is NOT cleared — that's the cross-RTP memory
         bypassCentroidX = 0;
         bypassCentroidZ = 0;
