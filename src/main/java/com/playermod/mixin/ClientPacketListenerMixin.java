@@ -4,11 +4,7 @@ import com.playermod.PlayerMod;
 import com.playermod.scanner.BaseFinder;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
-import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
-import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
-import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
-import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.network.protocol.game.*;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -58,26 +54,51 @@ public class ClientPacketListenerMixin {
     }
 
     // === v19.4: CHUNK LOAD TRACKING ===
-    // Track when chunks are loaded so we can ignore initial light data
     @Inject(method = "handleLevelChunkWithLight", at = @At("TAIL"), require = 0)
     private void playermod$onChunkLoad(ClientboundLevelChunkWithLightPacket packet, CallbackInfo ci) {
         if (!PlayerMod.enabled) return;
         try {
-            BaseFinder.getInstance().onChunkLoaded(packet.getX(), packet.getZ());
+            int cx = getIntField(packet, "x", "chunkX");
+            int cz = getIntField(packet, "z", "chunkZ");
+            BaseFinder.getInstance().onChunkLoaded(cx, cz);
         } catch (Exception ignored) {}
     }
 
-    // === v19.4: LIGHT UPDATE PACKET INTERCEPTION ===
-    // THIS IS THE KEY METHOD — what Specter's PrimeChunkFinder uses.
-    // Anti-ESP blocks BLOCK data below y=0 but may NOT block light updates.
-    // When a player places/breaks a torch underground, the server sends
-    // ClientboundLightUpdatePacket with the chunk coordinates.
-    // Just RECEIVING a light update for a chunk = player activity there.
+    // === v19.4: LIGHT UPDATE PACKET — KEY DETECTION ===
+    // Anti-ESP blocks block data below y=0 but may NOT block light updates.
+    // When a player places/breaks torches underground, server sends light packets.
     @Inject(method = "handleLightUpdatePacket", at = @At("TAIL"), require = 0)
     private void playermod$onLightUpdate(ClientboundLightUpdatePacket packet, CallbackInfo ci) {
         if (!PlayerMod.enabled) return;
         try {
-            BaseFinder.getInstance().onLightUpdatePacket(packet.getX(), packet.getZ());
+            int cx = getIntField(packet, "x", "chunkX");
+            int cz = getIntField(packet, "z", "chunkZ");
+            BaseFinder.getInstance().onLightUpdatePacket(cx, cz);
         } catch (Exception ignored) {}
+    }
+
+    // MC 26.3 packet field names may vary — try multiple names via reflection
+    private static int getIntField(Object obj, String... names) throws Exception {
+        for (String name : names) {
+            try {
+                java.lang.reflect.Field f = obj.getClass().getDeclaredField(name);
+                f.setAccessible(true);
+                return f.getInt(obj);
+            } catch (NoSuchFieldException ignored) {}
+        }
+        // Last resort: try getter methods
+        for (String name : names) {
+            try {
+                String getter = "get" + Character.toUpperCase(name.charAt(0)) + name.substring(1);
+                java.lang.reflect.Method m = obj.getClass().getDeclaredMethod(getter);
+                return (int) m.invoke(obj);
+            } catch (NoSuchMethodException ignored) {}
+            try {
+                // Record-style accessor
+                java.lang.reflect.Method m = obj.getClass().getDeclaredMethod(name);
+                return (int) m.invoke(obj);
+            } catch (NoSuchMethodException ignored) {}
+        }
+        throw new RuntimeException("No field found");
     }
 }
