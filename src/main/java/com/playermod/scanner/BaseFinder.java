@@ -56,12 +56,12 @@ public class BaseFinder {
     private int bypassConfidence = 0;
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
-    private static final int SCAN_TIMEOUT_TICKS = 60; // 3 seconds scan
-    private static final int NOTHING_DISPLAY_TICKS = 40; // 2 sec display — faster RTP cycle
+    private static final int SCAN_TIMEOUT_TICKS = 400; // 20 seconds scan — more time for render bubble
+    private static final int NOTHING_DISPLAY_TICKS = 20; // 1 sec display — fast RTP cycle
     private static final double PINPOINT_RADIUS = 36.0; // ~2 chunks = pinpointed (easier threshold)
     private static final double NARROW_RADIUS = 96.0;   // 6 chunks = narrowing (triggers earlier)
     private static final int TOP_N_CHUNKS = 4; // Only top 4 for centroid (even tighter)
-    private static final double CLUSTER_RADIUS = 80.0; // DBSCAN cluster radius (5 chunks — catches bigger bases)
+    private static final double CLUSTER_RADIUS = 160.0; // 10 chunks — scan wider area for render bubbles
     private static final int CLUSTER_MIN_POINTS = 1; // Single strong chunk can be a cluster (solo player)
 
     // === CENTROID LOCKING (v19) ===
@@ -729,7 +729,7 @@ public class BaseFinder {
     // We track which chunks we've already loaded to avoid false positives from initial chunk load.
     private final Set<Long> initiallyLoadedChunks = ConcurrentHashMap.newKeySet();
     private final Map<Long, Long> chunkLoadTime = new ConcurrentHashMap<>();
-    private static final long CHUNK_LOAD_GRACE_MS = 15000; // 15s grace — wait for ALL chunks to fully load
+    private static final long CHUNK_LOAD_GRACE_MS = 10000; // 10s grace — balance between speed and accuracy
 
     public void onChunkLoaded(int cx, int cz) {
         long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
