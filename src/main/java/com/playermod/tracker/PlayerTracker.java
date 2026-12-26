@@ -15,11 +15,12 @@ public class PlayerTracker {
     private static final long STALE_THRESHOLD = 12000;
     private static final int SCAN_INTERVAL = 20;             // 1 sec scan interval
     private static final int TRIANGULATE_INTERVAL = 40;     // 2 sec
-    private static final int CLUSTER_MERGE_DIST = 4;
-    private static final int MIN_CLUSTER_SIZE = 2;          // Need 2+ chunks clustered
-    private static final int MIN_PERSIST_BEFORE_TRACK = 100; // 5 sec before TrackedPlayer
+    private static final int CLUSTER_MERGE_DIST = 3;        // Chunks must be within 3c of each other
+    private static final int MIN_CLUSTER_SIZE = 3;          // Need 3+ chunks clustered (server loads ~3 around player)
+    private static final int MIN_PERSIST_BEFORE_TRACK = 200; // 10 sec before TrackedPlayer
     private static final int MAX_TRACKED = 1;               // Only 1 tracked player at a time
-    private static final int SELF_IGNORE_RADIUS = 2;        // Ignore chunks within 2c of self
+    private static final int SELF_IGNORE_RADIUS = 3;        // Ignore chunks within 3c of self
+    private static final int MAX_DETECT_RANGE = 12;         // HARD CAP: ignore everything beyond 12c
 
     private final ConcurrentHashMap<Integer, TrackedPlayer> tracked = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, PendingDetection> pending = new ConcurrentHashMap<>();
@@ -109,11 +110,15 @@ public class PlayerTracker {
             }
         }
 
-        // FILTER OUT SELF — remove chunks within 2c of player (that's YOU, not a hidden player)
+        // FILTER: remove self chunks AND enforce hard distance cap
         ChunkPos selfChunk = client.player.chunkPosition();
-        suspicious.removeIf(cp ->
-            Math.abs(cp.x() - selfChunk.x()) < SELF_IGNORE_RADIUS &&
-            Math.abs(cp.z() - selfChunk.z()) < SELF_IGNORE_RADIUS);
+        suspicious.removeIf(cp -> {
+            int dx2 = Math.abs(cp.x() - selfChunk.x());
+            int dz2 = Math.abs(cp.z() - selfChunk.z());
+            int dist = Math.max(dx2, dz2);
+            // Remove if too close (self) OR too far (not a real nearby player)
+            return dist < SELF_IGNORE_RADIUS || dist > MAX_DETECT_RANGE;
+        });
 
         // Packet/sound/timing only as SUPPLEMENTS, not standalone detections
         Set<ChunkPos> packetHints = PacketDetector.getInstance().drainAll();
@@ -208,8 +213,8 @@ public class PlayerTracker {
             // Must be seen for MIN_PERSIST_BEFORE_TRACK ticks
             if (age < MIN_PERSIST_BEFORE_TRACK) continue;
 
-            // Must have been seen 10+ times over 5+ seconds (real player stays = many sightings)
-            if (pd.seenCount < 10) {
+            // Must have been seen 15+ times (real player stays = many sightings)
+            if (pd.seenCount < 15) {
                 // If old and not seen enough — fake, remove
                 if (age > MIN_PERSIST_BEFORE_TRACK * 5) {
                     it.remove();

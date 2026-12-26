@@ -40,14 +40,15 @@ public class ChunkMonitor {
     // Areas with ongoing activity = live player. No activity = player left.
     private final LinkedList<ActivityEvent> activityLog = new LinkedList<>();
     private static final int ACTIVITY_WINDOW = 600;        // 30 sec window
-    private static final int MIN_ACTIVITY_FOR_LIVE = 3;    // Need 3+ events in 30s to be "live"
-    private static final int ACTIVITY_RADIUS = 5;          // Events within 5 chunks count together
+    private static final int MIN_ACTIVITY_FOR_LIVE = 6;    // Need 6+ events in 30s to be "live" (stricter!)
+    private static final int ACTIVITY_RADIUS = 4;          // Events within 4 chunks count together (tighter)
+    private static final int MAX_DETECT_RANGE = 12;        // HARD CAP: nothing beyond 12c
 
     // === BREATHING DETECTION ===
     // A player at base causes paired load/unload near same spot = "breathing"
     private final LinkedList<BreathEvent> breathLog = new LinkedList<>();
-    private static final int BREATH_WINDOW = 200;          // 10 sec window
-    private static final int MIN_BREATHS_FOR_CONFIRM = 2;  // 2+ breaths = confirmed live player
+    private static final int BREATH_WINDOW = 400;          // 20 sec window
+    private static final int MIN_BREATHS_FOR_CONFIRM = 3;  // 3+ breaths = confirmed live player (stricter!)
 
     private int debugTotalLoaded = 0;
     private int debugSuspiciousCount = 0;
@@ -95,6 +96,9 @@ public class ChunkMonitor {
         }
 
         int viewDist = getEffectiveViewDist(mc);
+
+        // HARD CAP: ignore chunks beyond 12c — too far to be a nearby hidden player
+        if (chebDist > MAX_DETECT_RANGE) return;
 
         if (dx > viewDist || dz > viewDist) {
             // === BURST DETECTION ===
@@ -268,9 +272,16 @@ public class ChunkMonitor {
      * Get only chunks with LIVE activity — the best filter for finding active bases.
      */
     public Set<ChunkPos> getLiveChunks(long currentTick) {
+        Minecraft mc = Minecraft.getInstance();
+        ChunkPos self = mc.player != null ? mc.player.chunkPosition() : null;
         Set<ChunkPos> live = new HashSet<>();
         int liveCount = 0;
         for (ChunkPos cp : suspiciousChunks.keySet()) {
+            // Distance filter
+            if (self != null) {
+                int dist = Math.max(Math.abs(cp.x() - self.x()), Math.abs(cp.z() - self.z()));
+                if (dist > MAX_DETECT_RANGE || dist < 3) continue;
+            }
             if (isLiveNear(cp, currentTick)) {
                 live.add(cp);
                 liveCount++;
@@ -315,7 +326,18 @@ public class ChunkMonitor {
     }
 
     public Set<ChunkPos> getSuspiciousChunks() {
-        return new HashSet<>(suspiciousChunks.keySet());
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return new HashSet<>(suspiciousChunks.keySet());
+        // Filter by distance — only return chunks within MAX_DETECT_RANGE
+        ChunkPos self = mc.player.chunkPosition();
+        Set<ChunkPos> result = new HashSet<>();
+        for (ChunkPos cp : suspiciousChunks.keySet()) {
+            int dist = Math.max(Math.abs(cp.x() - self.x()), Math.abs(cp.z() - self.z()));
+            if (dist <= MAX_DETECT_RANGE && dist >= 3) { // Min 3c (not self)
+                result.add(cp);
+            }
+        }
+        return result;
     }
 
     public Set<ChunkPos> getConfirmedRealChunks() {
