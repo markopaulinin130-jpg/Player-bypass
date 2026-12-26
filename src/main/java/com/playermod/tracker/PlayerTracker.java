@@ -31,6 +31,14 @@ public class PlayerTracker {
     private int debugScanCount = 0;
     private int lastNotifiedSusCount = 0;
 
+    // === TELEPORT/RTP DETECTION ===
+    // When player teleports, RESET everything — old data is garbage
+    private double lastPlayerX = Double.NaN;
+    private double lastPlayerZ = Double.NaN;
+    private long cooldownUntilTick = 0;
+    private static final double TELEPORT_THRESHOLD = 100.0; // 100+ blocks = teleport
+    private static final int POST_TELEPORT_COOLDOWN = 200;  // 10 sec cooldown after RTP
+
     public void init() {
         chunkMonitor.init();
     }
@@ -38,6 +46,28 @@ public class PlayerTracker {
     public void tick(Minecraft client) {
         if (client.level == null || client.player == null) return;
         long tick = client.level.getGameTime();
+
+        // === TELEPORT DETECTION ===
+        double px = client.player.getX();
+        double pz = client.player.getZ();
+        if (!Double.isNaN(lastPlayerX)) {
+            double moved = Math.sqrt((px - lastPlayerX) * (px - lastPlayerX) +
+                                      (pz - lastPlayerZ) * (pz - lastPlayerZ));
+            if (moved > TELEPORT_THRESHOLD) {
+                // TELEPORTED (RTP) — wipe ALL old data, start fresh
+                clearAll();
+                cooldownUntilTick = tick + POST_TELEPORT_COOLDOWN;
+                lastPlayerX = px;
+                lastPlayerZ = pz;
+                return; // Skip this tick entirely
+            }
+        }
+        lastPlayerX = px;
+        lastPlayerZ = pz;
+
+        // Post-teleport cooldown — ignore chunks loading right after RTP
+        // (server sends a burst of chunks when you TP, all are your own render area)
+        if (tick < cooldownUntilTick) return;
 
         TimingAnalyzer.getInstance().onTick(client);
         chunkMonitor.cleanup(tick);
