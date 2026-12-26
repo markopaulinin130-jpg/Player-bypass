@@ -190,20 +190,24 @@ public class BaseFinderHUD {
 
         boolean moving = finder.isPlayerMovementDetected();
         boolean guaranteed = finder.hasGuaranteedBlocks();
+        boolean renderBubble = finder.isRenderBubbleDetected();
         String label1;
-        if (moving) {
+        if (renderBubble) {
+            // RENDER BUBBLE = 100% player, anti-ESP leak detected
+            label1 = "PLAYER " + conf + "%";
+        } else if (moving) {
             // Movement detected = 100% player there right now
             label1 = "PLAYER " + conf + "%";
         } else if (guaranteed) {
             // Beacon/conduit/lodestone = player-built, likely unraided
             label1 = "BASE " + conf + "%";
         } else {
-            // v19.2: No movement + no guaranteed = just "AREA" not "Player"
-            // Could be old base, could be player — NOT confirmed
+            // No hard proof = just "AREA"
             label1 = "AREA " + conf + "%";
         }
         String label2 = dist + "m";
-        if (moving) label2 += "  \u279c LIVE";
+        if (renderBubble) label2 += "  \u279c ESP";
+        else if (moving) label2 += "  \u279c LIVE";
         else if (guaranteed) label2 += "  \u279c UNRAIDED";
         else label2 += "  \u279c CHECK";
         if (finder.isCentroidLocked()) label2 += "  \u25c9"; // locked indicator

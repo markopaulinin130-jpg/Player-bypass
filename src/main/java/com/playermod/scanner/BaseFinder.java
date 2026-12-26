@@ -120,6 +120,17 @@ public class BaseFinder {
     // Chunks that contain blocks that NEVER appear in structures (beacon, conduit, shulker etc)
     private final Set<Long> guaranteedPlayerChunks = ConcurrentHashMap.newKeySet();
 
+    // === v19.2: RENDER BUBBLE ESP ===
+    // DonutSMP anti-ESP hides everything below y=0. Only ~3 blocks around players leak through.
+    // Block updates below y=0 for NATURAL blocks (stone, deepslate, dirt, ores) = render bubble = PLAYER
+    // This is the highest priority signal — bypasses all other scoring
+    private final Map<Long, Integer> renderBubbleHits = new ConcurrentHashMap<>();
+    private final Map<Long, long[]> renderBubbleTimestamps = new ConcurrentHashMap<>(); // last 8 timestamps
+    private static final int RENDER_BUBBLE_WINDOW_MS = 8000; // 8s window
+    private static final int RENDER_BUBBLE_THRESHOLD = 3; // 3+ natural block updates below y=0
+    private volatile boolean renderBubbleDetected = false;
+    private volatile double renderBubbleX = 0, renderBubbleZ = 0;
+
     // === LIGHT CHANGE DETECTION ===
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
     private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
@@ -169,6 +180,11 @@ public class BaseFinder {
 
     // Redstone blocks (farms/machines)
     private static final Set<Block> REDSTONE = new HashSet<>();
+
+    // === RENDER BUBBLE BLOCKS ===
+    // Natural terrain blocks that indicate render bubble leaking through anti-ESP
+    // When these appear as block updates below y=0, it's the ~3 block render around a player
+    private static final Set<Block> RENDER_BUBBLE_BLOCKS = new HashSet<>();
 
     // Light-emitting blocks
     private static final Set<Block> LIGHT_BLOCKS = new HashSet<>();
@@ -252,6 +268,45 @@ public class BaseFinder {
         LIGHT_BLOCKS.add(Blocks.CAMPFIRE);
         LIGHT_BLOCKS.add(Blocks.SOUL_CAMPFIRE);
         LIGHT_BLOCKS.add(Blocks.JACK_O_LANTERN);
+
+        // === RENDER BUBBLE BLOCKS ===
+        // Natural terrain that the anti-ESP leaks around players
+        // When these update below y=0, it's the render bubble
+        RENDER_BUBBLE_BLOCKS.add(Blocks.STONE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DIRT);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.COARSE_DIRT);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.GRAVEL);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.GRANITE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DIORITE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.ANDESITE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.TUFF);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.CALCITE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DRIPSTONE_BLOCK);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.COAL_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.IRON_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.GOLD_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DIAMOND_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.LAPIS_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.REDSTONE_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.EMERALD_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.COPPER_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_COAL_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_IRON_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_GOLD_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_DIAMOND_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_LAPIS_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_REDSTONE_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_EMERALD_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.DEEPSLATE_COPPER_ORE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.BEDROCK);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.OBSIDIAN);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.AMETHYST_BLOCK);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.SMOOTH_BASALT);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.CLAY);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.SAND);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.SANDSTONE);
+        RENDER_BUBBLE_BLOCKS.add(Blocks.MUD);
     }
 
     public static BaseFinder getInstance() {
@@ -456,6 +511,72 @@ public class BaseFinder {
         blockUpdates.merge(chunkKey, 1, Integer::sum);
 
         Block block = state.getBlock();
+        int blockY = pos.getY();
+
+        // === v19.2: RENDER BUBBLE ESP ===
+        // DonutSMP anti-ESP hides EVERYTHING below y=0 from surface players.
+        // The ONLY blocks you receive below y=0 are ~3 blocks around hidden players.
+        // If we get block updates of NATURAL terrain blocks below y=0 = RENDER BUBBLE = PLAYER
+        if (blockY < 0 && RENDER_BUBBLE_BLOCKS.contains(block)) {
+            renderBubbleHits.merge(chunkKey, 1, Integer::sum);
+            
+            // Track timestamps for recent detection
+            long now = System.currentTimeMillis();
+            long[] stamps = renderBubbleTimestamps.computeIfAbsent(chunkKey, k -> new long[8]);
+            System.arraycopy(stamps, 1, stamps, 0, stamps.length - 1);
+            stamps[stamps.length - 1] = now;
+            
+            // Count recent hits in this chunk
+            int recentHits = 0;
+            for (long t : stamps) {
+                if (t > 0 && now - t < RENDER_BUBBLE_WINDOW_MS) recentHits++;
+            }
+            
+            // 3+ natural block updates below y=0 in 8 seconds = RENDER BUBBLE = PLAYER
+            if (recentHits >= RENDER_BUBBLE_THRESHOLD && !renderBubbleDetected) {
+                renderBubbleDetected = true;
+                renderBubbleX = pos.getX();
+                renderBubbleZ = pos.getZ();
+                
+                // INSTANT detection — this is 100% a player
+                bypassState = BypassState.PINPOINTED;
+                bypassCentroidX = pos.getX();
+                bypassCentroidZ = pos.getZ();
+                bypassSpreadRadius = 5; // Very tight — render bubble is small
+                bypassConfidence = 99;
+                smoothedConfidence = 99;
+                centroidLocked = true;
+                lockedCentroidX = pos.getX();
+                lockedCentroidZ = pos.getZ();
+                
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.player != null) {
+                    mc.player.sendSystemMessage(
+                        net.minecraft.network.chat.Component.literal(
+                            "\u00a7a[ESP] \u00a76\u00a7lRENDER BUBBLE DETECTED! \u00a7fPlayer at " + 
+                            pos.getX() + ", " + pos.getZ() + " (y=" + blockY + ")")
+                    );
+                    try {
+                        mc.player.playSound(
+                            net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(),
+                            1.0F, 2.5F);
+                    } catch (Exception ignored) {}
+                }
+                return; // Don't process further — this IS the signal
+            }
+            
+            // Update render bubble position (average of recent hits)
+            if (renderBubbleDetected) {
+                // EMA to track moving bubble
+                renderBubbleX = renderBubbleX * 0.7 + pos.getX() * 0.3;
+                renderBubbleZ = renderBubbleZ * 0.7 + pos.getZ() * 0.3;
+                // Update centroid to follow bubble
+                lockedCentroidX = renderBubbleX;
+                lockedCentroidZ = renderBubbleZ;
+                bypassCentroidX = renderBubbleX;
+                bypassCentroidZ = renderBubbleZ;
+            }
+        }
 
         // === v19.2: AGGRESSIVE ENVIRONMENTAL FILTER ===
         // ANYTHING that updates on its own WITHOUT a player = NOT a live signal
@@ -1624,6 +1745,9 @@ public class BaseFinder {
         recentUpdates.clear();
         playerMovementDetected = false;
         movementSpeed = 0;
+        renderBubbleHits.clear();
+        renderBubbleTimestamps.clear();
+        renderBubbleDetected = false;
         dugChecker.reset();
         trailLength = 0;
         lastPos = null;
@@ -1669,6 +1793,9 @@ public class BaseFinder {
         recentUpdates.clear();
         playerMovementDetected = false;
         movementSpeed = 0;
+        renderBubbleHits.clear();
+        renderBubbleTimestamps.clear();
+        renderBubbleDetected = false;
         // NOTE: persistentSignals is NOT cleared — that's the cross-RTP memory
         bypassCentroidX = 0;
         bypassCentroidZ = 0;
@@ -1712,6 +1839,7 @@ public class BaseFinder {
     }
     public double getMovementSpeed() { return movementSpeed; }
     public double getMovementAngle() { return movementAngle; }
+    public boolean isRenderBubbleDetected() { return renderBubbleDetected; }
 
     /**
      * Get angle from player to bypass centroid (MC coords).
