@@ -23,6 +23,8 @@ import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 
+import com.playermod.anticheat.StealthMode;
+
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -504,6 +506,9 @@ public class UltimateScanner {
 
                 int cx = playerChunk.x() + dx;
                 int cz = playerChunk.z() + dz;
+
+                // SpawnStash filter: skip chunks near spawn (fake chest traps)
+                if (StealthMode.isNearSpawn(cx, cz)) continue;
 
                 try {
                     if (!mc.level.getChunkSource().hasChunk(cx, cz)) continue;

@@ -3,7 +3,10 @@
   "package": "com.playermod.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "ClientPacketListenerMixin"
+    "ClientPacketListenerMixin",
+    "ComponentMixin",
+    "KeybindMixin",
+    "SignEditMixin"
   ],
   "injectors": {
     "defaultRequire": 0
