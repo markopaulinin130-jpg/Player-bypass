@@ -125,14 +125,10 @@ public class BaseFinder {
     // Chunks that contain blocks that NEVER appear in structures (beacon, conduit, shulker etc)
     private final Set<Long> guaranteedPlayerChunks = ConcurrentHashMap.newKeySet();
 
-    // === v19.2: RENDER BUBBLE ESP ===
-    // DonutSMP anti-ESP hides everything below y=0. Only ~3 blocks around players leak through.
-    // Block updates below y=0 for NATURAL blocks (stone, deepslate, dirt, ores) = render bubble = PLAYER
-    // This is the highest priority signal — bypasses all other scoring
-    private final Map<Long, Integer> renderBubbleHits = new ConcurrentHashMap<>();
-    private final Map<Long, long[]> renderBubbleTimestamps = new ConcurrentHashMap<>(); // last 8 timestamps
-    private static final int RENDER_BUBBLE_WINDOW_MS = 8000; // 8s window
-    private static final int RENDER_BUBBLE_THRESHOLD = 3; // 3+ natural block updates below y=0
+    // === v19.2: RENDER BUBBLE ESP (timestamps kept for legacy) ===
+    private final Map<Long, long[]> renderBubbleTimestamps = new ConcurrentHashMap<>();
+    private static final int RENDER_BUBBLE_WINDOW_MS = 8000;
+    private static final int RENDER_BUBBLE_THRESHOLD = 3;
     private volatile boolean renderBubbleDetected = false;
     private volatile double renderBubbleX = 0, renderBubbleZ = 0;
 
