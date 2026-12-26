@@ -3,6 +3,7 @@ package com.playermod;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.DeepChunkScanner;
 import com.playermod.tracker.TickDetector;
+import com.playermod.tracker.TargetManager;
 import com.playermod.render.PlayerESP;
 import com.playermod.render.InWorldRenderer;
 import net.fabricmc.api.ClientModInitializer;
@@ -74,6 +75,7 @@ public class PlayerMod implements ClientModInitializer {
                 tracker.clearAll();
                 deepScanner.reset();
                 tickDetector.reset();
+                TargetManager.getInstance().reset();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
                         Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all data")

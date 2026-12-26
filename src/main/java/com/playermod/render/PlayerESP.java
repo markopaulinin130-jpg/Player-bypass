@@ -3,6 +3,9 @@ package com.playermod.render;
 import com.playermod.tracker.DeepChunkScanner;
 import com.playermod.tracker.ChunkMonitor;
 import com.playermod.tracker.PlayerTracker;
+import com.playermod.tracker.TargetManager;
+import com.playermod.tracker.TargetManager.LockedTarget;
+import com.playermod.tracker.TargetManager.TargetType;
 import com.playermod.tracker.TickDetector;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -15,45 +18,51 @@ import net.minecraft.world.phys.Vec3;
 import java.util.*;
 
 /**
- * HUD renderer v7 — CLEAN version with colored chunks.
+ * PlayerESP v8 — ULTIMATE EDITION
  *
- * 3 detection modules only:
- *  1. TickDetector (HIGHEST) — sheep/grass/crops = 100% player
- *  2. DeepChunkScanner — non-natural blocks underground = base
- *  3. ChunkMonitor — suspicious chunk loading patterns
+ * FIXES:
+ * - Arrows no longer run away! Targets are LOCKED at fixed world coordinates.
+ * - Shows up to 5 targets simultaneously with separate arrows.
+ * - Triangulation: walk around and position narrows down.
+ * - Deep scan results are PERMANENT (bases don't move).
+ * - Bigger, more visible arrows with glow effect.
  *
- * Features:
- *  - Color-coded chunks by distance (green→yellow→orange→red)
- *  - Bright colored status indicators
- *  - Screen-edge arrows with triangle pointers
- *  - Pulsing effect when close
- *  - Single notification per detection
+ * DISPLAY:
+ * - Top-left: compact HUD with scan stats + target count
+ * - Screen edges: BIG colored arrows for each target (up to 5)
+ * - Each arrow shows: type icon + distance in blocks + category
+ * - Colors: Cyan=PLAYER, Magenta=BASE, Green=TRIANGULATED, Blue=SUS
  */
 public class PlayerESP {
 
     // Background & borders
     private static final int BG = 0xCC000000;
-    private static final int BORDER = 0xFFFF6600;
+    private static final int BG_LIGHT = 0x88000000;
     private static final int WHITE = 0xFFFFFFFF;
     private static final int GRAY = 0xFF999999;
+    private static final int DARK_GRAY = 0xFF555555;
 
-    // Detection colors
-    private static final int BRIGHT_CYAN = 0xFF00FFFF;
-    private static final int MAGENTA = 0xFFFF55FF;
-    private static final int PURPLE = 0xFFBB55FF;
+    // Target type colors (match TargetType)
+    private static final int COL_PLAYER = 0xFF00FFFF;    // Cyan
+    private static final int COL_BASE = 0xFFFF55FF;      // Magenta
+    private static final int COL_TRI = 0xFF00FF88;       // Green
+    private static final int COL_SUS = 0xFFAAAAFF;       // Light blue
 
-    // Distance colors (chunk coloring)
-    private static final int DIST_CLOSE = 0xFF00FF00;    // Green  — 1-3c
-    private static final int DIST_MID = 0xFFFFFF00;      // Yellow — 4-6c
-    private static final int DIST_FAR = 0xFFFF8800;      // Orange — 7-9c
-    private static final int DIST_EDGE = 0xFFFF3333;     // Red    — 10-12c
+    // Distance sub-colors for arrow glow
+    private static final int GLOW_CLOSE = 0xFF00FF00;    // Green ≤48 blocks
+    private static final int GLOW_MID = 0xFFFFFF00;      // Yellow 49-96
+    private static final int GLOW_FAR = 0xFFFF8800;      // Orange 97-144
+    private static final int GLOW_EDGE = 0xFFFF3333;     // Red 145+
 
-    // Live activity
-    private static final int LIVE_COLOR = 0xFF00FFCC;    // Teal for LIVE
-    private static final int SUS_COLOR = 0xFFAAAAFF;     // Light blue for SUS
+    // Status colors
+    private static final int ORANGE = 0xFFFF6600;
 
-    private final Set<ChunkPos> notifiedChunks = new HashSet<>();
+    private final Set<Long> notifiedTargets = new HashSet<>();
     private long lastNotifyTick = 0;
+
+    // Feed locked targets from detectors
+    private long lastFeedTick = 0;
+    private long lastTriTick = 0;
 
     public void renderHud(GuiGraphicsExtractor gfx, PlayerTracker tracker) {
         Minecraft mc = Minecraft.getInstance();
@@ -68,202 +77,197 @@ public class PlayerESP {
         DeepChunkScanner deep = DeepChunkScanner.getInstance();
         TickDetector tickDet = TickDetector.getInstance();
         ChunkMonitor monitor = tracker.getChunkMonitor();
+        TargetManager tm = TargetManager.getInstance();
 
-        Vec3 targetPos = null;
-        int chunkDist = 0;
-        String arrowLabel = "";
-        int arrowCol = DIST_CLOSE;
-        boolean hasDeepScan = false;
-        boolean hasTickDetect = false;
-        String categories = "";
+        // === FEED DETECTORS INTO TARGET MANAGER ===
+        if (tick - lastFeedTick >= 20) { // Every second
+            lastFeedTick = tick;
+            feedTargets(deep, tickDet, monitor, playerChunk, tick);
+        }
 
-        // === PRIORITY 1: TICK DETECTION (100% unfakeable) ===
-        ChunkPos bestTick = tickDet.getBestTickingChunk(playerChunk);
-        if (bestTick != null) {
-            TickDetector.TickEvidence ev = tickDet.getEvidence(bestTick);
-            if (ev != null) {
-                targetPos = new Vec3(bestTick.x() * 16 + 8, 0, bestTick.z() * 16 + 8);
-                chunkDist = chunkDist(bestTick, playerChunk);
-                categories = ev.getSummary();
-                hasTickDetect = true;
-                arrowLabel = "\u2605 PLAYER " + chunkDist + "c";
-                arrowCol = BRIGHT_CYAN;
-
-                notifyOnce(mc, bestTick, tick,
-                    "\u00a7e[PlayerBypass] \u00a7b\u2605\u2605 CONFIRMED PLAYER \u00a77" +
-                    (bestTick.x() * 16) + ", " + (bestTick.z() * 16) +
-                    " \u00a7f(" + categories + ")", 2.5f);
+        // === TRIANGULATION: add reading every 3 seconds while moving ===
+        if (tick - lastTriTick >= 60) {
+            lastTriTick = tick;
+            Set<ChunkPos> sus = monitor.getSuspiciousChunks();
+            if (!sus.isEmpty()) {
+                tm.addReading(pos.x, pos.z, sus, tick);
             }
         }
 
-        // === PRIORITY 2: Deep chunk scanner (non-natural blocks underground) ===
-        ChunkPos bestDeep = (targetPos == null) ? deep.getBestDeepChunk(playerChunk) : null;
-        if (bestDeep != null) {
-            DeepChunkScanner.DeepActivity da = deep.getDeepActivity(bestDeep);
-            if (da != null) {
-                targetPos = new Vec3(bestDeep.x() * 16 + 8, 0, bestDeep.z() * 16 + 8);
-                chunkDist = chunkDist(bestDeep, playerChunk);
-                categories = da.getSummary();
-                hasDeepScan = true;
-                arrowLabel = "\u2605 DIG " + chunkDist + "c";
-                arrowCol = MAGENTA;
+        // === GET LOCKED TARGETS ===
+        List<LockedTarget> allTargets = tm.getTargets(pos.x, pos.z, tick);
+        List<LockedTarget> arrowTargets = tm.getArrowTargets(pos.x, pos.z, tick);
 
-                notifyOnce(mc, bestDeep, tick,
-                    "\u00a7e[PlayerBypass] \u00a7d\u2605 UNDERGROUND BASE \u00a77" +
-                    (bestDeep.x() * 16) + ", " + (bestDeep.z() * 16) +
-                    " \u00a7f(" + da.nonNaturalCount + " blocks: " + categories + ")", 2.0f);
+        // Count by type
+        int playerCount = 0, baseCount = 0, triCount = 0, susCount = 0;
+        for (LockedTarget t : allTargets) {
+            switch (t.type) {
+                case PLAYER -> playerCount++;
+                case BASE -> baseCount++;
+                case TRIANGULATED -> triCount++;
+                case SUSPECT -> susCount++;
             }
         }
 
-        // === PRIORITY 3: ChunkMonitor suspicious chunks ===
-        if (targetPos == null) {
-            Set<ChunkPos> allSus = monitor.getSuspiciousChunks();
-            Set<ChunkPos> scanned = monitor.scanLoadedChunks(mc);
-            allSus.addAll(scanned);
+        boolean hasTargets = !allTargets.isEmpty();
 
-            ChunkPos bestSus = null;
-            long bestAge = 0;
+        // === 1. COMPACT CORNER HUD ===
+        int x = 3, y = 3, w = 170;
+        int lines = 3;
+        if (hasTargets) lines += 1; // Closest target info
+        int totalH = lines * 10 + 8;
 
-            for (ChunkPos cp : allSus) {
-                int d = chunkDist(cp, playerChunk);
-                if (d < 3 || d > 12) continue;
-                long age = monitor.getChunkAge(cp, tick);
-                if (bestSus == null || age > bestAge) {
-                    bestAge = age;
-                    bestSus = cp;
-                }
-            }
+        // Top border color based on best target
+        int topCol = ORANGE;
+        if (playerCount > 0) topCol = COL_PLAYER;
+        else if (baseCount > 0) topCol = COL_BASE;
+        else if (triCount > 0) topCol = COL_TRI;
+        else if (susCount > 0) topCol = COL_SUS;
 
-            if (bestSus != null) {
-                targetPos = new Vec3(bestSus.x() * 16 + 8, 0, bestSus.z() * 16 + 8);
-                chunkDist = chunkDist(bestSus, playerChunk);
+        gfx.fill(x, y, x + w, y + 3, topCol);
+        gfx.fill(x, y + 3, x + w, y + totalH, BG);
 
-                boolean live = monitor.isLiveNear(bestSus, tick);
-                if (live) {
-                    arrowLabel = "LIVE " + chunkDist + "c";
-                    arrowCol = LIVE_COLOR;
-                } else {
-                    arrowLabel = "SUS " + chunkDist + "c";
-                    arrowCol = distColor(chunkDist);
-                }
+        int ty = y + 5;
 
-                if (bestAge >= 200) {
-                    notifyOnce(mc, bestSus, tick,
-                        "\u00a7e[PlayerBypass] \u00a7b\u25cf PLAYER DETECTED \u00a77" +
-                        chunkDist + "c away \u00a7f@ " +
-                        (bestSus.x() * 16) + ", " + (bestSus.z() * 16), 1.0f);
-                }
-            }
-        }
-
-        boolean hasTarget = targetPos != null;
-
-        // === 1. COMPACT CORNER HUD with colored chunk info ===
-        int x = 3, y = 3, w = 160;
-        int lines = 2;
-        if (hasTarget) lines += 2; // label + coords
-        int totalH = lines * 10 + 6;
-
-        // Black background with colored top border
-        int topBorderCol = hasTickDetect ? BRIGHT_CYAN : hasDeepScan ? MAGENTA : hasTarget ? distColor(chunkDist) : BORDER;
-        gfx.fill(x, y, x + w, y + 2, topBorderCol);
-        gfx.fill(x, y + 2, x + w, y + totalH, BG);
-
-        int ty = y + 4;
-
-        // Title + status (colored)
-        gfx.text(font, "PlayerBypass", x + 3, ty, BORDER, false);
+        // Title + status
+        gfx.text(font, "PlayerBypass", x + 3, ty, ORANGE, false);
         String status;
         int sCol;
-        if (hasTickDetect) {
-            status = "\u2605\u2605 PLAYER HERE";
-            sCol = BRIGHT_CYAN;
-        } else if (hasDeepScan) {
-            status = "\u2605 DIG DOWN";
-            sCol = MAGENTA;
-        } else if (hasTarget) {
-            status = "DETECTED";
-            sCol = distColor(chunkDist);
-        } else {
-            status = "scanning...";
-            sCol = GRAY;
-        }
+        if (playerCount > 0) { status = "\u2605 PLAYER"; sCol = COL_PLAYER; }
+        else if (baseCount > 0) { status = "\u2605 BASE"; sCol = COL_BASE; }
+        else if (triCount > 0) { status = "\u25C6 LOCKED"; sCol = COL_TRI; }
+        else if (susCount > 0) { status = "DETECTED"; sCol = COL_SUS; }
+        else { status = "scanning..."; sCol = GRAY; }
         gfx.text(font, status, x + w - font.width(status) - 3, ty, sCol, false);
         ty += 10;
 
-        // Scan counts — each colored differently
+        // Scan stats line
         int tickCount = tickDet.getTickingCount();
         int deepCount = deep.getDeepCount();
-        int susCount = monitor.getSuspiciousChunks().size();
+        int monSus = monitor.getSuspiciousChunks().size();
 
-        // Colored counters
-        gfx.text(font, "Tick:", x + 3, ty, GRAY, false);
-        int tickCol = tickCount > 0 ? BRIGHT_CYAN : GRAY;
-        String tickStr = String.valueOf(tickCount);
-        gfx.text(font, tickStr, x + 3 + font.width("Tick:"), ty, tickCol, false);
+        String scanLine = "Scn:" + tracker.getDebugScanCount();
+        gfx.text(font, scanLine, x + 3, ty, GRAY, false);
+        int ox = x + 3 + font.width(scanLine) + 3;
 
-        int ox1 = x + 3 + font.width("Tick:" + tickStr) + 4;
-        gfx.text(font, "Deep:", ox1, ty, GRAY, false);
-        int deepCol = deepCount > 0 ? MAGENTA : GRAY;
-        String deepStr = String.valueOf(deepCount);
-        gfx.text(font, deepStr, ox1 + font.width("Deep:"), ty, deepCol, false);
+        gfx.text(font, "T:", ox, ty, GRAY, false);
+        ox += font.width("T:");
+        gfx.text(font, String.valueOf(tickCount), ox, ty, tickCount > 0 ? COL_PLAYER : DARK_GRAY, false);
+        ox += font.width(String.valueOf(tickCount)) + 3;
 
-        int ox2 = ox1 + font.width("Deep:" + deepStr) + 4;
-        gfx.text(font, "Sus:", ox2, ty, GRAY, false);
-        int susCol = susCount > 0 ? SUS_COLOR : GRAY;
-        String susStr = String.valueOf(susCount);
-        gfx.text(font, susStr, ox2 + font.width("Sus:"), ty, susCol, false);
+        gfx.text(font, "D:", ox, ty, GRAY, false);
+        ox += font.width("D:");
+        gfx.text(font, String.valueOf(deepCount), ox, ty, deepCount > 0 ? COL_BASE : DARK_GRAY, false);
+        ox += font.width(String.valueOf(deepCount)) + 3;
+
+        gfx.text(font, "S:", ox, ty, GRAY, false);
+        ox += font.width("S:");
+        gfx.text(font, String.valueOf(monSus), ox, ty, monSus > 0 ? COL_SUS : DARK_GRAY, false);
         ty += 10;
 
-        // Target info — colored by type
-        if (hasTarget) {
-            // Label in detection color
-            gfx.text(font, arrowLabel, x + 3, ty, arrowCol, false);
-            if (!categories.isEmpty()) {
-                // Categories in lighter color
-                String catStr = " " + categories;
-                gfx.text(font, catStr, x + 3 + font.width(arrowLabel), ty, WHITE, false);
-            }
-            ty += 10;
+        // Target count + triangulation readings
+        String targetLine = "\u25CF " + allTargets.size() + " targets";
+        gfx.text(font, targetLine, x + 3, ty, hasTargets ? WHITE : GRAY, false);
 
-            // Coordinates — colored by distance
-            if (targetPos != null) {
-                String coords = "\u27A4 " + (int) targetPos.x + ", " + (int) targetPos.z;
-                gfx.text(font, coords, x + 3, ty, distColor(chunkDist), false);
+        int readCount = tm.getReadingCount();
+        if (readCount > 0) {
+            String triLine = "Tri:" + readCount;
+            gfx.text(font, triLine, x + w - font.width(triLine) - 3, ty, COL_TRI, false);
+        }
+        ty += 10;
+
+        // Closest target details
+        if (hasTargets) {
+            LockedTarget closest = allTargets.get(0);
+            int distCol = distGlow((int) closest.distBlocks);
+            String tInfo = closest.type.label + " " + (int) closest.distBlocks + "b";
+            gfx.text(font, tInfo, x + 3, ty, closest.type.color, false);
+            if (!closest.categories.isEmpty()) {
+                String cat = " " + closest.categories;
+                int catW = font.width(cat);
+                if (font.width(tInfo) + catW < w - 10) {
+                    gfx.text(font, cat, x + 3 + font.width(tInfo), ty, GRAY, false);
+                }
             }
+            // Coordinates
+            String coords = "@ " + (int) closest.worldX + ", " + (int) closest.worldZ;
+            gfx.text(font, coords, x + w - font.width(coords) - 3, ty, distCol, false);
         }
 
-        // === 2. BIG SCREEN-EDGE ARROW (colored by distance) ===
-        if (hasTarget) {
-            renderBigArrow(gfx, font, mc, targetPos, pos, yaw, chunkDist,
-                          arrowCol, arrowLabel, tick);
+        // === 2. BIG SCREEN-EDGE ARROWS FOR ALL TARGETS ===
+        int sw = mc.getWindow().getGuiScaledWidth();
+        int sh = mc.getWindow().getGuiScaledHeight();
+
+        for (int i = 0; i < arrowTargets.size(); i++) {
+            LockedTarget t = arrowTargets.get(i);
+            Vec3 targetPos = new Vec3(t.worldX, pos.y, t.worldZ);
+            renderBigArrow(gfx, font, mc, sw, sh, targetPos, pos, yaw, t, tick, i);
+        }
+
+        // === 3. NOTIFICATIONS ===
+        for (LockedTarget t : allTargets) {
+            if (!notifiedTargets.contains(t.id) && tick - lastNotifyTick > 100) {
+                notifiedTargets.add(t.id);
+                lastNotifyTick = tick;
+                String msg = switch (t.type) {
+                    case PLAYER -> "\u00a7e[PlayerBypass] \u00a7b\u2605\u2605 PLAYER LOCKED \u00a77" +
+                        (int) t.worldX + ", " + (int) t.worldZ + " \u00a7f(" + t.categories + ")";
+                    case BASE -> "\u00a7e[PlayerBypass] \u00a7d\u2605 BASE FOUND \u00a77" +
+                        (int) t.worldX + ", " + (int) t.worldZ + " \u00a7f(" + t.blockCount + " blocks: " + t.categories + ")";
+                    case TRIANGULATED -> "\u00a7e[PlayerBypass] \u00a7a\u25C6 POSITION LOCKED \u00a77" +
+                        (int) t.worldX + ", " + (int) t.worldZ;
+                    case SUSPECT -> "\u00a7e[PlayerBypass] \u00a79\u25CF DETECTED \u00a77" +
+                        (int) t.worldX + ", " + (int) t.worldZ;
+                };
+                if (mc.player != null) {
+                    mc.player.sendSystemMessage(Component.literal(msg));
+                    float pitch = t.type == TargetType.PLAYER ? 2.5f :
+                                  t.type == TargetType.BASE ? 2.0f :
+                                  t.type == TargetType.TRIANGULATED ? 1.5f : 1.0f;
+                    try { mc.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1f, pitch); }
+                    catch (Exception ignored) {}
+                }
+            }
         }
     }
 
-    private void notifyOnce(Minecraft mc, ChunkPos chunk, long tick, String msg, float pitch) {
-        if (!notifiedChunks.contains(chunk) && tick - lastNotifyTick > 200) {
-            notifiedChunks.add(chunk);
-            lastNotifyTick = tick;
-            if (mc.player != null) {
-                mc.player.sendSystemMessage(Component.literal(msg));
-                try { mc.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1f, pitch); }
-                catch (Exception ignored) {}
+    /**
+     * Feed detector results into TargetManager as locked targets.
+     */
+    private void feedTargets(DeepChunkScanner deep, TickDetector tickDet,
+                             ChunkMonitor monitor, ChunkPos playerChunk, long tick) {
+        TargetManager tm = TargetManager.getInstance();
+
+        // Lock ALL deep scan results (bases are permanent)
+        for (Map.Entry<ChunkPos, DeepChunkScanner.DeepActivity> e : deep.getAllDeep().entrySet()) {
+            DeepChunkScanner.DeepActivity da = e.getValue();
+            if (da.nonNaturalCount >= 2) { // At least 2 non-natural blocks
+                tm.lockDeepTarget(e.getKey(), da.getSummary(), da.nonNaturalCount, tick);
             }
         }
-    }
 
-    private int chunkDist(ChunkPos cp, ChunkPos player) {
-        return Math.min(12, Math.max(
-            Math.abs(cp.x() - player.x()),
-            Math.abs(cp.z() - player.z())
-        ));
+        // Lock ALL tick detections (players confirmed)
+        for (Map.Entry<Long, TickDetector.TickEvidence> e : tickDet.getAllTicking().entrySet()) {
+            TickDetector.TickEvidence ev = e.getValue();
+            if (ev.events >= 1) {
+                tm.lockTickTarget(ev.pos, ev.getSummary(), tick);
+            }
+        }
+
+        // Lock persistent suspicious chunks (high confidence only)
+        Set<ChunkPos> sus = monitor.getSuspiciousChunks();
+        for (ChunkPos cp : sus) {
+            long age = monitor.getChunkAge(cp, tick);
+            if (age >= 400) { // 20+ seconds = probably real
+                int conf = Math.min(80, (int)(age / 100) * 10 + 30);
+                tm.lockSuspect(cp, tick, conf);
+            }
+        }
     }
 
     private void renderBigArrow(GuiGraphicsExtractor gfx, Font font, Minecraft mc,
-                                 Vec3 target, Vec3 player, float yaw,
-                                 int chunkDist, int col, String label, long tick) {
-        int sw = mc.getWindow().getGuiScaledWidth();
-        int sh = mc.getWindow().getGuiScaledHeight();
+                                 int sw, int sh, Vec3 target, Vec3 player, float yaw,
+                                 LockedTarget t, long tick, int index) {
         int cx = sw / 2;
         int cy = sh / 2;
 
@@ -278,56 +282,103 @@ public class PlayerESP {
         double sdx = Math.sin(rad);
         double sdy = -Math.cos(rad);
 
-        int margin = 40;
+        // Offset each arrow slightly so they don't overlap
+        int margin = 35 + index * 8;
         double halfW = cx - margin;
         double halfH = cy - margin;
         if (Math.abs(sdx) < 0.001 && Math.abs(sdy) < 0.001) return;
 
-        double t;
+        double tt;
         if (Math.abs(sdx) * halfH > Math.abs(sdy) * halfW) {
-            t = halfW / Math.abs(sdx);
+            tt = halfW / Math.abs(sdx);
         } else {
-            t = halfH / Math.abs(sdy);
+            tt = halfH / Math.abs(sdy);
         }
 
-        int arrowX = cx + (int)(sdx * t);
-        int arrowY = cy + (int)(sdy * t);
+        int arrowX = cx + (int)(sdx * tt);
+        int arrowY = cy + (int)(sdy * tt);
 
-        // Pulsing effect when close
-        int alpha = 0xDD;
-        if (chunkDist <= 3) {
-            double pulse = 0.7 + 0.3 * Math.sin(tick * 0.15);
+        int col = t.type.color;
+        int distBlk = (int) t.distBlocks;
+        int glowCol = distGlow(distBlk);
+
+        // Pulsing for close targets
+        int alpha = 0xEE;
+        if (distBlk < 48) {
+            double pulse = 0.6 + 0.4 * Math.sin(tick * 0.2);
             alpha = (int)(0xFF * pulse);
         }
         int bgCol = (alpha << 24) | 0x000000;
 
-        // Arrow panel — colored border matches detection type
-        int pw = 68, ph = 28;
+        // === BIG ARROW PANEL ===
+        int pw = 80, ph = 32;
+        // First arrow is biggest
+        if (index == 0) { pw = 90; ph = 36; }
+
         int px = Math.max(2, Math.min(sw - pw - 2, arrowX - pw / 2));
         int py = Math.max(2, Math.min(sh - ph - 2, arrowY - ph / 2));
 
-        gfx.fill(px, py, px + pw, py + ph, bgCol);
-        // Colored border all around
-        gfx.fill(px, py, px + pw, py + 2, col);
-        gfx.fill(px, py + ph - 2, px + pw, py + ph, col);
-        gfx.fill(px, py, px + 2, py + ph, col);
-        gfx.fill(px + pw - 2, py, px + pw, py + ph, col);
+        // Don't overlap with HUD (top-left corner)
+        if (px < 180 && py < 60) {
+            py = 62;
+        }
 
-        // Direction arrow + label inside
+        // Background with colored border
+        gfx.fill(px, py, px + pw, py + ph, bgCol);
+
+        // Thick colored border (3px)
+        // Top
+        gfx.fill(px, py, px + pw, py + 3, col);
+        // Bottom
+        gfx.fill(px, py + ph - 3, px + pw, py + ph, col);
+        // Left
+        gfx.fill(px, py, px + 3, py + ph, col);
+        // Right
+        gfx.fill(px + pw - 3, py, px + pw, py + ph, col);
+
+        // Glow border (1px outside, semi-transparent)
+        int glowAlpha = (int)(0x88 * (0.5 + 0.5 * Math.sin(tick * 0.1)));
+        int glow = (glowAlpha << 24) | (col & 0x00FFFFFF);
+        gfx.fill(px - 1, py - 1, px + pw + 1, py, glow);
+        gfx.fill(px - 1, py + ph, px + pw + 1, py + ph + 1, glow);
+        gfx.fill(px - 1, py, px, py + ph, glow);
+        gfx.fill(px + pw, py, px + pw + 1, py + ph, glow);
+
+        // Direction arrow character
         String arrow = dirArrow(relAngle);
         int arrowCx = px + pw / 2;
-        gfx.text(font, arrow, arrowCx - font.width(arrow) / 2, py + 4, col, true);
-        gfx.text(font, label, arrowCx - font.width(label) / 2, py + 15, WHITE, true);
 
-        // Triangle pointer sticking out
+        // Type label + arrow
+        String typeLabel = t.type.label;
+        gfx.text(font, arrow, arrowCx - font.width(arrow) / 2, py + 4, col, true);
+
+        // Distance in blocks (colored by distance)
+        String distStr = distBlk + "b " + typeLabel;
+        gfx.text(font, distStr, arrowCx - font.width(distStr) / 2, py + 15, glowCol, true);
+
+        // Confidence bar at bottom (if not 100%)
+        if (t.confidence < 100) {
+            int barW = (int)((pw - 8) * t.confidence / 100.0);
+            gfx.fill(px + 4, py + ph - 7, px + pw - 4, py + ph - 5, DARK_GRAY);
+            gfx.fill(px + 4, py + ph - 7, px + 4 + barW, py + ph - 5, col);
+        }
+
+        // Coordinates at very bottom
+        if (index == 0 && ph >= 36) {
+            String coords = (int) t.worldX + "," + (int) t.worldZ;
+            gfx.text(font, coords, arrowCx - font.width(coords) / 2, py + 25, GRAY, true);
+        }
+
+        // Triangle pointer
         drawTrianglePointer(gfx, px, py, pw, ph, sdx, sdy, col);
-        // Dashed guide line from center
-        drawGuideLine(gfx, cx, cy, px + pw / 2, py + ph / 2, col);
+
+        // Dashed guide line from center to arrow
+        drawGuideLine(gfx, cx, cy, px + pw / 2, py + ph / 2, col, index == 0);
     }
 
     private void drawTrianglePointer(GuiGraphicsExtractor gfx, int px, int py, int pw, int ph,
                                       double dirX, double dirY, int color) {
-        int s = 7;
+        int s = 9; // Bigger triangle
         if (Math.abs(dirX) > Math.abs(dirY)) {
             if (dirX > 0) {
                 for (int i = 0; i < s; i++) { int h = s-i; gfx.fill(px+pw+i, py+ph/2-h, px+pw+i+1, py+ph/2+h, color); }
@@ -343,27 +394,35 @@ public class PlayerESP {
         }
     }
 
-    private void drawGuideLine(GuiGraphicsExtractor gfx, int cx, int cy, int tx, int ty, int color) {
+    private void drawGuideLine(GuiGraphicsExtractor gfx, int cx, int cy, int tx, int ty,
+                                int color, boolean primary) {
         double dx = tx - cx, dy = ty - cy;
         double len = Math.sqrt(dx*dx + dy*dy);
         if (len < 20) return;
         double nx = dx/len, ny = dy/len;
-        int semi = (color & 0x00FFFFFF) | 0x88000000;
-        for (int i = 0; i < 8; i++) {
-            double s = 0.35 + 0.45*i/8.0, e = s + 0.45/16.0;
-            gfx.fill(Math.min((int)(cx+nx*len*s),(int)(cx+nx*len*e)),
-                     Math.min((int)(cy+ny*len*s),(int)(cy+ny*len*e)),
-                     Math.max((int)(cx+nx*len*s),(int)(cx+nx*len*e))+2,
-                     Math.max((int)(cy+ny*len*s),(int)(cy+ny*len*e))+2, semi);
+
+        int dashCount = primary ? 12 : 6;
+        int semi = (color & 0x00FFFFFF) | (primary ? 0xAA000000 : 0x55000000);
+        int thickness = primary ? 2 : 1;
+
+        for (int i = 0; i < dashCount; i++) {
+            double s = 0.25 + 0.55 * i / dashCount;
+            double e = s + 0.55 / (dashCount * 2);
+            int x1 = (int)(cx + nx * len * s);
+            int y1 = (int)(cy + ny * len * s);
+            int x2 = (int)(cx + nx * len * e);
+            int y2 = (int)(cy + ny * len * e);
+            gfx.fill(Math.min(x1, x2), Math.min(y1, y2),
+                     Math.max(x1, x2) + thickness, Math.max(y1, y2) + thickness, semi);
         }
     }
 
-    /** Distance-based chunk color: green→yellow→orange→red */
-    private int distColor(int d) {
-        if (d <= 3) return DIST_CLOSE;   // Green
-        if (d <= 6) return DIST_MID;     // Yellow
-        if (d <= 9) return DIST_FAR;     // Orange
-        return DIST_EDGE;                // Red
+    /** Distance-based glow color */
+    private int distGlow(int blocks) {
+        if (blocks <= 48) return GLOW_CLOSE;    // Green  — ≤3 chunks
+        if (blocks <= 96) return GLOW_MID;      // Yellow — 4-6 chunks
+        if (blocks <= 144) return GLOW_FAR;     // Orange — 7-9 chunks
+        return GLOW_EDGE;                        // Red    — 10+ chunks
     }
 
     private String dirArrow(double a) {

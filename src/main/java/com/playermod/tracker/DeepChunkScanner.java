@@ -40,7 +40,7 @@ public class DeepChunkScanner {
     private final LinkedList<ChunkPos> deepQueue = new LinkedList<>();
 
     private static final int SCAN_RANGE = 12;
-    private static final int SELF_IGNORE = 3;
+    private static final int SELF_IGNORE = 2;
     // Below this Y, check for non-natural blocks
     private static final int DEEP_Y_START = -60;
     private static final int DEEP_Y_END = -5;
@@ -130,8 +130,8 @@ public class DeepChunkScanner {
             }
         }
 
-        // Process 3 chunks per tick
-        for (int i = 0; i < 3 && !deepQueue.isEmpty(); i++) {
+        // Process 10 chunks per tick (faster scanning)
+        for (int i = 0; i < 10 && !deepQueue.isEmpty(); i++) {
             ChunkPos cp = deepQueue.poll();
             if (cp != null && !scannedDeep.contains(cp)) {
                 scanDeep(mc.level, cp, tick);
