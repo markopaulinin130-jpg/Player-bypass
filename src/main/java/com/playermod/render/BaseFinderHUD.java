@@ -132,9 +132,11 @@ public class BaseFinderHUD {
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
         int cluster = finder.getClusterSize();
 
-        String label1 = "Bypass chunk!";
+        boolean moving = finder.isPlayerMovementDetected();
+        String label1 = moving ? "PLAYER MOVING!" : "Bypass chunk!";
         String label2 = conf + "%  " + dist + "m";
         if (cluster > 1) label2 += "  [" + cluster + "]";
+        if (moving) label2 += "  \u279c"; // arrow indicating movement
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
@@ -158,8 +160,10 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        String label1 = "Possible " + conf + "%";
+        boolean moving = finder.isPlayerMovementDetected();
+        String label1 = moving ? "PLAYER " + conf + "%" : "Possible " + conf + "%";
         String label2 = dist + "m";
+        if (moving) label2 += "  \u279c moving";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
@@ -184,8 +188,10 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        String label1 = "Player " + conf + "%";
+        boolean moving = finder.isPlayerMovementDetected();
+        String label1 = moving ? "PLAYER " + conf + "%" : "Player " + conf + "%";
         String label2 = dist + "m";
+        if (moving) label2 += "  \u279c LIVE";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,

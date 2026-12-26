@@ -113,6 +113,17 @@ public class BaseFinder {
     private static final int LIGHT_WINDOW_MS = 10000;
     private static final int RAPID_LIGHT_THRESHOLD = 3;
 
+    // === PLAYER MOVEMENT DETECTION ===
+    // Track block update positions over time to detect MOVING signal centers
+    // Moving center = LIVE PLAYER (not static base)
+    private final List<TimedUpdate> recentUpdates = new CopyOnWriteArrayList<>();
+    private static final int MOVEMENT_WINDOW_MS = 15000; // 15 second window
+    private static final int MOVEMENT_SLOTS = 3; // Split window into 3 time slots
+    private static final double MOVEMENT_THRESHOLD = 8.0; // 8+ blocks center shift = movement
+    private boolean playerMovementDetected = false;
+    private double movementSpeed = 0; // blocks per second
+    private double movementAngle = 0; // direction player is moving
+
     // === PLAYER FINDER ===
     private final List<PlayerFind> playerFinds = new CopyOnWriteArrayList<>();
 
@@ -247,10 +258,11 @@ public class BaseFinder {
 
         allSeen.add(key);
 
-        // === INSTANT BYPASS: If we see beacon/conduit/shulker, skip scan timer ===
-        // This cuts detection time from 3s to INSTANT on strong signals
+        // === INSTANT BYPASS: Only if chunk ALSO has block updates (live activity) ===
         if (bypassState == BypassState.SCANNING || bypassState == BypassState.NOTHING) {
-            checkInstantBypass(chunk, key);
+            if (blockUpdates.containsKey(key) && blockUpdates.get(key) >= 3) {
+                checkInstantBypass(chunk, key);
+            }
         }
 
         // === INHABITED TIME CHECK ===
@@ -373,6 +385,9 @@ public class BaseFinder {
 
         blockUpdates.merge(chunkKey, 1, Integer::sum);
 
+        // === PLAYER MOVEMENT: Track update position + time ===
+        recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), System.currentTimeMillis()));
+
         if (state.getBlock() == Blocks.SPAWNER) {
             long bpos = BlockPos.asLong(pos.getX(), pos.getY(), pos.getZ());
             if (spawnerPositions.add(bpos)) {
@@ -423,6 +438,9 @@ public class BaseFinder {
 
         lightChanges.merge(chunkKey, 1, Integer::sum);
 
+        // Track light update position for movement detection
+        recentUpdates.add(new TimedUpdate(chunkX * 16 + 8, chunkZ * 16 + 8, System.currentTimeMillis()));
+
         long now = System.currentTimeMillis();
         long[] stamps = lightChangeTimestamps.computeIfAbsent(chunkKey, k -> new long[16]);
         System.arraycopy(stamps, 1, stamps, 0, stamps.length - 1);
@@ -465,6 +483,7 @@ public class BaseFinder {
         lastPos = currentPos;
 
         if (tickCount % 10 == 0) { // Update every 0.5s instead of 1s — 2x faster detection
+            detectPlayerMovement(); // Check if signal center is MOVING
             updateResults(currentPos);
             updatePlayerFinds(currentPos);
             updateBypassState(mc, currentPos);
@@ -472,6 +491,89 @@ public class BaseFinder {
 
         if (bypassState == BypassState.NOTHING && nothingDisplayTicks > 0) {
             nothingDisplayTicks--;
+        }
+    }
+
+    // ==========================================
+    // PLAYER MOVEMENT DETECTION
+    // ==========================================
+
+    /**
+     * Detects if the CENTER of block/light updates is MOVING over time.
+     * Split recent updates into time slots → compute centroid of each slot
+     * → if centroids shift = player is moving = 100% live player.
+     * Static base = centroids stay in same place.
+     */
+    private void detectPlayerMovement() {
+        long now = System.currentTimeMillis();
+
+        // Clean old updates
+        recentUpdates.removeIf(u -> now - u.timestamp > MOVEMENT_WINDOW_MS);
+
+        if (recentUpdates.size() < 6) {
+            playerMovementDetected = false;
+            movementSpeed = 0;
+            return;
+        }
+
+        // Split into time slots
+        long slotSize = MOVEMENT_WINDOW_MS / MOVEMENT_SLOTS;
+        double[] slotX = new double[MOVEMENT_SLOTS];
+        double[] slotZ = new double[MOVEMENT_SLOTS];
+        int[] slotCount = new int[MOVEMENT_SLOTS];
+
+        for (TimedUpdate u : recentUpdates) {
+            long age = now - u.timestamp;
+            int slot = Math.min((int)(age / slotSize), MOVEMENT_SLOTS - 1);
+            slotX[slot] += u.x;
+            slotZ[slot] += u.z;
+            slotCount[slot]++;
+        }
+
+        // Compute centroids for slots that have data
+        int validSlots = 0;
+        double[] centroidX = new double[MOVEMENT_SLOTS];
+        double[] centroidZ = new double[MOVEMENT_SLOTS];
+        for (int i = 0; i < MOVEMENT_SLOTS; i++) {
+            if (slotCount[i] >= 2) {
+                centroidX[i] = slotX[i] / slotCount[i];
+                centroidZ[i] = slotZ[i] / slotCount[i];
+                validSlots++;
+            }
+        }
+
+        if (validSlots < 2) {
+            playerMovementDetected = false;
+            movementSpeed = 0;
+            return;
+        }
+
+        // Find max distance between any two slot centroids
+        double maxShift = 0;
+        int earliestSlot = -1, latestSlot = -1;
+        for (int i = 0; i < MOVEMENT_SLOTS; i++) {
+            if (slotCount[i] < 2) continue;
+            for (int j = i + 1; j < MOVEMENT_SLOTS; j++) {
+                if (slotCount[j] < 2) continue;
+                double dx = centroidX[i] - centroidX[j];
+                double dz = centroidZ[i] - centroidZ[j];
+                double dist = Math.sqrt(dx * dx + dz * dz);
+                if (dist > maxShift) {
+                    maxShift = dist;
+                    latestSlot = i;  // slot 0 = most recent
+                    earliestSlot = j; // higher slot = older
+                }
+            }
+        }
+
+        playerMovementDetected = maxShift >= MOVEMENT_THRESHOLD;
+        movementSpeed = maxShift / (MOVEMENT_WINDOW_MS / 1000.0);
+
+        // Direction: from oldest centroid → newest centroid
+        if (playerMovementDetected && earliestSlot >= 0 && latestSlot >= 0) {
+            double dx = centroidX[latestSlot] - centroidX[earliestSlot];
+            double dz = centroidZ[latestSlot] - centroidZ[earliestSlot];
+            movementAngle = Math.toDegrees(Math.atan2(-dx, dz));
         }
     }
 
@@ -760,66 +862,12 @@ public class BaseFinder {
     private Map<Long, Double> computeSignalMap() {
         Map<Long, Double> signals = new HashMap<>();
 
-        // 1. Inhabited time (strongest if server sends it)
-        for (Map.Entry<Long, Long> entry : inhabitedChunks.entrySet()) {
-            long key = entry.getKey();
-            long inhabited = entry.getValue();
-            double score = Math.min(inhabited / 360.0, 200.0);
-            if (score >= 5) {
-                signals.merge(key, score, Double::sum);
-            }
-        }
+        // ============================================================
+        // PRIORITY 1: LIVE SIGNALS (player is actively there NOW)
+        // These are what detect PLAYERS, not old bases
+        // ============================================================
 
-        // 2. Dug check results (very strong)
-        for (Map.Entry<Long, DugChecker.DugResult> entry : dugChecker.getDugResults().entrySet()) {
-            long key = entry.getKey();
-            DugChecker.DugResult dug = entry.getValue();
-            if (dug.dugScore >= 15) {
-                double score = dug.dugScore * 2.5;
-                if (dug.flatFloors > 0) score += dug.flatFloors * 25;
-                if (dug.placedBlocks > 2) score += dug.placedBlocks * 10;
-                signals.merge(key, score, Double::sum);
-            }
-        }
-
-        // 3. Block scores
-        for (Map.Entry<Long, Integer> entry : chunkScores.entrySet()) {
-            long key = entry.getKey();
-            int bs = entry.getValue();
-            if (bs >= 8) {
-                signals.merge(key, bs * 1.0, Double::sum);
-            }
-        }
-
-        // 4. Spawners
-        for (Map.Entry<Long, Integer> entry : spawnersByChunk.entrySet()) {
-            long key = entry.getKey();
-            int count = entry.getValue();
-            if (count >= 2) {
-                signals.merge(key, count * 15.0, Double::sum);
-            }
-        }
-
-        // 5. CONTAINERS — STRONGEST player signal (Specter misses these!)
-        for (Map.Entry<Long, Integer> entry : containersByChunk.entrySet()) {
-            long key = entry.getKey();
-            int count = entry.getValue();
-            if (count >= 1) {
-                // Even 1 chest underground = player — INSTANT DETECT
-                signals.merge(key, count * 30.0, Double::sum);
-            }
-        }
-
-        // 6. REDSTONE FARM DETECTION — multiple redstone = automated farm
-        for (Map.Entry<Long, Integer> entry : redstoneByChunk.entrySet()) {
-            long key = entry.getKey();
-            int count = entry.getValue();
-            if (count >= 3) { // 3+ redstone = likely farm (was 5)
-                signals.merge(key, count * 10.0, Double::sum);
-            }
-        }
-
-        // 7. Light changes (ACTIVE player — strongest live signal)
+        // 1A. Light changes (LIVE — player placing/breaking torches, moving)
         long now = System.currentTimeMillis();
         for (Map.Entry<Long, long[]> entry : lightChangeTimestamps.entrySet()) {
             long key = entry.getKey();
@@ -829,22 +877,131 @@ public class BaseFinder {
                 if (t > 0 && now - t < LIGHT_WINDOW_MS) recentChanges++;
             }
             if (recentChanges >= RAPID_LIGHT_THRESHOLD) {
-                signals.merge(key, recentChanges * 60.0, Double::sum);
+                // MASSIVE weight — this IS a player
+                signals.merge(key, recentChanges * 80.0, Double::sum);
             }
         }
 
-        // 8. Block update activity
+        // 1B. Block update activity (LIVE — player building/mining/moving)
         for (Map.Entry<Long, Integer> entry : blockUpdates.entrySet()) {
             long key = entry.getKey();
             int updates = entry.getValue();
-            if (updates >= 15) {
-                signals.merge(key, Math.min(updates * 2.0, 100.0), Double::sum);
+            if (updates >= 5) { // Lower threshold — any activity matters
+                signals.merge(key, Math.min(updates * 5.0, 150.0), Double::sum);
             }
         }
 
-        // 9. ADJACENCY BONUS — adjacent chunks with signals = confirmed base
+        // 1C. PLAYER MOVEMENT BONUS — if movement detected, boost ALL live signals
+        if (playerMovementDetected) {
+            // Movement = 100% player. Triple all existing live signals
+            for (Map.Entry<Long, Double> entry : new HashMap<>(signals).entrySet()) {
+                signals.put(entry.getKey(), entry.getValue() * 3.0);
+            }
+        }
+
+        // ============================================================
+        // PRIORITY 2: INHABITED TIME (server confirms player was here)
+        // ============================================================
+
+        // 2. Inhabited time — only if significant (player spent time here)
+        for (Map.Entry<Long, Long> entry : inhabitedChunks.entrySet()) {
+            long key = entry.getKey();
+            long inhabited = entry.getValue();
+            double score = Math.min(inhabited / 300.0, 150.0);
+            if (score >= 10) {
+                signals.merge(key, score, Double::sum);
+            }
+        }
+
+        // ============================================================
+        // PRIORITY 3: STRUCTURAL EVIDENCE (supports live signals)
+        // These alone are NOT enough — they only boost live signals
+        // ============================================================
+
+        // 3A. Dug check — only count if chunk ALSO has live signal or inhabited time
+        for (Map.Entry<Long, DugChecker.DugResult> entry : dugChecker.getDugResults().entrySet()) {
+            long key = entry.getKey();
+            DugChecker.DugResult dug = entry.getValue();
+            if (dug.dugScore >= 15) {
+                boolean hasLiveSignal = signals.containsKey(key) && signals.get(key) >= 20;
+                boolean hasInhabited = inhabitedChunks.containsKey(key);
+
+                if (hasLiveSignal || hasInhabited) {
+                    // Dug + live signal = confirmed base with player
+                    double score = dug.dugScore * 2.0;
+                    if (dug.flatFloors > 0) score += dug.flatFloors * 20;
+                    if (dug.placedBlocks > 2) score += dug.placedBlocks * 8;
+                    signals.merge(key, score, Double::sum);
+                } else {
+                    // Dug without live signal = probably old base, weak score
+                    signals.merge(key, dug.dugScore * 0.3, Double::sum);
+                }
+            }
+        }
+
+        // 3B. Block scores — ONLY as support for live signals (very weak alone)
+        for (Map.Entry<Long, Integer> entry : chunkScores.entrySet()) {
+            long key = entry.getKey();
+            int bs = entry.getValue();
+            if (bs >= 8) {
+                boolean hasLiveSignal = signals.containsKey(key) && signals.get(key) >= 15;
+                if (hasLiveSignal) {
+                    // Blocks + live = player base, good score
+                    signals.merge(key, bs * 1.5, Double::sum);
+                } else {
+                    // Blocks alone = old base, almost ignore
+                    signals.merge(key, bs * 0.15, Double::sum);
+                }
+            }
+        }
+
+        // 3C. Containers — only strong if combined with activity
+        for (Map.Entry<Long, Integer> entry : containersByChunk.entrySet()) {
+            long key = entry.getKey();
+            int count = entry.getValue();
+            if (count >= 1) {
+                boolean hasActivity = blockUpdates.containsKey(key) && blockUpdates.get(key) >= 3;
+                if (hasActivity) {
+                    signals.merge(key, count * 25.0, Double::sum);
+                } else {
+                    signals.merge(key, count * 2.0, Double::sum); // Weak without activity
+                }
+            }
+        }
+
+        // 3D. Redstone — strong if active (updates), weak if static
+        for (Map.Entry<Long, Integer> entry : redstoneByChunk.entrySet()) {
+            long key = entry.getKey();
+            int count = entry.getValue();
+            if (count >= 3) {
+                boolean hasUpdates = blockUpdates.containsKey(key) && blockUpdates.get(key) >= 5;
+                if (hasUpdates) {
+                    // Active redstone farm = player
+                    signals.merge(key, count * 12.0, Double::sum);
+                } else {
+                    signals.merge(key, count * 1.0, Double::sum); // Static redstone = old
+                }
+            }
+        }
+
+        // 3E. Spawners — only if activity nearby
+        for (Map.Entry<Long, Integer> entry : spawnersByChunk.entrySet()) {
+            long key = entry.getKey();
+            int count = entry.getValue();
+            if (count >= 2) {
+                boolean hasActivity = blockUpdates.containsKey(key) && blockUpdates.get(key) >= 3;
+                signals.merge(key, count * (hasActivity ? 12.0 : 1.5), Double::sum);
+            }
+        }
+
+        // ============================================================
+        // BONUSES
+        // ============================================================
+
+        // 4. Adjacency bonus — adjacent live chunks = confirmed area
         Map<Long, Double> adjacencyBonus = new HashMap<>();
         for (Map.Entry<Long, Double> entry : signals.entrySet()) {
+            if (entry.getValue() < 15) continue; // Only for meaningful signals
             long key = entry.getKey();
             int cx = keyX(key);
             int cz = keyZ(key);
@@ -859,34 +1016,31 @@ public class BaseFinder {
                     }
                 }
             }
-
-            if (adjacentCount >= 2) {
-                // 2+ adjacent signal chunks = BASE CONFIRMED, multiply signal
-                adjacencyBonus.put(key, entry.getValue() * 0.5 * adjacentCount);
+            if (adjacentCount >= 1) {
+                adjacencyBonus.put(key, entry.getValue() * 0.4 * adjacentCount);
             }
         }
         for (Map.Entry<Long, Double> entry : adjacencyBonus.entrySet()) {
             signals.merge(entry.getKey(), entry.getValue(), Double::sum);
         }
 
-        // 10. Persistent memory from previous RTPs
+        // 5. Persistent memory from previous RTPs
         for (Map.Entry<Long, Double> entry : persistentSignals.entrySet()) {
             long key = entry.getKey();
-            // Memory signals are weaker (decay over time) but still useful
-            double memSignal = entry.getValue() * 0.5;
+            double memSignal = entry.getValue() * 0.4;
             if (memSignal >= 10) {
                 signals.merge(key, memSignal, Double::sum);
             }
         }
 
-        // 11. NewChunk penalty
+        // 6. NewChunk penalty — newchunks can't have players
         for (Long key : newChunks) {
             if (signals.containsKey(key)) {
-                signals.put(key, signals.get(key) * 0.1);
+                signals.put(key, signals.get(key) * 0.05);
             }
         }
 
-        // Remove weak
+        // Remove weak signals
         signals.entrySet().removeIf(e -> e.getValue() < 8);
 
         return signals;
@@ -916,31 +1070,43 @@ public class BaseFinder {
     }
 
     private int computeBypassConfidence(double maxSignal, int strongChunks, double spreadRadius, int clusterSize) {
-        double conf = Math.min(maxSignal / 1.8, 65);
-        conf += Math.min(strongChunks * 6, 25);
+        double conf = Math.min(maxSignal / 1.8, 55);
+        conf += Math.min(strongChunks * 5, 20);
 
-        if (spreadRadius < PINPOINT_RADIUS) conf += 25;
-        else if (spreadRadius < NARROW_RADIUS) conf += 12;
+        if (spreadRadius < PINPOINT_RADIUS) conf += 20;
+        else if (spreadRadius < NARROW_RADIUS) conf += 10;
 
-        if (!inhabitedChunks.isEmpty()) conf += 8;
+        if (!inhabitedChunks.isEmpty()) conf += 5;
 
-        // CLUSTER SIZE BONUS — bigger cluster = more confident
-        conf += Math.min(clusterSize * 3, 15);
+        // CLUSTER SIZE BONUS
+        conf += Math.min(clusterSize * 3, 12);
 
-        // CONTAINER BONUS — any containers in cluster = very likely base
-        boolean hasContainers = false;
-        for (Long key : bestCluster) {
-            if (containersByChunk.containsKey(key)) { hasContainers = true; break; }
+        // === PLAYER MOVEMENT = GUARANTEED PLAYER ===
+        if (playerMovementDetected) {
+            conf += 30; // Movement = live player, huge confidence
         }
-        if (hasContainers) conf += 10;
 
-        // REDSTONE BONUS — redstone in cluster = active farm
-        boolean hasRedstone = false;
+        // Check if cluster has LIVE activity (block updates/light changes)
+        boolean hasLiveActivity = false;
         for (Long key : bestCluster) {
-            Integer rs = redstoneByChunk.get(key);
-            if (rs != null && rs >= 5) { hasRedstone = true; break; }
+            Integer updates = blockUpdates.get(key);
+            Integer lights = lightChanges.get(key);
+            if ((updates != null && updates >= 5) || (lights != null && lights >= 3)) {
+                hasLiveActivity = true;
+                break;
+            }
         }
-        if (hasRedstone) conf += 8;
+        if (hasLiveActivity) conf += 15;
+
+        // Container + activity = very likely
+        boolean hasActiveContainers = false;
+        for (Long key : bestCluster) {
+            if (containersByChunk.containsKey(key) && blockUpdates.containsKey(key)) {
+                hasActiveContainers = true;
+                break;
+            }
+        }
+        if (hasActiveContainers) conf += 8;
 
         return Math.max(5, Math.min(99, (int) conf));
     }
@@ -1201,6 +1367,9 @@ public class BaseFinder {
         playerFinds.clear();
         inhabitedChunks.clear();
         persistentSignals.clear(); // Full reset clears memory too
+        recentUpdates.clear();
+        playerMovementDetected = false;
+        movementSpeed = 0;
         dugChecker.reset();
         trailLength = 0;
         lastPos = null;
@@ -1234,6 +1403,9 @@ public class BaseFinder {
         dugChecker.reset();
         trailLength = 0;
         bestCluster.clear();
+        recentUpdates.clear();
+        playerMovementDetected = false;
+        movementSpeed = 0;
         // NOTE: persistentSignals is NOT cleared — that's the cross-RTP memory
         bypassCentroidX = 0;
         bypassCentroidZ = 0;
@@ -1265,6 +1437,9 @@ public class BaseFinder {
     public int getScanTicksElapsed() { return scanTicksElapsed; }
     public int getClusterSize() { return bestCluster.size(); }
     public int getMemorySize() { return persistentSignals.size(); }
+    public boolean isPlayerMovementDetected() { return playerMovementDetected; }
+    public double getMovementSpeed() { return movementSpeed; }
+    public double getMovementAngle() { return movementAngle; }
 
     /**
      * Get angle from player to bypass centroid (MC coords).
@@ -1297,6 +1472,15 @@ public class BaseFinder {
 
     public static int keyToX(long key) { return (int)(key >> 32); }
     public static int keyToZ(long key) { return (int)(key & 0xFFFFFFFFL); }
+
+    // === TIMED UPDATE FOR MOVEMENT TRACKING ===
+    public static class TimedUpdate {
+        public final int x, z;
+        public final long timestamp;
+        public TimedUpdate(int x, int z, long timestamp) {
+            this.x = x; this.z = z; this.timestamp = timestamp;
+        }
+    }
 
     // ==========================================
     // DIRECTION HELPERS
