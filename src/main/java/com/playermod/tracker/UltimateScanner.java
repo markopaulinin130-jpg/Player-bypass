@@ -1,0 +1,711 @@
+package com.playermod.tracker;
+
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.animal.sheep.Sheep;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.Heightmap;
+
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * UltimateScanner — ALL detection in ONE module.
+ *
+ * Combines: TickDetector + DeepChunkScanner + ChunkMonitor + TargetManager
+ *
+ * Detection methods:
+ *  1. TICK DETECTION — sheep eating grass, dirt→grass, crop growth (100% unfakeable)
+ *  2. DEEP SCAN — non-natural blocks underground = base location
+ *  3. CHUNK MONITOR — chunk loading patterns outside view distance
+ *  4. TRIANGULATION — walk around, readings narrow down position
+ *
+ * All targets are LOCKED at fixed world coordinates — arrows don't run away.
+ */
+public class UltimateScanner {
+
+    private static final UltimateScanner INSTANCE = new UltimateScanner();
+    public static UltimateScanner getInstance() { return INSTANCE; }
+
+    // ==================== CONFIG ====================
+    private static final int MAX_RANGE = 12;
+    private static final int SELF_IGNORE = 2;
+    private static final int DEEP_Y_START = -60;
+    private static final int DEEP_Y_END = -5;
+    private static final int DEEP_CHUNKS_PER_TICK = 10;
+    private static final int CHECK_INTERVAL = 100;    // Surface check every 5 sec
+    private static final int SETTLE_TIME = 60;        // 3 sec after chunk load
+    private static final double TELEPORT_THRESHOLD = 100.0;
+    private static final int TELEPORT_COOLDOWN = 200;
+
+    // Chunk monitor thresholds
+    private static final int BURST_THRESHOLD = 6;
+    private static final int BURST_WINDOW = 3;
+    private static final int BURST_COOLDOWN = 40;
+    private static final int MIN_PERSIST = 40;
+    private static final int CONFIRM_DELAY = 20;
+    private static final int MAX_STALE = 6000;
+    private static final int ACTIVITY_WINDOW = 600;
+    private static final int BREATH_WINDOW = 400;
+    private static final int MIN_ACTIVITY = 4;
+    private static final int MIN_BREATHS = 2;
+
+    // Triangulation
+    private static final double MIN_READING_DIST = 32.0;
+    private static final int TRI_THRESHOLD = 3;
+    private static final int MAX_READINGS = 20;
+
+    // ==================== STATE ====================
+
+    // --- Locked Targets (FIXED world coordinates) ---
+    private final ConcurrentHashMap<Long, LockedTarget> targets = new ConcurrentHashMap<>();
+    private long nextTargetId = 1;
+
+    // --- Tick Detection ---
+    private final ConcurrentHashMap<Long, ChunkSnapshot> snapshots = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, TickEvidence> tickingChunks = new ConcurrentHashMap<>();
+    private final Set<Integer> eatingEntities = new HashSet<>();
+
+    // --- Deep Scan ---
+    private final ConcurrentHashMap<ChunkPos, DeepResult> deepChunks = new ConcurrentHashMap<>();
+    private final Set<ChunkPos> deepScanned = ConcurrentHashMap.newKeySet();
+    private final LinkedList<ChunkPos> deepQueue = new LinkedList<>();
+
+    // --- Chunk Monitor ---
+    private final ConcurrentHashMap<ChunkPos, Long> suspiciousChunks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<ChunkPos, Long> allLoaded = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<ChunkPos, MChunkRec> chunkRecords = new ConcurrentHashMap<>();
+    private final LinkedList<Long> recentBurstTimes = new LinkedList<>();
+    private final LinkedList<ActivityEvent> activityLog = new LinkedList<>();
+    private final LinkedList<BreathEvent> breathLog = new LinkedList<>();
+    private long lastBurstTick = 0;
+    private int learnedViewDist = -1;
+    private int maxObservedDist = 0;
+    private long learningUntilTick = -1;
+
+    // --- Triangulation ---
+    private final List<TriReading> readings = new ArrayList<>();
+    private final ConcurrentHashMap<Long, Integer> voteGrid = new ConcurrentHashMap<>();
+    private long lastTriTick = 0;
+
+    // --- Teleport Detection ---
+    private double lastX = Double.NaN, lastZ = Double.NaN;
+    private long cooldownUntil = 0;
+
+    // --- Counters ---
+    private ClientLevel level;
+    private int ticks;
+    private int scanCount;
+
+    // ==================== INIT ====================
+
+    public void init() {
+        ClientChunkEvents.CHUNK_LOAD.register(this::onChunkLoad);
+        ClientChunkEvents.CHUNK_UNLOAD.register(this::onChunkUnload);
+    }
+
+    // ==================== MAIN TICK ====================
+
+    public void tick(Minecraft mc) {
+        if (mc.level == null || mc.player == null) return;
+
+        if (level != mc.level) {
+            level = mc.level;
+            resetAll();
+        }
+
+        long gameTick = mc.level.getGameTime();
+        ChunkPos playerChunk = mc.player.chunkPosition();
+        double px = mc.player.getX();
+        double pz = mc.player.getZ();
+        int simDist = mc.level.getServerSimulationDistance();
+
+        // --- Teleport detection ---
+        if (!Double.isNaN(lastX)) {
+            double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
+            if (moved > TELEPORT_THRESHOLD) {
+                resetAll();
+                cooldownUntil = gameTick + TELEPORT_COOLDOWN;
+                lastX = px; lastZ = pz;
+                return;
+            }
+        }
+        lastX = px; lastZ = pz;
+        if (gameTick < cooldownUntil) return;
+
+        ticks++;
+
+        // --- 1. SHEEP EATING (every tick) ---
+        watchSheep(mc, playerChunk, simDist, gameTick);
+
+        // --- 2. SURFACE CHANGES (every 5 sec) ---
+        if (ticks % CHECK_INTERVAL == 0) {
+            checkSurface(mc, playerChunk, simDist, gameTick);
+            scanCount++;
+        }
+
+        // --- 3. Initialize snapshots (1 sec after load) ---
+        if (ticks % 20 == 0) {
+            for (Map.Entry<Long, ChunkSnapshot> e : snapshots.entrySet()) {
+                ChunkSnapshot snap = e.getValue();
+                if (!snap.initialized && gameTick - snap.loadTick >= SETTLE_TIME) {
+                    snap.initialize();
+                    snap.initialized = true;
+                }
+            }
+        }
+
+        // --- 4. DEEP SCAN queue ---
+        if (gameTick % 40 == 0) {
+            queueDeepScan(mc, playerChunk);
+        }
+        processDeepQueue(mc, gameTick);
+
+        // --- 5. CHUNK MONITOR confirmation ---
+        tickChunkMonitor(gameTick);
+
+        // --- 6. FEED TARGETS (every second) ---
+        if (ticks % 20 == 0) {
+            feedTargets(playerChunk, gameTick);
+        }
+
+        // --- 7. TRIANGULATION (every 3 sec) ---
+        if (gameTick - lastTriTick >= 60) {
+            lastTriTick = gameTick;
+            Set<ChunkPos> sus = getSuspiciousChunks(playerChunk);
+            if (!sus.isEmpty()) {
+                addTriReading(px, pz, sus, gameTick);
+            }
+        }
+
+        // --- 8. CLEANUP ---
+        if (ticks % 1200 == 0) {
+            cleanup(gameTick, playerChunk);
+        }
+    }
+
+    // ==================== TICK DETECTION ====================
+
+    private void watchSheep(Minecraft mc, ChunkPos playerChunk, int simDist, long tick) {
+        for (Entity e : mc.level.entitiesForRendering()) {
+            if (!(e instanceof Sheep sheep)) continue;
+            int chunkDist = Math.max(
+                Math.abs(e.chunkPosition().x() - playerChunk.x()),
+                Math.abs(e.chunkPosition().z() - playerChunk.z()));
+            if (chunkDist <= simDist + 1 || chunkDist < SELF_IGNORE || chunkDist > MAX_RANGE) continue;
+
+            if (sheep.getHeadEatPositionScale(1.0f) > 0) {
+                if (eatingEntities.add(e.getId())) {
+                    addTickEvidence(e.chunkPosition(), tick, "SHEEP");
+                }
+            } else {
+                eatingEntities.remove(e.getId());
+            }
+        }
+    }
+
+    private void checkSurface(Minecraft mc, ChunkPos playerChunk, int simDist, long tick) {
+        for (Map.Entry<Long, ChunkSnapshot> entry : snapshots.entrySet()) {
+            ChunkSnapshot snap = entry.getValue();
+            if (!snap.initialized) continue;
+            int cx = (int)(entry.getKey() >> 32);
+            int cz = (int)(long) entry.getKey();
+            int chunkDist = Math.max(Math.abs(cx - playerChunk.x()), Math.abs(cz - playerChunk.z()));
+            if (chunkDist <= simDist + 1 || chunkDist < SELF_IGNORE || chunkDist > MAX_RANGE) continue;
+
+            LevelChunk chunk = snap.chunk;
+            if (chunk == null) continue;
+
+            for (Map.Entry<BlockPos, BlockState> be : snap.surfaceBlocks.entrySet()) {
+                BlockPos pos = be.getKey();
+                BlockState before = be.getValue();
+                BlockState now;
+                try { now = chunk.getBlockState(pos); } catch (Exception e) { continue; }
+
+                if (before.is(Blocks.DIRT) && now.is(Blocks.GRASS_BLOCK)) {
+                    addTickEvidence(new ChunkPos(cx, cz), tick, "GRASS");
+                }
+                if (before.getBlock() instanceof CropBlock cb && now.getBlock() instanceof CropBlock cn
+                    && before.is(now.getBlock()) && cn.getAge(now) > cb.getAge(before)) {
+                    addTickEvidence(new ChunkPos(cx, cz), tick, "CROP");
+                }
+            }
+            snap.takeSurfaceSnapshot();
+        }
+    }
+
+    private void addTickEvidence(ChunkPos cp, long tick, String type) {
+        long key = chunkKey(cp.x(), cp.z());
+        TickEvidence ev = tickingChunks.get(key);
+        if (ev == null) {
+            ev = new TickEvidence(cp, tick);
+            tickingChunks.put(key, ev);
+        }
+        ev.events++;
+        ev.lastEvidence = tick;
+        ev.types.add(type);
+    }
+
+    // ==================== DEEP SCAN ====================
+
+    private void queueDeepScan(Minecraft mc, ChunkPos playerChunk) {
+        for (int dx = -MAX_RANGE; dx <= MAX_RANGE; dx++) {
+            for (int dz = -MAX_RANGE; dz <= MAX_RANGE; dz++) {
+                int dist = Math.max(Math.abs(dx), Math.abs(dz));
+                if (dist < SELF_IGNORE) continue;
+                ChunkPos cp = new ChunkPos(playerChunk.x() + dx, playerChunk.z() + dz);
+                if (!deepScanned.contains(cp) && !deepQueue.contains(cp)) {
+                    try {
+                        if (mc.level.getChunkSource().hasChunk(cp.x(), cp.z())) {
+                            deepQueue.add(cp);
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+    }
+
+    private void processDeepQueue(Minecraft mc, long tick) {
+        for (int i = 0; i < DEEP_CHUNKS_PER_TICK && !deepQueue.isEmpty(); i++) {
+            ChunkPos cp = deepQueue.poll();
+            if (cp != null && !deepScanned.contains(cp)) {
+                scanDeep(mc.level, cp, tick);
+                deepScanned.add(cp);
+            }
+        }
+    }
+
+    private void scanDeep(ClientLevel level, ChunkPos cp, long tick) {
+        try {
+            LevelChunk chunk = level.getChunk(cp.x(), cp.z());
+            if (chunk == null) return;
+
+            int nonNatural = 0;
+            Set<String> categories = new HashSet<>();
+
+            for (int y = DEEP_Y_START; y < DEEP_Y_END; y++) {
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        BlockState state = chunk.getBlockState(
+                            new BlockPos(cp.getMinBlockX() + x, y, cp.getMinBlockZ() + z));
+                        if (state.isAir()) continue;
+
+                        String id;
+                        try { id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString(); }
+                        catch (Exception e) { continue; }
+
+                        if (!NATURAL_BLOCKS.contains(id)) {
+                            nonNatural++;
+                            String cat = categorize(id);
+                            if (cat != null) categories.add(cat);
+                        }
+                    }
+                }
+            }
+
+            if (nonNatural >= 1) {
+                deepChunks.put(cp, new DeepResult(cp, nonNatural, categories, tick));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // ==================== CHUNK MONITOR ====================
+
+    private void onChunkLoad(ClientLevel world, LevelChunk chunk) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return;
+
+        ChunkPos cp = chunk.getPos();
+        long tick = world.getGameTime();
+        allLoaded.put(cp, tick);
+
+        if (learningUntilTick == -1) learningUntilTick = tick + 200;
+
+        ChunkPos pc = mc.player.chunkPosition();
+        int chebDist = Math.max(Math.abs(cp.x() - pc.x()), Math.abs(cp.z() - pc.z()));
+
+        if (tick < learningUntilTick) {
+            maxObservedDist = Math.max(maxObservedDist, chebDist);
+            return;
+        }
+        if (learnedViewDist == -1) learnedViewDist = maxObservedDist + 1;
+
+        int viewDist = Math.min(mc.options.renderDistance().get(), learnedViewDist > 0 ? learnedViewDist : 99);
+        if (chebDist > MAX_RANGE || chebDist < SELF_IGNORE) return;
+
+        if (Math.abs(cp.x() - pc.x()) > viewDist || Math.abs(cp.z() - pc.z()) > viewDist) {
+            recentBurstTimes.add(tick);
+            while (!recentBurstTimes.isEmpty() && tick - recentBurstTimes.peek() > BURST_WINDOW) recentBurstTimes.poll();
+
+            if (recentBurstTimes.size() >= BURST_THRESHOLD) {
+                lastBurstTick = tick;
+                chunkRecords.put(cp, new MChunkRec(tick, true));
+                return;
+            }
+            if (tick - lastBurstTick < BURST_COOLDOWN) {
+                chunkRecords.put(cp, new MChunkRec(tick, true));
+                return;
+            }
+
+            activityLog.add(new ActivityEvent(cp, tick));
+            chunkRecords.put(cp, new MChunkRec(tick, false));
+        }
+
+        // Also take surface snapshot for tick detection
+        if (level != null && world == level) {
+            long sKey = chunkKey(cp.x(), cp.z());
+            snapshots.put(sKey, new ChunkSnapshot(chunk, tick));
+        }
+    }
+
+    private void onChunkUnload(ClientLevel world, LevelChunk chunk) {
+        ChunkPos cp = chunk.getPos();
+        long tick = world.getGameTime();
+        allLoaded.remove(cp);
+
+        MChunkRec rec = chunkRecords.get(cp);
+        if (rec != null) {
+            long lifetime = tick - rec.loadTick;
+            if (lifetime < MIN_PERSIST) {
+                suspiciousChunks.remove(cp);
+                rec.fake = true;
+            } else {
+                activityLog.add(new ActivityEvent(cp, tick));
+                breathLog.add(new BreathEvent(cp, tick));
+            }
+        }
+
+        if (level != null && world == level) {
+            snapshots.remove(chunkKey(cp.x(), cp.z()));
+        }
+    }
+
+    private void tickChunkMonitor(long tick) {
+        while (!activityLog.isEmpty() && tick - activityLog.peek().tick > ACTIVITY_WINDOW) activityLog.poll();
+        while (!breathLog.isEmpty() && tick - breathLog.peek().tick > BREATH_WINDOW) breathLog.poll();
+
+        for (Map.Entry<ChunkPos, MChunkRec> entry : chunkRecords.entrySet()) {
+            MChunkRec rec = entry.getValue();
+            if (rec.fake || rec.promoted) continue;
+            if (tick - rec.loadTick >= CONFIRM_DELAY) {
+                if (allLoaded.containsKey(entry.getKey())) {
+                    suspiciousChunks.put(entry.getKey(), rec.loadTick);
+                    rec.promoted = true;
+                } else {
+                    rec.fake = true;
+                }
+            }
+        }
+    }
+
+    // ==================== TARGET LOCKING ====================
+
+    private void feedTargets(ChunkPos playerChunk, long tick) {
+        // Lock ALL deep results
+        for (Map.Entry<ChunkPos, DeepResult> e : deepChunks.entrySet()) {
+            DeepResult dr = e.getValue();
+            if (dr.blockCount >= 2) {
+                lockTarget(e.getKey(), TargetType.BASE, dr.getSummary(), dr.blockCount, 100, tick);
+            }
+        }
+
+        // Lock ALL tick detections
+        for (TickEvidence ev : tickingChunks.values()) {
+            if (ev.events >= 1) {
+                lockTarget(ev.pos, TargetType.PLAYER, ev.getSummary(), 0, 90, tick);
+            }
+        }
+
+        // Lock persistent suspicious chunks
+        for (ChunkPos cp : getSuspiciousChunks(playerChunk)) {
+            long age = getChunkAge(cp, tick);
+            if (age >= 400) {
+                int conf = Math.min(80, (int)(age / 100) * 10 + 30);
+                lockTarget(cp, TargetType.SUSPECT, "", 0, conf, tick);
+            }
+        }
+    }
+
+    private void lockTarget(ChunkPos cp, TargetType type, String categories, int blocks, int confidence, long tick) {
+        long key = chunkKey(cp.x(), cp.z());
+        LockedTarget existing = targets.get(key);
+        if (existing != null) {
+            existing.lastSeen = tick;
+            existing.confidence = Math.max(existing.confidence, confidence);
+            if (type.priority < existing.type.priority) {
+                existing.type = type;
+            }
+            if (blocks > existing.blockCount) {
+                existing.blockCount = blocks;
+                existing.categories = categories;
+            }
+            return;
+        }
+
+        LockedTarget t = new LockedTarget();
+        t.id = nextTargetId++;
+        t.worldX = cp.x() * 16 + 8;
+        t.worldZ = cp.z() * 16 + 8;
+        t.chunkX = cp.x();
+        t.chunkZ = cp.z();
+        t.type = type;
+        t.categories = categories;
+        t.blockCount = blocks;
+        t.firstSeen = tick;
+        t.lastSeen = tick;
+        t.confidence = confidence;
+        targets.put(key, t);
+    }
+
+    // ==================== TRIANGULATION ====================
+
+    private void addTriReading(double playerX, double playerZ, Set<ChunkPos> sus, long tick) {
+        double cx = 0, cz = 0;
+        for (ChunkPos cp : sus) { cx += cp.x() * 16 + 8; cz += cp.z() * 16 + 8; }
+        cx /= sus.size(); cz /= sus.size();
+
+        if (!readings.isEmpty()) {
+            TriReading last = readings.get(readings.size() - 1);
+            double dist = Math.sqrt((playerX - last.px) * (playerX - last.px) + (playerZ - last.pz) * (playerZ - last.pz));
+            if (dist < MIN_READING_DIST) return;
+        }
+
+        readings.add(new TriReading(playerX, playerZ, cx, cz, tick));
+        if (readings.size() > MAX_READINGS) readings.remove(0);
+
+        // Vote on grid
+        int ccx = (int) Math.floor(cx / 16);
+        int ccz = (int) Math.floor(cz / 16);
+        for (int ox = -2; ox <= 2; ox++) {
+            for (int oz = -2; oz <= 2; oz++) {
+                int w = 3 - Math.max(Math.abs(ox), Math.abs(oz));
+                if (w > 0) voteGrid.merge(chunkKey(ccx + ox, ccz + oz), w, Integer::sum);
+            }
+        }
+
+        // Check triangulation
+        if (readings.size() >= TRI_THRESHOLD) {
+            long bestKey = 0; int bestVotes = 0;
+            for (Map.Entry<Long, Integer> e : voteGrid.entrySet()) {
+                if (e.getValue() > bestVotes) { bestVotes = e.getValue(); bestKey = e.getKey(); }
+            }
+            if (bestVotes >= TRI_THRESHOLD * 2) {
+                int tx = (int)(bestKey >> 32);
+                int tz = (int)(long) bestKey;
+                ChunkPos tcp = new ChunkPos(tx, tz);
+                long tkey = chunkKey(tx, tz);
+                if (!targets.containsKey(tkey)) {
+                    lockTarget(tcp, TargetType.TRIANGULATED, "TRI\u00d7" + bestVotes, 0,
+                              Math.min(95, 50 + bestVotes * 5), tick);
+                }
+            }
+        }
+    }
+
+    // ==================== GETTERS ====================
+
+    /** Get all locked targets sorted by priority then distance. */
+    public List<LockedTarget> getTargets(double playerX, double playerZ, long tick) {
+        List<LockedTarget> result = new ArrayList<>();
+        for (LockedTarget t : targets.values()) {
+            if (t.type != TargetType.BASE && tick - t.lastSeen > 12000) continue;
+            double dx = t.worldX - playerX;
+            double dz = t.worldZ - playerZ;
+            t.distBlocks = Math.sqrt(dx * dx + dz * dz);
+            t.distChunks = (int) Math.ceil(t.distBlocks / 16.0);
+            result.add(t);
+        }
+        result.sort((a, b) -> {
+            int tc = a.type.priority - b.type.priority;
+            if (tc != 0) return tc;
+            return Double.compare(a.distBlocks, b.distBlocks);
+        });
+        return result;
+    }
+
+    /** Get arrow targets (max 5, skip if too close). */
+    public List<LockedTarget> getArrowTargets(double playerX, double playerZ, long tick) {
+        List<LockedTarget> all = getTargets(playerX, playerZ, tick);
+        List<LockedTarget> arrows = new ArrayList<>();
+        for (LockedTarget t : all) {
+            if (t.distBlocks < 8) continue;
+            if (arrows.size() >= 5) break;
+            arrows.add(t);
+        }
+        return arrows;
+    }
+
+    public Set<ChunkPos> getSuspiciousChunks(ChunkPos self) {
+        Set<ChunkPos> result = new HashSet<>();
+        for (ChunkPos cp : suspiciousChunks.keySet()) {
+            int dist = Math.max(Math.abs(cp.x() - self.x()), Math.abs(cp.z() - self.z()));
+            if (dist <= MAX_RANGE && dist >= SELF_IGNORE) result.add(cp);
+        }
+        return result;
+    }
+
+    private long getChunkAge(ChunkPos cp, long tick) {
+        Long t = suspiciousChunks.get(cp);
+        if (t != null) return tick - t;
+        MChunkRec r = chunkRecords.get(cp);
+        if (r != null) return tick - r.loadTick;
+        return 0;
+    }
+
+    public int getTickCount() { return tickingChunks.size(); }
+    public int getDeepCount() { return deepChunks.size(); }
+    public int getSusCount() { return suspiciousChunks.size(); }
+    public int getTargetCount() { return targets.size(); }
+    public int getReadingCount() { return readings.size(); }
+    public int getScanCount() { return scanCount; }
+
+    // ==================== RESET ====================
+
+    public void resetAll() {
+        targets.clear(); nextTargetId = 1;
+        snapshots.clear(); tickingChunks.clear(); eatingEntities.clear();
+        deepChunks.clear(); deepScanned.clear(); deepQueue.clear();
+        suspiciousChunks.clear(); allLoaded.clear(); chunkRecords.clear();
+        recentBurstTimes.clear(); activityLog.clear(); breathLog.clear();
+        readings.clear(); voteGrid.clear();
+        learnedViewDist = -1; maxObservedDist = 0; learningUntilTick = -1;
+        lastBurstTick = 0; lastTriTick = 0; cooldownUntil = 0;
+        lastX = Double.NaN; lastZ = Double.NaN;
+        ticks = 0; scanCount = 0;
+    }
+
+    private void cleanup(long tick, ChunkPos playerChunk) {
+        tickingChunks.entrySet().removeIf(e -> tick - e.getValue().lastEvidence > 6000);
+        deepChunks.entrySet().removeIf(e -> tick - e.getValue().scanTick > 12000);
+        suspiciousChunks.entrySet().removeIf(e -> tick - e.getValue() > MAX_STALE);
+        chunkRecords.entrySet().removeIf(e -> tick - e.getValue().loadTick > MAX_STALE);
+        deepScanned.removeIf(cp -> Math.max(Math.abs(cp.x() - playerChunk.x()),
+                                             Math.abs(cp.z() - playerChunk.z())) > MAX_RANGE + 2);
+        // Don't expire BASE targets
+        targets.entrySet().removeIf(e -> e.getValue().type != TargetType.BASE && tick - e.getValue().lastSeen > 12000);
+    }
+
+    // ==================== HELPERS ====================
+
+    private static long chunkKey(int x, int z) {
+        return (long) x << 32 | z & 0xFFFFFFFFL;
+    }
+
+    private String categorize(String id) {
+        if (id.contains("torch") || id.contains("lantern") || id.contains("glowstone") ||
+            id.contains("sea_lantern") || id.contains("shroomlight")) return "LIGHT";
+        if (id.contains("chest") || id.contains("barrel") || id.contains("shulker")) return "STORAGE";
+        if (id.contains("crafting") || id.contains("anvil") || id.contains("smithing") ||
+            id.contains("grindstone") || id.contains("stonecutter")) return "CRAFT";
+        if (id.contains("bed")) return "BED";
+        if (id.contains("furnace") || id.contains("smoker") || id.contains("blast")) return "SMELT";
+        if (id.contains("brewing") || id.contains("enchanting")) return "BREW";
+        if (id.contains("door") || id.contains("trapdoor") || id.contains("sign") ||
+            id.contains("banner") || id.contains("ladder")) return "BUILD";
+        if (id.contains("redstone") || id.contains("repeater") || id.contains("comparator") ||
+            id.contains("piston") || id.contains("hopper") || id.contains("dispenser")) return "REDSTONE";
+        if (id.contains("farmland") || id.contains("composter") || id.contains("hay") ||
+            id.contains("wheat") || id.contains("carrot") || id.contains("potato") ||
+            id.contains("melon") || id.contains("pumpkin") || id.contains("sugar_cane")) return "FARM";
+        if (id.contains("cobblestone") || id.contains("planks") || id.contains("slab") ||
+            id.contains("stairs") || id.contains("fence") || id.contains("wall") ||
+            id.contains("glass") || id.contains("wool") || id.contains("concrete")) return "BLOCKS";
+        if (id.contains("rail") || id.contains("minecart")) return "RAIL";
+        return null;
+    }
+
+    // ==================== NATURAL BLOCKS ====================
+    private static final Set<String> NATURAL_BLOCKS = new HashSet<>();
+    static {
+        String[] n = {"stone","deepslate","tuff","granite","diorite","andesite","dirt","gravel",
+            "bedrock","air","cave_air","void_air","water","lava","coal_ore","iron_ore","copper_ore",
+            "gold_ore","diamond_ore","emerald_ore","lapis_ore","redstone_ore",
+            "deepslate_coal_ore","deepslate_iron_ore","deepslate_copper_ore","deepslate_gold_ore",
+            "deepslate_diamond_ore","deepslate_emerald_ore","deepslate_lapis_ore","deepslate_redstone_ore",
+            "calcite","smooth_basalt","amethyst_block","budding_amethyst",
+            "small_amethyst_bud","medium_amethyst_bud","large_amethyst_bud","amethyst_cluster",
+            "dripstone_block","pointed_dripstone","moss_block","moss_carpet","clay","sand",
+            "glow_lichen","sculk","sculk_vein","sculk_catalyst","sculk_sensor","sculk_shrieker",
+            "obsidian","magma_block","snow","ice","packed_ice","grass_block","cobbled_deepslate",
+            "infested_stone","infested_deepslate"};
+        for (String s : n) NATURAL_BLOCKS.add("minecraft:" + s);
+    }
+
+    // ==================== INNER CLASSES ====================
+
+    public enum TargetType {
+        PLAYER(1, "PLAYER", 0xFF00FFFF),
+        BASE(2, "BASE", 0xFFFF55FF),
+        TRIANGULATED(3, "TRI", 0xFF00FF88),
+        SUSPECT(4, "SUS", 0xFFAAAAFF);
+        public final int priority;
+        public final String label;
+        public final int color;
+        TargetType(int p, String l, int c) { priority=p; label=l; color=c; }
+    }
+
+    public static class LockedTarget {
+        public long id;
+        public double worldX, worldZ;
+        public int chunkX, chunkZ;
+        public TargetType type;
+        public String categories = "";
+        public int blockCount;
+        public long firstSeen, lastSeen;
+        public int confidence;
+        public double distBlocks;
+        public int distChunks;
+    }
+
+    private static class TickEvidence {
+        ChunkPos pos; int events; long lastEvidence; Set<String> types = new HashSet<>();
+        TickEvidence(ChunkPos p, long t) { pos=p; lastEvidence=t; }
+        String getSummary() { return String.join("+", types) + " x" + events; }
+    }
+
+    public static class DeepResult {
+        public ChunkPos pos; public int blockCount; public Set<String> categories; public long scanTick;
+        DeepResult(ChunkPos p, int b, Set<String> c, long t) { pos=p; blockCount=b; categories=c; scanTick=t; }
+        public String getSummary() {
+            if (categories.isEmpty()) return blockCount + " blocks";
+            return String.join("+", categories);
+        }
+    }
+
+    private static class ChunkSnapshot {
+        final LevelChunk chunk; final long loadTick; boolean initialized;
+        Map<BlockPos, BlockState> surfaceBlocks = new HashMap<>();
+        ChunkSnapshot(LevelChunk c, long t) { chunk=c; loadTick=t; }
+        void initialize() { takeSurfaceSnapshot(); }
+        void takeSurfaceSnapshot() {
+            surfaceBlocks.clear();
+            ChunkPos cp = chunk.getPos();
+            for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) {
+                int y; try { y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z); } catch (Exception e) { continue; }
+                BlockPos p = new BlockPos(cp.x()*16+x, y, cp.z()*16+z);
+                BlockState s = chunk.getBlockState(p);
+                if (s.is(Blocks.DIRT) || s.is(Blocks.GRASS_BLOCK) || s.getBlock() instanceof CropBlock) surfaceBlocks.put(p, s);
+                BlockPos below = p.below();
+                BlockState bs = chunk.getBlockState(below);
+                if (bs.is(Blocks.DIRT) || bs.is(Blocks.GRASS_BLOCK)) surfaceBlocks.put(below, bs);
+            }
+        }
+    }
+
+    private static class MChunkRec {
+        long loadTick; boolean fake; boolean promoted;
+        MChunkRec(long t, boolean f) { loadTick=t; fake=f; }
+    }
+
+    private static class ActivityEvent { ChunkPos pos; long tick; ActivityEvent(ChunkPos p, long t) { pos=p; tick=t; } }
+    private static class BreathEvent { ChunkPos pos; long tick; BreathEvent(ChunkPos p, long t) { pos=p; tick=t; } }
+    private record TriReading(double px, double pz, double cx, double cz, long tick) {}
+}

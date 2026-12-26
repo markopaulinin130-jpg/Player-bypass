@@ -1,9 +1,6 @@
 package com.playermod;
 
-import com.playermod.tracker.PlayerTracker;
-import com.playermod.tracker.DeepChunkScanner;
-import com.playermod.tracker.TickDetector;
-import com.playermod.tracker.TargetManager;
+import com.playermod.tracker.UltimateScanner;
 import com.playermod.render.PlayerESP;
 import com.playermod.render.InWorldRenderer;
 import net.fabricmc.api.ClientModInitializer;
@@ -19,14 +16,15 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
 
+/**
+ * PlayerBypass v9 — ULTIMATE single-module edition.
+ * One scanner. One HUD. Everything in one.
+ */
 public class PlayerMod implements ClientModInitializer {
 
     public static boolean enabled = false;
-    private static final PlayerTracker tracker = new PlayerTracker();
-    private static final DeepChunkScanner deepScanner = DeepChunkScanner.getInstance();
-    private static final TickDetector tickDetector = TickDetector.getInstance();
+    private static final UltimateScanner scanner = UltimateScanner.getInstance();
     private static final PlayerESP esp = new PlayerESP();
-    private static final InWorldRenderer worldRenderer = new InWorldRenderer(tracker);
 
     private static final KeyMapping.Category PLAYERMOD_CATEGORY =
         KeyMapping.Category.register(Identifier.fromNamespaceAndPath("playermod", "playermod"));
@@ -50,43 +48,30 @@ public class PlayerMod implements ClientModInitializer {
             PLAYERMOD_CATEGORY
         ));
 
-        // Initialize chunk monitoring (event-based detection)
-        tracker.init();
-        tickDetector.init();
-
-        // Initialize in-world rendering (3D chunk outlines + floating text)
-        try {
-            worldRenderer.init();
-        } catch (Exception e) {
-            System.err.println("[PlayerBypass] World renderer failed: " + e.getMessage());
-        }
+        // Initialize the ONE scanner
+        scanner.init();
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (toggleKey.consumeClick()) {
                 enabled = !enabled;
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7e[PlayerMod] " + (enabled ? "\u00a7aEnabled" : "\u00a7cDisabled"))
+                        Component.literal("\u00a7e[PlayerBypass] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
                     );
                 }
             }
 
             if (clearKey.consumeClick()) {
-                tracker.clearAll();
-                deepScanner.reset();
-                tickDetector.reset();
-                TargetManager.getInstance().reset();
+                scanner.resetAll();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all data")
+                        Component.literal("\u00a7e[PlayerBypass] \u00a7fCleared all")
                     );
                 }
             }
 
             if (enabled && client.level != null && client.player != null) {
-                tracker.tick(client);
-                deepScanner.tick(client);
-                tickDetector.tick(client);
+                scanner.tick(client);
             }
         });
 
@@ -99,15 +84,8 @@ public class PlayerMod implements ClientModInitializer {
 
     private static void renderHud(GuiGraphicsExtractor guiGraphics, DeltaTracker deltaTracker) {
         if (enabled) {
-            try {
-                esp.renderHud(guiGraphics, tracker);
-            } catch (Exception e) {
-                // Silently prevent rendering crashes
-            }
+            try { esp.renderHud(guiGraphics); }
+            catch (Exception ignored) {}
         }
-    }
-
-    public static PlayerTracker getTracker() {
-        return tracker;
     }
 }
