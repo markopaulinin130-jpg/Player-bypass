@@ -729,7 +729,7 @@ public class BaseFinder {
     // We track which chunks we've already loaded to avoid false positives from initial chunk load.
     private final Set<Long> initiallyLoadedChunks = ConcurrentHashMap.newKeySet();
     private final Map<Long, Long> chunkLoadTime = new ConcurrentHashMap<>();
-    private static final long CHUNK_LOAD_GRACE_MS = 5000; // Ignore light updates within 5s of chunk load
+    private static final long CHUNK_LOAD_GRACE_MS = 15000; // 15s grace — wait for ALL chunks to fully load
 
     public void onChunkLoaded(int cx, int cz) {
         long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
@@ -1205,8 +1205,9 @@ public class BaseFinder {
             }
         }
 
-        // Combined live check: movement OR render bubble OR sound
-        boolean isLivePlayer = playerMovementDetected || hasRenderBubble || soundPlayerDetected;
+        // v19.6: RENDER BUBBLE ONLY — movement gives false positives on raided bases
+        // Only render bubble = REAL player (anti-ESP sends blocks around hidden player)
+        boolean isLivePlayer = hasRenderBubble;
 
         switch (bypassState) {
             case SCANNING:

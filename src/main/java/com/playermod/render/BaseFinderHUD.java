@@ -185,12 +185,9 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        // v19.5: Player-only — everything that reaches pinpoint IS a player
-        boolean moving = finder.isPlayerMovementDetected();
+        // v19.6: Render bubble = real player confirmed
         String label1 = "PLAYER " + conf + "%";
-        String label2 = dist + "m";
-        if (moving) label2 += "  \u279c LIVE";
-        else label2 += "  \u279c DIG DOWN";
+        String label2 = dist + "m  \u279c DIG DOWN";
         if (finder.isCentroidLocked()) label2 += "  \u25c9"; // locked indicator
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
