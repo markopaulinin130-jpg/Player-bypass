@@ -685,6 +685,15 @@ public class BaseFinder {
         // Only care about sounds below y=0 (underground)
         if (y >= 0) return;
         
+        // Ignore sounds near US — those are OUR sounds, not another player
+        Minecraft mcSound = Minecraft.getInstance();
+        if (mcSound.player != null) {
+            double dist = Math.sqrt(Math.pow(x - mcSound.player.getX(), 2) +
+                Math.pow(y - mcSound.player.getY(), 2) +
+                Math.pow(z - mcSound.player.getZ(), 2));
+            if (dist < 20) return; // Within 20 blocks = our own sounds
+        }
+
         // Check if it's a player-specific sound
         boolean isPlayerSound = PLAYER_SOUNDS.contains(soundPath);
         
