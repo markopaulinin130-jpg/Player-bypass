@@ -44,7 +44,7 @@ public class InWorldRenderer {
     public void init() {
         try {
             // Register for level render events (renamed from WorldRenderEvents in 26.1+)
-            LevelRenderEvents.AFTER_TRANSLUCENT.register(context -> {
+            LevelRenderEvents.AFTER_TRANSLUCENT_TERRAIN.register(context -> {
                 if (!PlayerMod.enabled) return;
                 Minecraft mc = Minecraft.getInstance();
                 if (mc.player == null || mc.level == null) return;
