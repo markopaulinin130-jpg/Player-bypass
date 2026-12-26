@@ -1,6 +1,7 @@
 package com.playermod.render;
 
 import com.playermod.tracker.BlockScanner;
+import com.playermod.tracker.DeepChunkScanner;
 import com.playermod.tracker.ChunkMonitor;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.TrackedPlayer;
@@ -52,6 +53,7 @@ public class PlayerESP {
         ChunkPos playerChunk = mc.player.chunkPosition();
 
         BlockScanner scanner = BlockScanner.getInstance();
+        DeepChunkScanner deep = DeepChunkScanner.getInstance();
         ChunkMonitor monitor = tracker.getChunkMonitor();
 
         Vec3 targetPos = null;
@@ -59,11 +61,41 @@ public class PlayerESP {
         String arrowLabel = "";
         int arrowCol = GREEN;
         boolean hasBlockScan = false;
+        boolean hasDeepScan = false;
         String categories = "";
         int susCount = 0;
 
+        // === PRIORITY 0: Deep chunk scanner (STRONGEST — non-natural blocks underground) ===
+        ChunkPos bestDeep = deep.getBestDeepChunk(playerChunk);
+        if (bestDeep != null) {
+            DeepChunkScanner.DeepActivity da = deep.getDeepActivity(bestDeep);
+            if (da != null) {
+                targetPos = new Vec3(bestDeep.x() * 16 + 8, 0, bestDeep.z() * 16 + 8);
+                chunkDist = Math.min(12, Math.max(
+                    Math.abs(bestDeep.x() - playerChunk.x()),
+                    Math.abs(bestDeep.z() - playerChunk.z())
+                ));
+                categories = da.getSummary();
+                hasDeepScan = true;
+                arrowLabel = "DIG " + chunkDist + "c";
+                arrowCol = MAGENTA;
+
+                if (!notifiedChunks.contains(bestDeep) && tick - lastNotifyTick > 200) {
+                    notifiedChunks.add(bestDeep);
+                    lastNotifyTick = tick;
+                    mc.player.sendSystemMessage(Component.literal(
+                        "\u00a7e[PlayerBypass] \u00a7d\u2605 UNDERGROUND BASE \u00a77" +
+                        (bestDeep.x() * 16) + ", " + (bestDeep.z() * 16) +
+                        " \u00a7f(" + da.nonNaturalCount + " blocks: " + categories + ")"
+                    ));
+                    try { mc.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1f, 2.0f); }
+                    catch (Exception ignored) {}
+                }
+            }
+        }
+
         // === PRIORITY 1: Block-scanned activity ===
-        ChunkPos bestActivity = scanner.getBestActivityChunk(playerChunk);
+        ChunkPos bestActivity = (targetPos == null) ? scanner.getBestActivityChunk(playerChunk) : null;
         if (bestActivity != null) {
             BlockScanner.ChunkActivity act = scanner.getActivity(bestActivity);
             if (act != null) {
@@ -176,7 +208,7 @@ public class PlayerESP {
         int x = 3, y = 3, w = 155;
         int lines = 2;
         if (hasTarget) lines++;
-        if (hasBlockScan) lines++;
+        if (hasBlockScan || hasDeepScan) lines++;
         int totalH = lines * 10 + 6;
 
         gfx.fill(x, y, x + w, y + 2, BORDER);
@@ -188,7 +220,10 @@ public class PlayerESP {
         gfx.text(font, "PlayerBypass", x + 3, ty, ORANGE, false);
         String status;
         int sCol;
-        if (hasBlockScan) {
+        if (hasDeepScan) {
+            status = "\u2605 DIG DOWN";
+            sCol = MAGENTA;
+        } else if (hasBlockScan) {
             status = "\u2713 BASE FOUND";
             sCol = LIME;
         } else if (hasTarget) {
@@ -202,8 +237,8 @@ public class PlayerESP {
         ty += 10;
 
         // Scan counts
-        String info = "Scn:" + scanner.getScannedCount() +
-                      " Act:" + scanner.getActivityCount() +
+        String info = "Scn:" + deep.getDeepScanned() +
+                      " Deep:" + deep.getDeepCount() +
                       " Sus:" + monitor.getSuspiciousChunks().size();
         gfx.text(font, info, x + 3, ty, GRAY, false);
         ty += 10;
@@ -218,7 +253,10 @@ public class PlayerESP {
         }
 
         // Coordinates
-        if (hasBlockScan && bestActivity != null) {
+        if (hasDeepScan && bestDeep != null) {
+            String coords = "@ " + (bestDeep.x() * 16) + ", " + (bestDeep.z() * 16);
+            gfx.text(font, coords, x + 3, ty, MAGENTA, false);
+        } else if (hasBlockScan && bestActivity != null) {
             String coords = "@ " + (bestActivity.x() * 16) + ", " + (bestActivity.z() * 16);
             gfx.text(font, coords, x + 3, ty, WHITE, false);
         } else if (hasTarget && targetPos != null) {
