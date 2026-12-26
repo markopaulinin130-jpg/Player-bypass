@@ -5,7 +5,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.level.ChunkPos;
+// ChunkPos used only as record accessor — key math done locally
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -58,6 +58,13 @@ public class BaseFinder {
 
     // === Stats ===
     private int totalBlockScore = 0;
+
+    // === Chunk key helpers (ChunkPos is a record in MC 26.3, no toLong/asLong) ===
+    private static long chunkKey(int cx, int cz) {
+        return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+    }
+    private static int keyX(long key) { return (int) (key >> 32); }
+    private static int keyZ(long key) { return (int) key; }
 
     // Block score lookup (static for fast access)
     private static final Map<Block, Integer> SCORES = new HashMap<>();
@@ -114,8 +121,7 @@ public class BaseFinder {
         SCORES.put(Blocks.NOTE_BLOCK, 2);
         SCORES.put(Blocks.TARGET, 3);
         SCORES.put(Blocks.FLOWER_POT, 2);
-        SCORES.put(Blocks.ARMOR_STAND, 5);
-        SCORES.put(Blocks.ITEM_FRAME, 4);
+        // ARMOR_STAND and ITEM_FRAME are entities, not blocks — skipped
 
         // === Redstone (indicates complex builds) ===
         SCORES.put(Blocks.REDSTONE_WIRE, 1);
@@ -156,7 +162,7 @@ public class BaseFinder {
     // ==========================================
 
     private void onChunkLoad(LevelChunk chunk) {
-        long key = chunk.getPos().toLong();
+        long key = chunkKey(chunk.getPos().x(), chunk.getPos().z());
 
         // Skip spawn area (SpawnStash fake chests trap)
         int cx = chunk.getPos().x();
@@ -181,7 +187,7 @@ public class BaseFinder {
     public void onBlockUpdate(BlockPos pos, BlockState state) {
         int chunkX = pos.getX() >> 4;
         int chunkZ = pos.getZ() >> 4;
-        long chunkKey = ChunkPos.asLong(chunkX, chunkZ);
+        long chunkKey = chunkKey(chunkX, chunkZ);
 
         // Skip spawn
         if (StealthMode.isNearSpawn(chunkX, chunkZ)) return;
@@ -248,8 +254,8 @@ public class BaseFinder {
         Map<Long, Double> combined = new HashMap<>();
 
         for (Long key : allSeen) {
-            int cx = ChunkPos.getX(key);
-            int cz = ChunkPos.getZ(key);
+            int cx = keyX(key);
+            int cz = keyZ(key);
 
             double score = 0;
 
@@ -287,8 +293,8 @@ public class BaseFinder {
         for (Map.Entry<Long, Double> entry : sorted) {
             if (count >= 20) break;
             long key = entry.getKey();
-            int cx = ChunkPos.getX(key);
-            int cz = ChunkPos.getZ(key);
+            int cx = keyX(key);
+            int cz = keyZ(key);
             int blockX = cx * 16 + 8;
             int blockZ = cz * 16 + 8;
             double dist = Math.sqrt((blockX - px) * (blockX - px) + (blockZ - pz) * (blockZ - pz));
@@ -320,8 +326,8 @@ public class BaseFinder {
             Integer score = chunkScores.get(key);
             if (score == null || score < 5) continue; // only consider scored old chunks
 
-            int cx = ChunkPos.getX(key);
-            int cz = ChunkPos.getZ(key);
+            int cx = keyX(key);
+            int cz = keyZ(key);
             double dx = (cx * 16 + 8) - px;
             double dz = (cz * 16 + 8) - pz;
             double dist = Math.sqrt(dx * dx + dz * dz);
@@ -419,7 +425,7 @@ public class BaseFinder {
     public int getTrailLength() { return trailLength; }
 
     public boolean isNewChunk(int cx, int cz) {
-        return newChunks.contains(ChunkPos.asLong(cx, cz));
+        return newChunks.contains(chunkKey(cx, cz));
     }
 
     // ==========================================
