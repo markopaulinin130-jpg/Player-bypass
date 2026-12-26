@@ -7,19 +7,20 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v17 — Specter-style bypass + floor arrows.
+ * BaseFinderHUD v18 — Better than Specter display.
  *
- * v17 changes:
- * - FLOOR ARROWS: Chevron arrows rendered at bottom of screen pointing toward target
- *   Like arrows painted on the ground showing which way to fly
- * - Better beam rendering with pulsing intensity
- * - Improved projected labels
+ * v18 improvements:
+ * - TRAIL ARROWS: Multiple chevron arrows creating a trail on the floor
+ *   pointing toward target — like painted arrows on the ground
+ * - BEHIND indicator with turn direction
+ * - Cluster size + memory info on detection
+ * - Pulsing beam with distance-based width
+ * - Faster scan indicator with chunk count
  *
  * NO corner HUD, NO status bars, NO screen-edge arrows.
  */
 public class BaseFinderHUD {
 
-    // ARGB colors
     private static final int WHITE    = 0xFFFFFFFF;
     private static final int GRAY     = 0xFFAAAAAA;
     private static final int GREEN    = 0xFF55FF55;
@@ -28,9 +29,9 @@ public class BaseFinderHUD {
     private static final int RED      = 0xFFFF5555;
     private static final int CYAN     = 0xFF55FFFF;
     private static final int BG       = 0x88000000;
-    private static final int BEAM_WEAK   = 0x33AACCFF;
-    private static final int BEAM_STRONG = 0x66AAFFCC;
-    private static final int BEAM_PIN    = 0x8855FF55;
+    private static final int BEAM_WEAK   = 0x44AACCFF;
+    private static final int BEAM_STRONG = 0x77AAFFCC;
+    private static final int BEAM_PIN    = 0x9955FF55;
 
     private final BaseFinder finder = BaseFinder.getInstance();
     private long frameCount = 0;
@@ -70,23 +71,23 @@ public class BaseFinderHUD {
             case BYPASS_DETECTED:
                 renderBypassDetected(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                     playerX, playerZ, screenW, screenH);
-                renderFloorArrows(gfx, font, mc, playerX, playerZ, yaw, screenW, screenH, YELLOW);
+                renderFloorArrows(gfx, mc, playerX, playerZ, yaw, screenW, screenH, YELLOW, 0xFFFFCC00);
                 break;
 
             case NARROWING:
                 renderNarrowing(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                     playerX, playerZ, screenW, screenH);
-                renderFloorArrows(gfx, font, mc, playerX, playerZ, yaw, screenW, screenH, CYAN);
+                renderFloorArrows(gfx, mc, playerX, playerZ, yaw, screenW, screenH, CYAN, 0xFF00CCCC);
                 break;
 
             case PINPOINTED:
                 renderPinpointed(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                     playerX, playerZ, screenW, screenH);
-                renderFloorArrows(gfx, font, mc, playerX, playerZ, yaw, screenW, screenH, GREEN);
+                renderFloorArrows(gfx, mc, playerX, playerZ, yaw, screenW, screenH, GREEN, 0xFF00CC00);
                 break;
         }
 
-        // "fly lower" indicator (any detection state)
+        // "fly lower" indicator
         if (state == BypassState.BYPASS_DETECTED || state == BypassState.NARROWING || state == BypassState.PINPOINTED) {
             if (mc.player.getY() > 90) {
                 String flyMsg = "\u2193 " + (int)(mc.player.getY() - 64) + "m  fly lower";
@@ -100,7 +101,9 @@ public class BaseFinderHUD {
     // ===== SCANNING =====
     private void renderScanningIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
         int scanned = finder.getTotalScanned();
+        int mem = finder.getMemorySize();
         String msg = "Scanning...  " + scanned + " chunks";
+        if (mem > 0) msg += "  +" + mem + " memory";
         int w = font.width(msg);
         int x = screenW / 2 - w / 2;
         gfx.fill(x - 4, 20, x + w + 4, 34, BG);
@@ -127,16 +130,17 @@ public class BaseFinderHUD {
         double targetZ = finder.getBypassCentroidZ();
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
+        int cluster = finder.getClusterSize();
 
         String label1 = "Bypass chunk!";
         String label2 = conf + "%  " + dist + "m";
+        if (cluster > 1) label2 += "  [" + cluster + "]";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
             label1, label2, YELLOW, BEAM_WEAK);
 
-        // Show spread info
-        String spread = "Fly around to narrow  (" + (int) finder.getBypassSpreadRadius() + "m spread)";
+        String spread = "Fly toward arrows  (" + (int) finder.getBypassSpreadRadius() + "m spread)";
         int sw = font.width(spread);
         gfx.fill(screenW / 2 - sw / 2 - 4, screenH - 30, screenW / 2 + sw / 2 + 4, screenH - 16, BG);
         gfx.text(font, spread, screenW / 2 - sw / 2, screenH - 28, GRAY);
@@ -161,7 +165,6 @@ public class BaseFinderHUD {
             targetX, 64, targetZ, screenW, screenH,
             label1, label2, CYAN, BEAM_STRONG);
 
-        // Show narrowing progress
         int spreadVal = (int) finder.getBypassSpreadRadius();
         String info = "Narrowing...  " + spreadVal + "m spread";
         int iw = font.width(info);
@@ -188,122 +191,95 @@ public class BaseFinderHUD {
             targetX, 64, targetZ, screenW, screenH,
             label1, label2, GREEN, BEAM_PIN);
 
-        // "BELOW" indicator at bottom center
-        String below = "\u2193 BELOW \u2193";
+        // Pulsing "BELOW" indicator
+        double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.1);
+        int bgAlpha = (int)(0xAA * pulse);
+        String below = "\u2193\u2193\u2193 BELOW \u2193\u2193\u2193";
         int bw = font.width(below);
-        gfx.fill(screenW / 2 - bw / 2 - 6, screenH - 30, screenW / 2 + bw / 2 + 6, screenH - 14, 0xAA004400);
+        gfx.fill(screenW / 2 - bw / 2 - 6, screenH - 32, screenW / 2 + bw / 2 + 6, screenH - 14,
+            (bgAlpha << 24) | 0x004400);
         gfx.text(font, below, screenW / 2 - bw / 2, screenH - 28, GREEN);
     }
 
-    // ===== FLOOR ARROWS =====
-    /**
-     * Renders chevron arrows at the bottom portion of the screen that look like
-     * they're painted on the ground, pointing toward the target.
-     * Uses player yaw to calculate relative direction.
-     */
-    private void renderFloorArrows(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
-                                    Minecraft mc, double playerX, double playerZ,
+    // ===== FLOOR ARROWS (TRAIL) =====
+    private void renderFloorArrows(GuiGraphicsExtractor gfx, Minecraft mc,
+                                    double playerX, double playerZ,
                                     float playerYaw, int screenW, int screenH,
-                                    int color) {
+                                    int color, int dimColor) {
         double dist = finder.getDistanceTo(playerX, playerZ);
-        if (dist < 8) return; // Too close, no arrows needed
+        if (dist < 5) return;
 
-        // Calculate angle from player to target relative to player's facing direction
         double dx = finder.getBypassCentroidX() - playerX;
         double dz = finder.getBypassCentroidZ() - playerZ;
 
-        // Minecraft yaw: 0 = south (+Z), 90 = west (-X), 180/-180 = north (-Z), -90 = east (+X)
-        double worldAngle = Math.toDegrees(Math.atan2(-dx, dz)); // angle in MC coords
-        double relativeAngle = worldAngle - playerYaw; // relative to where player is looking
-
-        // Normalize to -180..180
+        double worldAngle = Math.toDegrees(Math.atan2(-dx, dz));
+        double relativeAngle = worldAngle - playerYaw;
         while (relativeAngle > 180) relativeAngle -= 360;
         while (relativeAngle < -180) relativeAngle += 360;
 
-        // Convert relative angle to screen position
-        // -90 = left side, 0 = center, +90 = right side
-        // Beyond ±90 = behind player
+        // Animation phase
+        double animPhase = (frameCount % 40) / 40.0; // 0-1 cycle every 2 seconds
 
-        // Pulsing animation
-        double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.08);
-        int alpha = (int)(180 * pulse);
-        int arrowColor = (alpha << 24) | (color & 0x00FFFFFF);
-        int arrowColorDim = ((alpha / 2) << 24) | (color & 0x00FFFFFF);
-
-        // Floor area: bottom 25% of screen, above hotbar
-        int floorTop = screenH - 55;
-        int floorBottom = screenH - 35;
+        // Floor area: above hotbar
+        int floorY = screenH - 52;
         int centerX = screenW / 2;
 
-        if (Math.abs(relativeAngle) <= 120) {
-            // Target is roughly in front — show chevron arrows on the floor
+        if (Math.abs(relativeAngle) <= 100) {
+            // Target is roughly in front
 
-            // Map angle to screen X position
-            // ±90 degrees maps to ±screenW/3
             double screenOffset = (relativeAngle / 90.0) * (screenW / 3.0);
             int arrowX = centerX + (int) screenOffset;
-            arrowX = Math.max(20, Math.min(arrowX, screenW - 20));
+            arrowX = Math.max(30, Math.min(arrowX, screenW - 30));
 
-            // Draw 3 chevron arrows (>>>) pointing toward the target
-            // Chevrons are "V" shapes rotated to point in the right direction
-            for (int i = 0; i < 3; i++) {
-                int offsetY = i * 7;
-                int chevronColor = i == 0 ? arrowColor : arrowColorDim;
+            // Draw TRAIL of 5 chevrons, animated moving forward
+            for (int i = 0; i < 5; i++) {
+                double t = (i + animPhase) / 5.0;
+                int chevY = floorY - (int)(t * 28);
 
-                // Forward chevrons: top of floor area, stacked down
-                // Each chevron: two lines forming a "V" pointing forward
-                int cy = floorTop + offsetY;
+                // Fade based on position (front = bright, back = dim)
+                double fade = 1.0 - (i * 0.18);
+                int alpha = (int)(200 * fade);
+                if (alpha < 40) alpha = 40;
+                int chevColor = (alpha << 24) | (color & 0x00FFFFFF);
 
-                // Draw "V" pointing toward the target direction
-                // Left arm of V
-                gfx.fill(arrowX - 6 - i, cy, arrowX - 1, cy + 2, chevronColor);
-                // Right arm of V
-                gfx.fill(arrowX + 1, cy, arrowX + 6 + i, cy + 2, chevronColor);
-                // Point of V
-                gfx.fill(arrowX - 1, cy + 2, arrowX + 1, cy + 4, chevronColor);
+                // Size decreases toward front (perspective)
+                int halfW = 8 - i;
+                if (halfW < 3) halfW = 3;
+
+                // Draw V-shaped chevron
+                // Left arm
+                gfx.fill(arrowX - halfW, chevY + 3, arrowX - 1, chevY + 5, chevColor);
+                // Right arm
+                gfx.fill(arrowX + 1, chevY + 3, arrowX + halfW, chevY + 5, chevColor);
+                // Point (tip of V)
+                gfx.fill(arrowX - 1, chevY, arrowX + 1, chevY + 3, chevColor);
             }
 
-            // Distance text below arrows
-            String distText = (int) dist + "m";
-            int tw = font.width(distText);
-            gfx.text(font, distText, arrowX - tw / 2, floorBottom - 2, arrowColor);
+            // Distance marker
+            var font = mc.font;
+            String distTxt = (int) dist + "m";
+            int tw = font.width(distTxt);
+            int distAlpha = 0xCC;
+            gfx.text(font, distTxt, arrowX - tw / 2, floorY + 4, (distAlpha << 24) | (color & 0x00FFFFFF));
 
         } else {
-            // Target is behind — show "BEHIND" indicator with left/right hint
-            String behindMsg;
-            int behindColor;
+            // Target is behind — show TURN indicator
+            var font = mc.font;
+            String turnMsg;
             if (relativeAngle > 0) {
-                behindMsg = "\u2190 BEHIND  " + (int) dist + "m";
-                behindColor = ORANGE;
+                // Turn left
+                turnMsg = "\u00ab\u00ab TURN LEFT  " + (int) dist + "m";
             } else {
-                behindMsg = "BEHIND \u2192  " + (int) dist + "m";
-                behindColor = ORANGE;
+                // Turn right
+                turnMsg = "TURN RIGHT \u00bb\u00bb  " + (int) dist + "m";
             }
-            int bw = font.width(behindMsg);
-            gfx.fill(centerX - bw / 2 - 4, floorTop, centerX + bw / 2 + 4, floorTop + 14, BG);
-            gfx.text(font, behindMsg, centerX - bw / 2, floorTop + 2, behindColor);
+            int tw = font.width(turnMsg);
+            gfx.fill(centerX - tw / 2 - 4, floorY - 2, centerX + tw / 2 + 4, floorY + 12, BG);
+            gfx.text(font, turnMsg, centerX - tw / 2, floorY, ORANGE);
         }
-
-        // Compass-style direction text at top of floor area
-        String dirChar = getCompassDir(relativeAngle);
-        int dcw = font.width(dirChar);
-        gfx.text(font, dirChar, centerX - dcw / 2, floorTop - 10, arrowColorDim);
     }
 
-    private String getCompassDir(double relAngle) {
-        if (Math.abs(relAngle) <= 20) return "\u2191"; // ahead
-        if (relAngle > 20 && relAngle <= 70) return "\u2196"; // front-left
-        if (relAngle > 70 && relAngle <= 110) return "\u2190"; // left
-        if (relAngle > 110) return "\u2199"; // back-left
-        if (relAngle < -20 && relAngle >= -70) return "\u2197"; // front-right
-        if (relAngle < -70 && relAngle >= -110) return "\u2192"; // right
-        return "\u2198"; // back-right
-    }
-
-    /**
-     * Renders a projected label at a world position with a vertical beam line.
-     * Off-screen targets are silently skipped.
-     */
+    // ===== PROJECTED LABEL + BEAM =====
     private void renderProjectedLabel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
                                        Minecraft mc, Camera camera,
                                        double camX, double camY, double camZ,
@@ -313,29 +289,22 @@ public class BaseFinderHUD {
                                        String line1, String line2, int color,
                                        int beamColor) {
 
-        // Calculate relative position
         double dx = worldX - camX;
         double dy = worldY - camY;
         double dz = worldZ - camZ;
 
-        // Rotate by camera yaw/pitch to get view-space coords
         double yawRad = Math.toRadians(yaw);
         double pitchRad = Math.toRadians(pitch);
 
-        // Yaw rotation (around Y axis)
         double rotX = dx * Math.cos(-yawRad) - dz * Math.sin(-yawRad);
         double rotZ = dx * Math.sin(-yawRad) + dz * Math.cos(-yawRad);
         double rotY = dy;
 
-        // Pitch rotation (around X axis)
         double viewZ = rotZ * Math.cos(-pitchRad) - rotY * Math.sin(-pitchRad);
         double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
         double viewX = rotX;
 
-        boolean inFront = viewZ > 0;
-
-        if (inFront) {
-            // Project to screen
+        if (viewZ > 0) {
             double fov = mc.options.fov().get();
             double aspect = (double) screenW / screenH;
             double tanHalfFov = Math.tan(Math.toRadians(fov / 2.0));
@@ -350,22 +319,28 @@ public class BaseFinderHUD {
                 sx = Math.max(10, Math.min(sx, screenW - 10));
                 sy = Math.max(20, Math.min(sy, screenH - 40));
 
-                // Draw vertical beam line (pulsing)
-                double pulse = 0.7 + 0.3 * Math.sin(frameCount * 0.06);
+                // Pulsing beam
+                double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.07);
                 int beamAlpha = (int)(((beamColor >> 24) & 0xFF) * pulse);
                 int pulsedBeam = (beamAlpha << 24) | (beamColor & 0x00FFFFFF);
-                gfx.fill(sx - 1, 0, sx + 1, screenH, pulsedBeam);
 
-                // Draw label
+                // Beam width based on distance (closer = wider)
+                double dist = finder.getDistanceTo(
+                    mc.player != null ? mc.player.getX() : camX,
+                    mc.player != null ? mc.player.getZ() : camZ);
+                int beamW = dist < 32 ? 3 : dist < 64 ? 2 : 1;
+
+                gfx.fill(sx - beamW, 0, sx + beamW, screenH, pulsedBeam);
+
+                // Label
                 int w1 = font.width(line1);
                 int w2 = font.width(line2);
                 int maxW = Math.max(w1, w2);
 
-                gfx.fill(sx - maxW / 2 - 3, sy - 2, sx + maxW / 2 + 3, sy + 22, BG);
+                gfx.fill(sx - maxW / 2 - 4, sy - 3, sx + maxW / 2 + 4, sy + 23, BG);
                 gfx.text(font, line1, sx - w1 / 2, sy, color);
                 gfx.text(font, line2, sx - w2 / 2, sy + 11, GRAY);
             }
         }
-        // Off-screen → floor arrows handle direction
     }
 }
