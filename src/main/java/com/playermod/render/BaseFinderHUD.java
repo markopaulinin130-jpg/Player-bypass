@@ -11,13 +11,15 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import java.util.List;
 
 /**
- * BaseFinderHUD v14 — Specter-style projected display.
+ * BaseFinderHUD v15 — Specter-style projected display, NO corner clutter.
  *
- * Instead of a list in the corner, renders:
- * - In-world projected labels at detection points ("Possible 1  5%  43m")
+ * Renders ONLY:
+ * - In-world projected labels at detection points ("Possible 1  85%  43m")
  * - Screen-edge arrows for off-screen detections
- * - Vertical beam lines at detection points
- * - Small status bar in corner (scan count + confidence)
+ * - Vertical beam lines at primary detection
+ * - "fly lower" indicator when needed
+ *
+ * NO status bar, NO scan count, NO version text in corner.
  */
 public class BaseFinderHUD {
 
@@ -29,9 +31,8 @@ public class BaseFinderHUD {
     private static final int ORANGE   = 0xFFFFAA00;
     private static final int RED      = 0xFFFF5555;
     private static final int CYAN     = 0xFF55FFFF;
-    private static final int MAGENTA  = 0xFFFF55FF;
     private static final int BG       = 0x88000000;
-    private static final int BEAM_COLOR = 0x44AACCFF; // translucent beam
+    private static final int BEAM_COLOR = 0x44AACCFF;
 
     private static final String[] COMPASS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
@@ -55,42 +56,14 @@ public class BaseFinderHUD {
         double playerX = mc.player.getX();
         double playerZ = mc.player.getZ();
 
-        // ===== SMALL STATUS BAR (top-left corner) =====
-        int sx = 4, sy = 4;
-        int lineH = 10;
-        int barW = 160;
-
-        gfx.fill(sx - 2, sy - 1, sx + barW, sy + lineH + 1, BG);
-        gfx.text(font, "\u00a7l\u00a7dPlayerFinder \u00a7rv14", sx, sy, WHITE);
-        sy += lineH + 2;
-
-        // Scan count
-        int total = finder.getTotalScanned();
-        int spawners = finder.getSpawnerCount();
-        gfx.fill(sx - 2, sy - 1, sx + barW, sy + lineH + 1, BG);
-        String statsLine = String.format("Scanned: %d", total);
-        if (spawners > 0) statsLine += String.format(" | Spawners: %d", spawners);
-        gfx.text(font, statsLine, sx, sy, GRAY);
-        sy += lineH + 2;
-
-        // Dug check status
-        DugChecker dug = finder.getDugChecker();
-        if (dug.hasDetection()) {
-            int conf = dug.getConfidence();
-            int color = conf >= 90 ? GREEN : conf >= 70 ? YELLOW : ORANGE;
-            String status = conf >= 90 ? "BASE FOUND" : conf >= 70 ? "Base likely" : "Narrowing...";
-            gfx.fill(sx - 2, sy - 1, sx + barW, sy + lineH + 1, BG);
-            gfx.text(font, String.format("\u00a76DUG: %s %d%%  R:%.0f  %d chunks",
-                status, conf, dug.getNarrowRadius(), dug.getModifiedCount()), sx, sy, color);
-            sy += lineH + 2;
-        }
-
         // ===== PROJECTED DETECTIONS =====
+
         // 1. Dug check centroid (main detection)
+        DugChecker dug = finder.getDugChecker();
         if (dug.hasDetection()) {
             double targetX = dug.getCentroidX();
             double targetZ = dug.getCentroidZ();
-            double targetY = 64; // surface level estimate
+            double targetY = 64;
 
             int conf = dug.getConfidence();
             int dist = (int) Math.sqrt(
@@ -129,7 +102,7 @@ public class BaseFinderHUD {
                 ChunkResult r = results.get(i);
                 if (r.score < 15) continue;
 
-                String label1 = String.format("Target %d  s:%d", i + 1, r.score);
+                String label1 = String.format("Target %d  s:%d", i + 1, (int) r.score);
                 String label2 = String.format("%dm", (int) r.distance);
 
                 int color = r.score >= 50 ? GREEN : r.score >= 25 ? YELLOW : ORANGE;
@@ -182,7 +155,7 @@ public class BaseFinderHUD {
         double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
         double viewX = rotX;
 
-        // viewZ > 0 means in front of camera (MC uses -Z forward, but after rotation Z is forward)
+        // viewZ > 0 means in front of camera
         boolean inFront = viewZ > 0;
 
         if (inFront) {
@@ -227,16 +200,13 @@ public class BaseFinderHUD {
         }
 
         // Off-screen or behind camera → draw edge arrow
-        // Calculate angle from screen center to target
         double angle;
         if (inFront) {
             angle = Math.atan2(-viewX, viewZ);
         } else {
-            // Behind camera — flip
             angle = Math.atan2(viewX, -viewZ);
         }
 
-        // Arrow position on screen edge
         int centerX = screenW / 2;
         int centerY = screenH / 2;
         int margin = 20;
@@ -244,17 +214,14 @@ public class BaseFinderHUD {
         double cos = Math.cos(angle);
         double sin = Math.sin(angle);
 
-        // Find intersection with screen edge
-        double edgeX, edgeY;
         double halfW = centerX - margin;
         double halfH = centerY - margin;
 
+        double edgeX, edgeY;
         if (Math.abs(cos) * halfH > Math.abs(sin) * halfW) {
-            // Hits top or bottom
             edgeY = sin > 0 ? margin : screenH - margin;
             edgeX = centerX - cos * halfH / Math.abs(sin);
         } else {
-            // Hits left or right
             edgeX = cos < 0 ? screenW - margin : margin;
             edgeY = centerY - sin * halfW / Math.abs(cos);
         }
@@ -265,22 +232,16 @@ public class BaseFinderHUD {
         int ax = (int) edgeX;
         int ay = (int) edgeY;
 
-        // Draw arrow triangle pointing toward target
-        // Simple: draw a small filled diamond/arrow
+        // Draw arrow (small filled diamond)
         int arrowSize = 6;
-        double arrowAngle = Math.atan2(centerY - ay, ax - centerX);
-
-        // Draw arrow head
         gfx.fill(ax - arrowSize, ay - arrowSize, ax + arrowSize, ay + arrowSize, color & 0x88FFFFFF);
-        // Inner
         gfx.fill(ax - arrowSize + 1, ay - arrowSize + 1, ax + arrowSize - 1, ay + arrowSize - 1, color);
 
-        // Distance label next to arrow
+        // Distance + compass label next to arrow
         int dist = (int) Math.sqrt(
             (worldX - mc.player.getX()) * (worldX - mc.player.getX()) +
             (worldZ - mc.player.getZ()) * (worldZ - mc.player.getZ()));
 
-        // Compass direction
         double worldAngle = Math.atan2(worldX - mc.player.getX(), -(worldZ - mc.player.getZ()));
         int compassIdx = (int) Math.round(Math.toDegrees(worldAngle) / 45.0) & 7;
 

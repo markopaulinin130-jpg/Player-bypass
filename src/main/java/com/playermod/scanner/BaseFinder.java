@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v14 — Dug check + player finder.
+ * BaseFinder v15 — Dug check + player finder.
  *
  * Detection engine:
  * 1. DUG CHECK — analyzes underground chunks for player modifications
@@ -385,7 +385,7 @@ public class BaseFinder {
         for (Map.Entry<Long, DugChecker.DugResult> entry : dugChecker.getDugResults().entrySet()) {
             long key = entry.getKey();
             DugChecker.DugResult dug = entry.getValue();
-            if (dug.dugScore >= 15) {
+            if (dug.dugScore >= 20) {
                 double existing = playerScores.getOrDefault(key, 0.0);
                 // Dug check is the strongest signal — add it on top
                 double dugBonus = dug.dugScore * 2.0;
@@ -418,7 +418,7 @@ public class BaseFinder {
             boolean hasBlocks = chunkScores.containsKey(key) && chunkScores.get(key) >= 5;
             boolean hasLightActivity = lightChanges.containsKey(key) && lightChanges.get(key) >= 3;
             DugChecker.DugResult dugResult = dugChecker.getDugResults().get(key);
-            boolean hasDug = dugResult != null && dugResult.dugScore >= 15;
+            boolean hasDug = dugResult != null && dugResult.dugScore >= 20;
 
             playerFinds.add(new PlayerFind(
                 findNum + 1, cx, cz, blockX, blockZ, dist,

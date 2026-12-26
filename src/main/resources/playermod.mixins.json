@@ -3,6 +3,8 @@
   "package": "com.playermod.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "ChannelMixin",
+    "ClientBrandMixin",
     "ClientPacketListenerMixin",
     "ComponentMixin",
     "KeybindMixin",

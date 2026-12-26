@@ -10,19 +10,21 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * DugChecker — Structural terrain analysis (Specter-style "dug check").
+ * DugChecker v15 — Structural terrain analysis (Specter-style "dug check").
  *
- * For each loaded chunk, analyzes underground sections:
- * - Detects air pockets where stone is expected (someone dug)
- * - Detects non-natural blocks placed underground (player-placed)
- * - Detects flat floors (player-made rooms)
- * - Detects tunnels (linear air corridors)
+ * FIXES from v14:
+ * - Natural caves no longer false flag after RTP
+ * - Air ratio alone is NOT enough — requires placed blocks OR flat floors
+ * - Higher thresholds for deep underground detection
+ * - Lush caves, dripstone caves, ancient city blocks added to natural set
+ * - Minimum 2 modified chunks before showing any detection
+ * - Trail mines and trial chambers blocks added to natural set
  *
- * Progressive narrowing: as more modified chunks are found,
- * the centroid of modification converges on the base location.
- *
- * This is what Specter's CaveAnalyzer does with seed prediction —
- * we achieve similar results through structural analysis of loaded chunks.
+ * Detection:
+ * - Non-natural blocks placed underground = strongest signal
+ * - Flat floors (uniform Y level with air above) = player room
+ * - Air pockets with placed blocks = player dug + built
+ * - Progressive narrowing: centroid converges as you explore
  */
 public class DugChecker {
 
@@ -51,6 +53,8 @@ public class DugChecker {
         NATURAL_UNDERGROUND.add(Blocks.SAND);
         NATURAL_UNDERGROUND.add(Blocks.CLAY);
         NATURAL_UNDERGROUND.add(Blocks.BEDROCK);
+
+        // Ores
         NATURAL_UNDERGROUND.add(Blocks.COAL_ORE);
         NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_COAL_ORE);
         NATURAL_UNDERGROUND.add(Blocks.IRON_ORE);
@@ -67,33 +71,123 @@ public class DugChecker {
         NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_DIAMOND_ORE);
         NATURAL_UNDERGROUND.add(Blocks.EMERALD_ORE);
         NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_EMERALD_ORE);
+
+        // Amethyst geode
         NATURAL_UNDERGROUND.add(Blocks.AMETHYST_BLOCK);
         NATURAL_UNDERGROUND.add(Blocks.BUDDING_AMETHYST);
+        NATURAL_UNDERGROUND.add(Blocks.SMALL_AMETHYST_BUD);
+        NATURAL_UNDERGROUND.add(Blocks.MEDIUM_AMETHYST_BUD);
+        NATURAL_UNDERGROUND.add(Blocks.LARGE_AMETHYST_BUD);
+        NATURAL_UNDERGROUND.add(Blocks.AMETHYST_CLUSTER);
+
+        // Lush caves (huge false positive source!)
         NATURAL_UNDERGROUND.add(Blocks.MOSS_BLOCK);
+        NATURAL_UNDERGROUND.add(Blocks.MOSS_CARPET);
+        NATURAL_UNDERGROUND.add(Blocks.HANGING_ROOTS);
+        NATURAL_UNDERGROUND.add(Blocks.ROOTED_DIRT);
+        NATURAL_UNDERGROUND.add(Blocks.AZALEA_LEAVES);
+        NATURAL_UNDERGROUND.add(Blocks.FLOWERING_AZALEA_LEAVES);
+        NATURAL_UNDERGROUND.add(Blocks.CAVE_VINES);
+        NATURAL_UNDERGROUND.add(Blocks.CAVE_VINES_PLANT);
+        NATURAL_UNDERGROUND.add(Blocks.SPORE_BLOSSOM);
+        NATURAL_UNDERGROUND.add(Blocks.BIG_DRIPLEAF);
+        NATURAL_UNDERGROUND.add(Blocks.BIG_DRIPLEAF_STEM);
+        NATURAL_UNDERGROUND.add(Blocks.SMALL_DRIPLEAF);
+        NATURAL_UNDERGROUND.add(Blocks.AZALEA);
+        NATURAL_UNDERGROUND.add(Blocks.FLOWERING_AZALEA);
+        NATURAL_UNDERGROUND.add(Blocks.CLAY);
+
+        // Dripstone caves
         NATURAL_UNDERGROUND.add(Blocks.DRIPSTONE_BLOCK);
         NATURAL_UNDERGROUND.add(Blocks.POINTED_DRIPSTONE);
-        NATURAL_UNDERGROUND.add(Blocks.GLOW_LICHEN);
+
+        // Sculk biome / deep dark / ancient city
         NATURAL_UNDERGROUND.add(Blocks.SCULK);
         NATURAL_UNDERGROUND.add(Blocks.SCULK_VEIN);
         NATURAL_UNDERGROUND.add(Blocks.SCULK_SENSOR);
         NATURAL_UNDERGROUND.add(Blocks.SCULK_CATALYST);
         NATURAL_UNDERGROUND.add(Blocks.SCULK_SHRIEKER);
+        NATURAL_UNDERGROUND.add(Blocks.REINFORCED_DEEPSLATE);
+        NATURAL_UNDERGROUND.add(Blocks.DARK_OAK_LOG);
+        NATURAL_UNDERGROUND.add(Blocks.DARK_OAK_PLANKS);
+        NATURAL_UNDERGROUND.add(Blocks.COBBLED_DEEPSLATE);
+        NATURAL_UNDERGROUND.add(Blocks.POLISHED_DEEPSLATE);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_TILES);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_BRICK_WALL);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_TILE_WALL);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_BRICK_SLAB);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_TILE_SLAB);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_BRICK_STAIRS);
+        NATURAL_UNDERGROUND.add(Blocks.DEEPSLATE_TILE_STAIRS);
+        NATURAL_UNDERGROUND.add(Blocks.CHISELED_DEEPSLATE);
+        NATURAL_UNDERGROUND.add(Blocks.CRACKED_DEEPSLATE_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.CRACKED_DEEPSLATE_TILES);
+        NATURAL_UNDERGROUND.add(Blocks.SOUL_LANTERN);
+        NATURAL_UNDERGROUND.add(Blocks.SOUL_SAND);
+        NATURAL_UNDERGROUND.add(Blocks.SOUL_SOIL);
+        NATURAL_UNDERGROUND.add(Blocks.CANDLE);
+        NATURAL_UNDERGROUND.add(Blocks.GRAY_WOOL);
+        NATURAL_UNDERGROUND.add(Blocks.LIGHT_BLUE_WOOL);
+
+        // Dungeon / mineshaft / stronghold
         NATURAL_UNDERGROUND.add(Blocks.SPAWNER);
         NATURAL_UNDERGROUND.add(Blocks.MOSSY_COBBLESTONE);
-        NATURAL_UNDERGROUND.add(Blocks.COBBLESTONE); // dungeon walls
-        NATURAL_UNDERGROUND.add(Blocks.OAK_PLANKS);  // mineshaft
-        NATURAL_UNDERGROUND.add(Blocks.OAK_FENCE);   // mineshaft
+        NATURAL_UNDERGROUND.add(Blocks.COBBLESTONE);
+        NATURAL_UNDERGROUND.add(Blocks.OAK_PLANKS);
+        NATURAL_UNDERGROUND.add(Blocks.OAK_FENCE);
+        NATURAL_UNDERGROUND.add(Blocks.SPRUCE_PLANKS);
+        NATURAL_UNDERGROUND.add(Blocks.SPRUCE_FENCE);
         NATURAL_UNDERGROUND.add(Blocks.RAIL);
         NATURAL_UNDERGROUND.add(Blocks.TORCH);
         NATURAL_UNDERGROUND.add(Blocks.WALL_TORCH);
         NATURAL_UNDERGROUND.add(Blocks.COBWEB);
         NATURAL_UNDERGROUND.add(Blocks.CHEST);
+        NATURAL_UNDERGROUND.add(Blocks.STONE_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.MOSSY_STONE_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.CRACKED_STONE_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.INFESTED_STONE);
+        NATURAL_UNDERGROUND.add(Blocks.INFESTED_DEEPSLATE);
+        NATURAL_UNDERGROUND.add(Blocks.INFESTED_STONE_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.IRON_BARS);
+        NATURAL_UNDERGROUND.add(Blocks.END_PORTAL_FRAME);
+        NATURAL_UNDERGROUND.add(Blocks.END_PORTAL);
+        NATURAL_UNDERGROUND.add(Blocks.STONE_BRICK_STAIRS);
+
+        // Trial chambers (MC 1.21+)
+        NATURAL_UNDERGROUND.add(Blocks.TUFF_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.CHISELED_TUFF);
+        NATURAL_UNDERGROUND.add(Blocks.CHISELED_TUFF_BRICKS);
+        NATURAL_UNDERGROUND.add(Blocks.POLISHED_TUFF);
+        NATURAL_UNDERGROUND.add(Blocks.TUFF_BRICK_STAIRS);
+        NATURAL_UNDERGROUND.add(Blocks.TUFF_BRICK_SLAB);
+        NATURAL_UNDERGROUND.add(Blocks.TUFF_BRICK_WALL);
+        NATURAL_UNDERGROUND.add(Blocks.POLISHED_TUFF_STAIRS);
+        NATURAL_UNDERGROUND.add(Blocks.POLISHED_TUFF_SLAB);
+        NATURAL_UNDERGROUND.add(Blocks.POLISHED_TUFF_WALL);
+        NATURAL_UNDERGROUND.add(Blocks.TUFF_STAIRS);
+        NATURAL_UNDERGROUND.add(Blocks.TUFF_SLAB);
+        NATURAL_UNDERGROUND.add(Blocks.TUFF_WALL);
+        NATURAL_UNDERGROUND.add(Blocks.TRIAL_SPAWNER);
+        NATURAL_UNDERGROUND.add(Blocks.VAULT);
+
+        // Misc natural underground
         NATURAL_UNDERGROUND.add(Blocks.ICE);
         NATURAL_UNDERGROUND.add(Blocks.PACKED_ICE);
         NATURAL_UNDERGROUND.add(Blocks.SNOW_BLOCK);
-        NATURAL_UNDERGROUND.add(Blocks.OBSIDIAN); // natural lava+water
-        NATURAL_UNDERGROUND.add(Blocks.INFESTED_STONE);
-        NATURAL_UNDERGROUND.add(Blocks.INFESTED_DEEPSLATE);
+        NATURAL_UNDERGROUND.add(Blocks.OBSIDIAN);
+        NATURAL_UNDERGROUND.add(Blocks.GLOW_LICHEN);
+        NATURAL_UNDERGROUND.add(Blocks.POWDER_SNOW);
+        NATURAL_UNDERGROUND.add(Blocks.MUD);
+        NATURAL_UNDERGROUND.add(Blocks.MUDDY_MANGROVE_ROOTS);
+        NATURAL_UNDERGROUND.add(Blocks.MANGROVE_ROOTS);
+        NATURAL_UNDERGROUND.add(Blocks.SUSPICIOUS_SAND);
+        NATURAL_UNDERGROUND.add(Blocks.SUSPICIOUS_GRAVEL);
+
+        // Copper (natural in MC 26.3)
+        NATURAL_UNDERGROUND.add(Blocks.RAW_COPPER_BLOCK);
+        NATURAL_UNDERGROUND.add(Blocks.RAW_IRON_BLOCK);
+        NATURAL_UNDERGROUND.add(Blocks.RAW_GOLD_BLOCK);
     }
 
     /** Per-chunk dug analysis results */
@@ -108,7 +202,8 @@ public class DugChecker {
 
     /**
      * Analyze a chunk for signs of player modification.
-     * Samples on a 2-block grid for performance.
+     * v15 FIX: Air ratio alone is NOT enough to flag.
+     * Must have placed blocks OR flat floors to trigger.
      */
     public DugResult analyzeChunk(LevelChunk chunk) {
         int cx = chunk.getPos().x();
@@ -139,7 +234,7 @@ public class DugChecker {
             int stoneCount = 0;
             int placedCount = 0;
             int totalSampled = 0;
-            int[] floorHits = new int[16]; // floor detections per local Y
+            int[] floorHits = new int[16];
 
             // Sample on 2-block grid for speed
             for (int x = 0; x < 16; x += 2) {
@@ -173,21 +268,22 @@ public class DugChecker {
             if (sectionY < 0) {
                 float airRatio = (float) airCount / totalSampled;
 
-                // Deep sections should be 85%+ stone
-                // Air ratio 15-80% is unusual (not empty, not solid) = player dug
-                if (airRatio > 0.15f && airRatio < 0.80f) {
-                    int airScore = (int) (airRatio * 40);
-                    unnaturalAir += airScore;
-                    dugScore += airScore;
-                }
-
-                // Non-natural blocks underground = very strong signal
+                // NON-NATURAL BLOCKS = strongest signal (always counts)
                 if (placedCount > 0) {
                     placedBlocks += placedCount;
                     dugScore += placedCount * 12;
+
+                    // Extra bonus if air ratio is also unnatural (someone dug AND built)
+                    if (airRatio > 0.20f && airRatio < 0.80f) {
+                        dugScore += (int) (airRatio * 20);
+                        unnaturalAir += (int) (airRatio * 20);
+                    }
                 }
+                // Air ratio ALONE is NOT enough — natural caves have high air.
+                // Only score air if there are also placed blocks in the CHUNK (not section)
+                // This is handled after the section loop.
             } else {
-                // Y 0-40: mixed terrain, need placed blocks to trigger
+                // Y 0-40: only placed blocks matter
                 if (placedCount > 0) {
                     placedBlocks += placedCount;
                     dugScore += placedCount * 5;
@@ -195,19 +291,27 @@ public class DugChecker {
             }
 
             // Flat floor detection: many blocks at same Y with air above = room
+            // Require 12+ hits (stricter than v14's 10 to reduce natural cave floors)
             for (int y = 0; y < 16; y++) {
-                if (floorHits[y] >= 10) { // 10+ hits on 8x8 grid = flat floor
+                if (floorHits[y] >= 12) {
                     flatFloors++;
                     dugScore += 20;
                 }
             }
         }
 
+        // Post-processing: if chunk has ONLY air anomaly but zero placed blocks
+        // and zero flat floors, it's likely a natural cave — slash the score
+        if (placedBlocks == 0 && flatFloors == 0) {
+            dugScore = dugScore / 4; // drastically reduce natural cave false flags
+        }
+
         DugResult result = new DugResult(cx, cz, dugScore, placedBlocks, unnaturalAir, flatFloors);
         dugResults.put(key, result);
 
         // Recalculate narrowing if significant
-        if (dugScore >= 15) {
+        // v15: require higher threshold (20 not 15) to reduce noise
+        if (dugScore >= 20) {
             updateNarrowing();
         }
 
@@ -216,14 +320,14 @@ public class DugChecker {
 
     /**
      * Progressive narrowing — calculates weighted centroid of modified chunks.
-     * As you walk around and more chunks load, this converges on the base.
+     * v15 FIX: Minimum 2 chunks before showing detection (1 chunk = likely noise)
      */
     private void updateNarrowing() {
         double sumX = 0, sumZ = 0, sumW = 0;
         int count = 0;
 
         for (DugResult r : dugResults.values()) {
-            if (r.dugScore < 15) continue;
+            if (r.dugScore < 20) continue;
             double w = r.dugScore;
             sumX += (r.cx * 16.0 + 8) * w;
             sumZ += (r.cz * 16.0 + 8) * w;
@@ -231,7 +335,7 @@ public class DugChecker {
             count++;
         }
 
-        if (count > 0 && sumW > 0) {
+        if (count >= 2 && sumW > 0) { // v15: minimum 2 chunks
             centroidX = sumX / sumW;
             centroidZ = sumZ / sumW;
             modifiedCount = count;
@@ -239,7 +343,7 @@ public class DugChecker {
             // Calculate spread radius
             double maxDist = 0;
             for (DugResult r : dugResults.values()) {
-                if (r.dugScore < 15) continue;
+                if (r.dugScore < 20) continue;
                 double dx = (r.cx * 16.0 + 8) - centroidX;
                 double dz = (r.cz * 16.0 + 8) - centroidZ;
                 double d = Math.sqrt(dx * dx + dz * dz);
@@ -256,9 +360,13 @@ public class DugChecker {
                 confidence = 75;
             } else if (count >= 2 && narrowRadius < 200) {
                 confidence = 55;
-            } else if (count >= 1) {
+            } else {
                 confidence = 30;
             }
+        } else {
+            // Not enough data yet — reset detection
+            modifiedCount = 0;
+            confidence = 0;
         }
     }
 
@@ -269,7 +377,7 @@ public class DugChecker {
     public int getModifiedCount() { return modifiedCount; }
     public double getNarrowRadius() { return narrowRadius; }
     public int getConfidence() { return confidence; }
-    public boolean hasDetection() { return modifiedCount > 0; }
+    public boolean hasDetection() { return modifiedCount >= 2; } // v15: minimum 2
 
     public List<DugResult> getTopResults(int n) {
         List<DugResult> all = new ArrayList<>();

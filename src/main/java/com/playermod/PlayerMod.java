@@ -18,23 +18,20 @@ import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
 
 /**
- * PlayerFinder v14 — Dug check + player detection.
+ * PlayerFinder v15 — Clean HUD + RTP fix + full AC bypass.
  *
- * Full detection engine:
- * - Dug Check — structural terrain analysis (Specter-style)
- * - Spawner Finder — scans all loaded chunks for mob spawners
- * - NewChunks — fluid-flow detection at chunk boundaries
- * - Block Scoring — player-only blocks per chunk
- * - Light Change Detection — detects player activity via light updates
- * - Player Finder — combines signals with confidence % like Specter
- * - Trail Detection — old chunk cluster direction
+ * Detection:
+ * - Dug Check v2 — no more false flags from natural caves/RTP
+ * - Spawner, NewChunks, Block Scoring, Light Detection, Player Finder
+ * - Specter-style projected HUD (no corner clutter)
  *
- * DonutSMP seed: 6608149111735331168
- * + DonutSMP anti-cheat bypass (sign translation MC-265322)
+ * Anti-cheat bypass:
+ * - Sign translation guard (MC-265322)
+ * - Client brand spoof → "vanilla"
+ * - Fabric channel filtering
+ * - Keybind detection guard
  *
- * Controls:
- *   Right Shift — toggle ON/OFF
- *   K — clear all data
+ * Controls: Right Shift = toggle, K = clear
  */
 public class PlayerMod implements ClientModInitializer {
 
