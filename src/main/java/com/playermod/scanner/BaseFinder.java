@@ -681,6 +681,61 @@ public class BaseFinder {
     // Player sounds below y=0 = 100% PLAYER
     // ==========================================
 
+    // === v19.4: LIGHT UPDATE PACKET — KEY DETECTION ===
+    // Anti-ESP may block block data but NOT light updates.
+    // A light update packet for a chunk = someone changed light there (torch placed/broken).
+    // This is the core of Specter's PrimeChunkFinder.
+    // We track which chunks we've already loaded to avoid false positives from initial chunk load.
+    private final Set<Long> initiallyLoadedChunks = ConcurrentHashMap.newKeySet();
+    private final Map<Long, Long> chunkLoadTime = new ConcurrentHashMap<>();
+    private static final long CHUNK_LOAD_GRACE_MS = 5000; // Ignore light updates within 5s of chunk load
+
+    public void onChunkLoaded(int cx, int cz) {
+        long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+        initiallyLoadedChunks.add(key);
+        chunkLoadTime.put(key, System.currentTimeMillis());
+    }
+
+    public void onLightUpdatePacket(int chunkX, int chunkZ) {
+        long key = ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
+
+        // Skip if chunk was just loaded (initial light data, not player activity)
+        Long loadedAt = chunkLoadTime.get(key);
+        if (loadedAt != null && System.currentTimeMillis() - loadedAt < CHUNK_LOAD_GRACE_MS) {
+            return; // Initial chunk load, ignore
+        }
+
+        // Skip chunks near the player (our own light changes)
+        Minecraft mcLight = Minecraft.getInstance();
+        if (mcLight.player != null) {
+            int playerCX = mcLight.player.blockPosition().getX() >> 4;
+            int playerCZ = mcLight.player.blockPosition().getZ() >> 4;
+            int dx = Math.abs(chunkX - playerCX);
+            int dz = Math.abs(chunkZ - playerCZ);
+            if (dx <= 1 && dz <= 1) return; // Our own torch
+        }
+
+        // This is a REAL light update from another player!
+        // Record it as a light change with high signal value
+        long now = System.currentTimeMillis();
+
+        // Track in lightChangeTimestamps (used by signal scoring)
+        long[] stamps = lightChangeTimestamps.computeIfAbsent(key, k -> new long[8]);
+        // Find oldest slot
+        int oldestIdx = 0;
+        long oldestTime = Long.MAX_VALUE;
+        for (int i = 0; i < stamps.length; i++) {
+            if (stamps[i] < oldestTime) { oldestTime = stamps[i]; oldestIdx = i; }
+        }
+        stamps[oldestIdx] = now;
+
+        // Also count in lightChanges
+        lightChanges.merge(key, 1, Integer::sum);
+
+        // Also add as playerBlockUpdate (high weight)
+        playerBlockUpdates.merge(key, 3, Integer::sum); // Each light update = 3 block updates worth
+    }
+
     public void onSoundPacket(double x, double y, double z, String soundPath) {
         // Only care about sounds below y=0 (underground)
         if (y >= 0) return;
@@ -1820,6 +1875,8 @@ public class BaseFinder {
         renderBubbleTimestamps.clear();
         renderBubbleDetected = false;
         soundPlayerDetected = false;
+        initiallyLoadedChunks.clear();
+        chunkLoadTime.clear();
         soundTimestamps.clear();
         dugChecker.reset();
         trailLength = 0;
