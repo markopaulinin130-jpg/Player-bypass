@@ -677,10 +677,35 @@ public class BaseFinder {
             if (val >= 20) totalStrongChunks++;
         }
 
+        // === LIVE SIGNAL CHECK ===
+        // MUST have at least 1 live signal to trigger detection.
+        // Live = light changes OR block updates happening NOW.
+        // Static blocks (chests, redstone, dug tunnels) alone = NEVER flag.
+        boolean hasLiveSignal = false;
+        long liveCheckNow = System.currentTimeMillis();
+        for (Map.Entry<Long, long[]> liveEntry : lightChangeTimestamps.entrySet()) {
+            long[] stamps = liveEntry.getValue();
+            for (long t : stamps) {
+                if (t > 0 && liveCheckNow - t < LIGHT_WINDOW_MS) {
+                    hasLiveSignal = true;
+                    break;
+                }
+            }
+            if (hasLiveSignal) break;
+        }
+        if (!hasLiveSignal) {
+            for (Map.Entry<Long, Integer> buEntry : blockUpdates.entrySet()) {
+                if (buEntry.getValue() >= 5) {
+                    hasLiveSignal = true;
+                    break;
+                }
+            }
+        }
+
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                if (strongChunks > 0 && maxSignal >= 25) { // HIGH threshold — only strong signals
+                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -749,7 +774,7 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                if (strongChunks > 0 && maxSignal >= 25) { // HIGH threshold — only real signals
+                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     if (totalWeight > 0) {
                         bypassCentroidX = weightedX / totalWeight;
