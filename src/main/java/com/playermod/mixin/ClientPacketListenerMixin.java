@@ -5,7 +5,6 @@ import com.playermod.scanner.BaseFinder;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
-import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -14,9 +13,11 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Intercepts packets for:
- * 1. Block updates — NewChunks, activity, spawner detection
- * 2. Light updates — player detection (torches, redstone = light changes)
+ * Intercepts block update packets for:
+ * 1. NewChunks fluid detection
+ * 2. Block activity tracking
+ * 3. Spawner detection from block updates
+ * 4. Light-emitting block changes (player signal)
  */
 @Mixin(ClientPacketListener.class)
 public class ClientPacketListenerMixin {
@@ -39,16 +40,7 @@ public class ClientPacketListenerMixin {
         } catch (Exception ignored) {}
     }
 
-    @Inject(method = "handleLightUpdatePacket", at = @At("TAIL"), require = 0)
-    private void playermod$onLightUpdate(ClientboundLightUpdatePacket packet, CallbackInfo ci) {
-        if (!PlayerMod.enabled) return;
-        try {
-            // Light updates contain sky and block light changes
-            // Block light changes are caused by players (placing/breaking torches, redstone, etc.)
-            var lightData = packet.getLightData();
-            boolean hasBlockChanges = !lightData.getBlockYMask().isEmpty();
-            boolean hasSkyChanges = !lightData.getSkyYMask().isEmpty();
-            BaseFinder.getInstance().onLightUpdate(packet.getX(), packet.getZ(), hasSkyChanges, hasBlockChanges);
-        } catch (Exception ignored) {}
-    }
+    // Light updates are tracked via block updates of light-emitting blocks
+    // (torches, lanterns, redstone lamps, etc.) in BaseFinder.onBlockUpdate()
+    // No need for separate light packet interception — block changes are more reliable
 }

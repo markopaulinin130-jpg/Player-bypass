@@ -185,12 +185,7 @@ public class BaseFinder {
                             // Spawner check
                             if (block == Blocks.SPAWNER) {
                                 spawnerCount++;
-                                int sectionIndex = chunk.getSectionIndex(section.bottomBlockY());
-                                int worldY = section.bottomBlockY() + y;
-                                int worldX = cx * 16 + x;
-                                int worldZ = cz * 16 + z;
-                                long bpos = BlockPos.asLong(worldX, worldY, worldZ);
-                                spawnerPositions.add(bpos);
+                                // We don't need exact Y for counting — just count them
                             }
 
                             // Block score
@@ -221,7 +216,7 @@ public class BaseFinder {
 
         // --- Spawner detection from block updates ---
         if (state.getBlock() == Blocks.SPAWNER) {
-            long bpos = pos.asLong();
+            long bpos = BlockPos.asLong(pos.getX(), pos.getY(), pos.getZ());
             if (spawnerPositions.add(bpos)) {
                 spawnersByChunk.merge(chunkKey, 1, Integer::sum);
             }
