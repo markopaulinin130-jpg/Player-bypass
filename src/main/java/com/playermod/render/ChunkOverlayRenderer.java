@@ -3,135 +3,138 @@ package com.playermod.render;
 import com.playermod.PlayerMod;
 import com.playermod.scanner.BaseFinder;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.debug.DebugRenderer;
-import net.minecraft.world.phys.AABB;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 import java.util.Map;
 
 /**
- * ChunkOverlayRenderer — draws colored chunk boxes in the world.
+ * ChunkOverlayRenderer — draws a minimap-style chunk grid on the HUD.
  *
- * Colors:
+ * Shows chunks around the player colored by detection type:
  * - RED: Player Find (high confidence)
  * - ORANGE: Spawner chunks (2+)
  * - YELLOW: High block score
  * - CYAN: NewChunk
  * - GREEN: Light change activity
+ * - DARK GRAY: Loaded but nothing special
  *
- * Uses DebugRenderer.renderFilledBox — stable across versions.
- * Called from LevelRenderEvents or as fallback from tick.
+ * Renders as a grid in top-right corner using GuiGraphicsExtractor (HUD rendering).
  */
 public class ChunkOverlayRenderer {
 
-    private static final int MAX_RENDER_DIST = 32;
-    private static boolean renderRegistered = false;
+    // Grid settings
+    private static final int GRID_SIZE = 17;  // 17x17 chunks around player
+    private static final int CELL_SIZE = 4;   // 4px per chunk cell
+    private static final int PADDING = 4;
+    private static final int GRID_PX = GRID_SIZE * CELL_SIZE;
+
+    // ARGB colors
+    private static final int COL_BG       = 0xAA000000;
+    private static final int COL_EMPTY    = 0xFF1A1A1A;
+    private static final int COL_SEEN     = 0xFF333333;
+    private static final int COL_NEWCHUNK = 0xFF00AAAA;
+    private static final int COL_SCORE    = 0xFFAAAA00;
+    private static final int COL_SPAWNER  = 0xFFFF8800;
+    private static final int COL_LIGHT    = 0xFF33CC33;
+    private static final int COL_PLAYER   = 0xFFFF3333;
+    private static final int COL_PLAYER3  = 0xFFAA2222; // 3x3 around player find
+    private static final int COL_CENTER   = 0xFFFFFFFF; // Player position
 
     public static void register() {
-        // Try to register with LevelRenderEvents (MC 26.3 Fabric API)
-        try {
-            registerLevelRender();
-            renderRegistered = true;
-        } catch (Throwable ignored) {
-            // Fallback: will be called from tick
-            renderRegistered = false;
-        }
+        // No-op — rendering done via renderMinimap called from HUD
     }
 
-    private static void registerLevelRender() {
-        // MC 26.3: WorldRenderEvents renamed to LevelRenderEvents
-        net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents.AFTER_TRANSLUCENT
-            .register(context -> render());
-    }
-
-    /** Called from tick as fallback if event registration failed */
     public static void tickRender() {
-        if (!renderRegistered) {
-            render();
-        }
+        // No-op — rendering done via renderMinimap
     }
 
-    public static void render() {
+    /**
+     * Draw the chunk minimap on the HUD.
+     * Called from BaseFinderHUD.render().
+     */
+    public static void renderMinimap(GuiGraphicsExtractor gui, int screenWidth) {
         if (!PlayerMod.enabled) return;
 
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null) return;
+        if (mc.player == null) return;
 
         BaseFinder finder = BaseFinder.getInstance();
         int playerCX = mc.player.getBlockX() >> 4;
         int playerCZ = mc.player.getBlockZ() >> 4;
-        int playerY = mc.player.getBlockY();
 
-        // 1. Player Find chunks (RED — highest priority)
-        for (BaseFinder.PlayerFind find : finder.getPlayerFinds()) {
-            if (Math.abs(find.cx - playerCX) > MAX_RENDER_DIST ||
-                Math.abs(find.cz - playerCZ) > MAX_RENDER_DIST) continue;
+        int mapX = screenWidth - GRID_PX - PADDING - 2;
+        int mapY = PADDING;
 
-            float alpha = Math.min(0.6f, find.confidence / 100f);
-            renderChunkBox(find.cx, find.cz, playerY, 1.0f, 0.2f, 0.2f, alpha);
-            // 3x3 area around find
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    if (dx == 0 && dz == 0) continue;
-                    renderChunkBox(find.cx + dx, find.cz + dz, playerY,
-                            1.0f, 0.3f, 0.3f, alpha * 0.3f);
+        // Background
+        gui.fill(mapX - 1, mapY - 1, mapX + GRID_PX + 1, mapY + GRID_PX + 1, COL_BG);
+
+        int halfGrid = GRID_SIZE / 2;
+
+        for (int dx = -halfGrid; dx <= halfGrid; dx++) {
+            for (int dz = -halfGrid; dz <= halfGrid; dz++) {
+                int cx = playerCX + dx;
+                int cz = playerCZ + dz;
+                long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+
+                int cellX = mapX + (dx + halfGrid) * CELL_SIZE;
+                int cellY = mapY + (dz + halfGrid) * CELL_SIZE;
+
+                // Determine color by priority (highest wins)
+                int color = COL_EMPTY;
+
+                // Check if chunk was seen
+                if (finder.getAllSeen().contains(key)) {
+                    color = COL_SEEN;
                 }
+
+                // NewChunk
+                if (finder.getNewChunksSet().contains(key)) {
+                    color = COL_NEWCHUNK;
+                }
+
+                // Light changes (2+)
+                Integer lightCount = finder.getLightChanges().get(key);
+                if (lightCount != null && lightCount >= 2) {
+                    color = COL_LIGHT;
+                }
+
+                // Block score (15+)
+                Integer score = finder.getChunkScores().get(key);
+                if (score != null && score >= 15) {
+                    color = COL_SCORE;
+                }
+
+                // Spawner chunks (2+)
+                Integer spawners = finder.getSpawnersByChunk().get(key);
+                if (spawners != null && spawners >= 2) {
+                    color = COL_SPAWNER;
+                }
+
+                // Player Find 3x3 area
+                for (BaseFinder.PlayerFind find : finder.getPlayerFinds()) {
+                    if (Math.abs(cx - find.cx) <= 1 && Math.abs(cz - find.cz) <= 1) {
+                        color = COL_PLAYER3;
+                    }
+                }
+
+                // Player Find center
+                for (BaseFinder.PlayerFind find : finder.getPlayerFinds()) {
+                    if (cx == find.cx && cz == find.cz) {
+                        color = COL_PLAYER;
+                    }
+                }
+
+                // Draw cell
+                gui.fill(cellX, cellY, cellX + CELL_SIZE - 1, cellY + CELL_SIZE - 1, color);
             }
         }
 
-        // 2. Spawner chunks (ORANGE)
-        for (Map.Entry<Long, Integer> entry : finder.getSpawnersByChunk().entrySet()) {
-            if (entry.getValue() < 2) continue;
-            int cx = BaseFinder.keyToX(entry.getKey());
-            int cz = BaseFinder.keyToZ(entry.getKey());
-            if (Math.abs(cx - playerCX) > MAX_RENDER_DIST ||
-                Math.abs(cz - playerCZ) > MAX_RENDER_DIST) continue;
-            renderChunkBox(cx, cz, playerY, 1.0f, 0.65f, 0.0f, 0.4f);
-        }
+        // Draw player position marker (center, white dot)
+        int centerX = mapX + halfGrid * CELL_SIZE;
+        int centerY = mapY + halfGrid * CELL_SIZE;
+        gui.fill(centerX, centerY, centerX + CELL_SIZE - 1, centerY + CELL_SIZE - 1, COL_CENTER);
 
-        // 3. High score chunks (YELLOW)
-        for (Map.Entry<Long, Integer> entry : finder.getChunkScores().entrySet()) {
-            if (entry.getValue() < 15) continue;
-            int cx = BaseFinder.keyToX(entry.getKey());
-            int cz = BaseFinder.keyToZ(entry.getKey());
-            if (Math.abs(cx - playerCX) > MAX_RENDER_DIST ||
-                Math.abs(cz - playerCZ) > MAX_RENDER_DIST) continue;
-            renderChunkBox(cx, cz, playerY, 1.0f, 1.0f, 0.2f, 0.35f);
-        }
-
-        // 4. NewChunks (CYAN)
-        for (long key : finder.getNewChunksSet()) {
-            int cx = BaseFinder.keyToX(key);
-            int cz = BaseFinder.keyToZ(key);
-            if (Math.abs(cx - playerCX) > MAX_RENDER_DIST ||
-                Math.abs(cz - playerCZ) > MAX_RENDER_DIST) continue;
-            renderChunkBox(cx, cz, playerY, 0.0f, 1.0f, 1.0f, 0.2f);
-        }
-
-        // 5. Light activity chunks (GREEN)
-        for (Map.Entry<Long, Integer> entry : finder.getLightChanges().entrySet()) {
-            if (entry.getValue() < 2) continue;
-            int cx = BaseFinder.keyToX(entry.getKey());
-            int cz = BaseFinder.keyToZ(entry.getKey());
-            if (Math.abs(cx - playerCX) > MAX_RENDER_DIST ||
-                Math.abs(cz - playerCZ) > MAX_RENDER_DIST) continue;
-            renderChunkBox(cx, cz, playerY, 0.2f, 1.0f, 0.2f, 0.3f);
-        }
-    }
-
-    private static void renderChunkBox(int cx, int cz, int playerY,
-                                        float r, float g, float b, float a) {
-        try {
-            double x0 = cx * 16;
-            double z0 = cz * 16;
-            double x1 = x0 + 16;
-            double z1 = z0 + 16;
-            double y0 = playerY - 0.5;
-            double y1 = playerY + 0.5;
-
-            DebugRenderer.renderFilledBox(
-                new AABB(x0, y0, z0, x1, y1, z1),
-                r, g, b, a
-            );
-        } catch (Exception ignored) {}
+        // Label
+        gui.text(mc.font, "\u00a77Chunks", mapX, mapY + GRID_PX + 3, 0xFFAAAAAA);
     }
 }

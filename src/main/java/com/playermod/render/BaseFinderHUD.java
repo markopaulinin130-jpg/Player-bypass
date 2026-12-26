@@ -171,5 +171,9 @@ public class BaseFinderHUD {
 
             shown++;
         }
+
+        // ===== CHUNK MINIMAP (top-right) =====
+        int screenW = mc.getWindow().getGuiScaledWidth();
+        ChunkOverlayRenderer.renderMinimap(gfx, screenW);
     }
 }
