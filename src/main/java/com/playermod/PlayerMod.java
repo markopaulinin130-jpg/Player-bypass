@@ -18,18 +18,9 @@ import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
 
 /**
- * PlayerFinder v15 — Clean HUD + RTP fix + full AC bypass.
+ * PlayerFinder v16 — Specter-style bypass chunk detection.
  *
- * Detection:
- * - Dug Check v2 — no more false flags from natural caves/RTP
- * - Spawner, NewChunks, Block Scoring, Light Detection, Player Finder
- * - Specter-style projected HUD (no corner clutter)
- *
- * Anti-cheat bypass:
- * - Sign translation guard (MC-265322)
- * - Client brand spoof → "vanilla"
- * - Fabric channel filtering
- * - Keybind detection guard
+ * Workflow: RTP → Scan → Bypass Detected → Narrow → Pinpoint → 100% base
  *
  * Controls: Right Shift = toggle, K = clear
  */
@@ -80,7 +71,7 @@ public class PlayerMod implements ClientModInitializer {
                     );
                     if (enabled) {
                         client.player.sendSystemMessage(
-                            Component.literal("\u00a77Scanning spawners, light changes, player blocks...")
+                            Component.literal("\u00a77Bypass detection active — RTP to scan")
                         );
                     }
                 }

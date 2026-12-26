@@ -17,17 +17,22 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v15 — Dug check + player finder.
+ * BaseFinder v16 — Specter-style bypass chunk detection.
  *
- * Detection engine:
- * 1. DUG CHECK — analyzes underground chunks for player modifications
- *    (placed blocks, unnatural air pockets, flat floors, tunnels)
- *    Progressive narrowing: centroid converges on base as you explore
- * 2. Spawner Finder — scans loaded chunks for mob spawners
- * 3. NewChunks — fluid-flow detection at chunk boundaries
- * 4. Block Scoring — player-only blocks per chunk
- * 5. Light Change Detection — tracks light updates from player activity
- * 6. Player Finder — combines ALL signals (dug + spawner + light + blocks)
+ * Workflow:
+ * 1. RTP → SCANNING — scan loaded chunks for signals
+ * 2. If strong signal found → BYPASS_DETECTED — beam appears
+ * 3. Fly toward beam → NARROWING — area shrinks, confidence rises
+ * 4. When cluster tight enough → PINPOINTED — player/base below
+ * 5. If nothing after scan → NOTHING — RTP again
+ *
+ * Detection signals:
+ * - Inhabited time (ticks players spent in chunk — strongest signal)
+ * - DUG CHECK — placed blocks, flat floors, air pockets underground
+ * - Spawner Finder — mob spawners in loaded chunks
+ * - Block Scoring — player-only blocks (beacons, enchanting tables etc)
+ * - Light Changes — torch/redstone activity = active player
+ * - NewChunks — fluid flow at chunk edges
  *
  * DonutSMP seed: 6608149111735331168
  */
@@ -37,6 +42,30 @@ public class BaseFinder {
 
     /** DonutSMP overworld seed (from Specter Client source). */
     public static final long DONUT_SEED = 6608149111735331168L;
+
+    // === BYPASS STATE MACHINE ===
+    public enum BypassState {
+        SCANNING,       // After RTP, scanning loaded chunks
+        NOTHING,        // No signal found — RTP again
+        BYPASS_DETECTED,// First strong signal — bypass chunk found!
+        NARROWING,      // Flying around, area shrinking
+        PINPOINTED      // Cluster tight enough — player/base below
+    }
+
+    private BypassState bypassState = BypassState.SCANNING;
+    private double bypassCentroidX = 0;
+    private double bypassCentroidZ = 0;
+    private double bypassSpreadRadius = 999;
+    private int bypassConfidence = 0;
+    private int scanTicksElapsed = 0;
+    private int nothingDisplayTicks = 0; // countdown for showing "No signal" message
+    private static final int SCAN_TIMEOUT_TICKS = 200; // 10 seconds of scanning before "nothing"
+    private static final int NOTHING_DISPLAY_TICKS = 100; // 5 sec display of "No signal"
+    private static final double PINPOINT_RADIUS = 48.0; // 3 chunks = pinpointed
+    private static final double NARROW_RADIUS = 128.0;  // 8 chunks = narrowing
+
+    // === INHABITED TIME — ticks players spent in chunk (strongest signal if available) ===
+    private final Map<Long, Long> inhabitedChunks = new ConcurrentHashMap<>();
 
     // === DUG CHECKER ===
     private final DugChecker dugChecker = new DugChecker();
@@ -54,16 +83,14 @@ public class BaseFinder {
     private final Map<Long, Integer> blockUpdates = new ConcurrentHashMap<>();
 
     // === SPAWNER FINDER ===
-    private final Set<Long> spawnerPositions = ConcurrentHashMap.newKeySet(); // BlockPos.asLong values
-    private final Map<Long, Integer> spawnersByChunk = new ConcurrentHashMap<>(); // chunk key → count
+    private final Set<Long> spawnerPositions = ConcurrentHashMap.newKeySet();
+    private final Map<Long, Integer> spawnersByChunk = new ConcurrentHashMap<>();
 
     // === LIGHT CHANGE DETECTION ===
-    // Tracks light-level block updates per chunk — players cause these by placing/breaking torches
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
-    // Tracks rapid light changes (within short time window) — strong player signal
     private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
-    private static final int LIGHT_WINDOW_MS = 10000; // 10 second window
-    private static final int RAPID_LIGHT_THRESHOLD = 3; // 3+ changes in window = player
+    private static final int LIGHT_WINDOW_MS = 10000;
+    private static final int RAPID_LIGHT_THRESHOLD = 3;
 
     // === PLAYER FINDER — combines all signals ===
     private final List<PlayerFind> playerFinds = new CopyOnWriteArrayList<>();
@@ -170,6 +197,16 @@ public class BaseFinder {
         if (StealthMode.isNearSpawn(cx, cz)) return;
 
         allSeen.add(key);
+
+        // === INHABITED TIME CHECK (strongest signal if server sends it) ===
+        try {
+            long inhabited = chunk.getInhabitedTime();
+            if (inhabited > 200) { // > 10 seconds of player presence
+                inhabitedChunks.put(key, inhabited);
+            }
+        } catch (Exception ignored) {
+            // Server may not send this to client — that's fine, other signals work
+        }
 
         // Run dug check on underground chunks
         try {
@@ -284,15 +321,18 @@ public class BaseFinder {
 
         BlockPos currentPos = mc.player.blockPosition();
 
-        // Auto-reset on teleport
+        // Auto-reset on teleport → enter SCANNING
         if (lastPos != null) {
             double dist = Math.sqrt(lastPos.distSqr(currentPos));
             if (dist > 128) {
                 resetAll();
+                bypassState = BypassState.SCANNING;
+                scanTicksElapsed = 0;
+                nothingDisplayTicks = 0;
                 if (mc.player != null) {
                     mc.player.sendSystemMessage(
                         net.minecraft.network.chat.Component.literal(
-                            "\u00a7e[PlayerFinder] \u00a7fAuto-reset (teleport)")
+                            "\u00a7e[Bypass] \u00a7fScanning...")
                     );
                 }
             }
@@ -303,7 +343,244 @@ public class BaseFinder {
         if (tickCount % 20 == 0) {
             updateResults(currentPos);
             updatePlayerFinds(currentPos);
+            updateBypassState(mc, currentPos);
         }
+
+        // Tick the NOTHING display countdown
+        if (bypassState == BypassState.NOTHING && nothingDisplayTicks > 0) {
+            nothingDisplayTicks--;
+        }
+    }
+
+    // ==========================================
+    // BYPASS STATE MACHINE
+    // ==========================================
+
+    private void updateBypassState(Minecraft mc, BlockPos playerPos) {
+        double px = playerPos.getX();
+        double pz = playerPos.getZ();
+
+        // Calculate combined signal strength across all chunks
+        Map<Long, Double> signalMap = computeSignalMap();
+
+        // Find the strongest cluster
+        double totalWeight = 0;
+        double weightedX = 0;
+        double weightedZ = 0;
+        double maxSignal = 0;
+        int strongChunks = 0;
+
+        for (Map.Entry<Long, Double> entry : signalMap.entrySet()) {
+            long key = entry.getKey();
+            double signal = entry.getValue();
+            int cx = keyX(key);
+            int cz = keyZ(key);
+            double bx = cx * 16 + 8;
+            double bz = cz * 16 + 8;
+
+            totalWeight += signal;
+            weightedX += bx * signal;
+            weightedZ += bz * signal;
+            if (signal > maxSignal) maxSignal = signal;
+            if (signal >= 30) strongChunks++;
+        }
+
+        switch (bypassState) {
+            case SCANNING:
+                scanTicksElapsed++;
+                if (strongChunks > 0 && maxSignal >= 30) {
+                    // SIGNAL FOUND!
+                    bypassState = BypassState.BYPASS_DETECTED;
+                    bypassCentroidX = weightedX / totalWeight;
+                    bypassCentroidZ = weightedZ / totalWeight;
+                    bypassSpreadRadius = computeSpread(signalMap, bypassCentroidX, bypassCentroidZ);
+                    bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius);
+                    if (mc.player != null) {
+                        mc.player.sendSystemMessage(
+                            net.minecraft.network.chat.Component.literal(
+                                "\u00a7a[Bypass] \u00a7fBypass chunk detected! Fly around to narrow.")
+                        );
+                        // Play ping
+                        try {
+                            mc.player.playSound(
+                                net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(),
+                                1.0F, 2.0F);
+                        } catch (Exception ignored) {}
+                    }
+                } else if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS / 20) {
+                    // Enough time, nothing found
+                    bypassState = BypassState.NOTHING;
+                    nothingDisplayTicks = NOTHING_DISPLAY_TICKS;
+                }
+                break;
+
+            case BYPASS_DETECTED:
+            case NARROWING:
+                if (strongChunks == 0) {
+                    // Lost all signals (shouldn't happen, but just in case)
+                    bypassState = BypassState.SCANNING;
+                    scanTicksElapsed = 0;
+                    break;
+                }
+                // Update centroid as more chunks load
+                bypassCentroidX = weightedX / totalWeight;
+                bypassCentroidZ = weightedZ / totalWeight;
+                bypassSpreadRadius = computeSpread(signalMap, bypassCentroidX, bypassCentroidZ);
+                bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius);
+
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 85) {
+                    if (bypassState != BypassState.PINPOINTED) {
+                        bypassState = BypassState.PINPOINTED;
+                        if (mc.player != null) {
+                            mc.player.sendSystemMessage(
+                                net.minecraft.network.chat.Component.literal(
+                                    "\u00a7a[Bypass] \u00a7fPINPOINTED! Player/base below.")
+                            );
+                            try {
+                                mc.player.playSound(
+                                    net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(),
+                                    1.0F, 2.5F);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                } else if (bypassSpreadRadius <= NARROW_RADIUS) {
+                    bypassState = BypassState.NARROWING;
+                } else {
+                    bypassState = BypassState.BYPASS_DETECTED;
+                }
+                break;
+
+            case PINPOINTED:
+                // Stay pinpointed — just update centroid
+                if (strongChunks > 0) {
+                    bypassCentroidX = weightedX / totalWeight;
+                    bypassCentroidZ = weightedZ / totalWeight;
+                    bypassSpreadRadius = computeSpread(signalMap, bypassCentroidX, bypassCentroidZ);
+                    bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius);
+                }
+                break;
+
+            case NOTHING:
+                // Check if new signals appeared (chunks still loading)
+                if (strongChunks > 0 && maxSignal >= 30) {
+                    bypassState = BypassState.BYPASS_DETECTED;
+                    bypassCentroidX = weightedX / totalWeight;
+                    bypassCentroidZ = weightedZ / totalWeight;
+                    bypassSpreadRadius = computeSpread(signalMap, bypassCentroidX, bypassCentroidZ);
+                    bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius);
+                }
+                break;
+        }
+    }
+
+    /**
+     * Compute combined signal strength per chunk — merges ALL detection signals.
+     */
+    private Map<Long, Double> computeSignalMap() {
+        Map<Long, Double> signals = new HashMap<>();
+
+        // 1. Inhabited time (strongest if server sends it)
+        for (Map.Entry<Long, Long> entry : inhabitedChunks.entrySet()) {
+            long key = entry.getKey();
+            long inhabited = entry.getValue();
+            // Scale: 200 ticks = minimal, 72000 (1 hour) = massive
+            double score = Math.min(inhabited / 360.0, 200.0);
+            if (score >= 5) {
+                signals.merge(key, score, Double::sum);
+            }
+        }
+
+        // 2. Dug check results (very strong)
+        for (Map.Entry<Long, DugChecker.DugResult> entry : dugChecker.getDugResults().entrySet()) {
+            long key = entry.getKey();
+            DugChecker.DugResult dug = entry.getValue();
+            if (dug.dugScore >= 15) {
+                double score = dug.dugScore * 2.0;
+                if (dug.flatFloors > 0) score += dug.flatFloors * 20;
+                if (dug.placedBlocks > 2) score += dug.placedBlocks * 8;
+                signals.merge(key, score, Double::sum);
+            }
+        }
+
+        // 3. Block scores (player-only blocks)
+        for (Map.Entry<Long, Integer> entry : chunkScores.entrySet()) {
+            long key = entry.getKey();
+            int bs = entry.getValue();
+            if (bs >= 10) {
+                signals.merge(key, (double) bs, Double::sum);
+            }
+        }
+
+        // 4. Spawners
+        for (Map.Entry<Long, Integer> entry : spawnersByChunk.entrySet()) {
+            long key = entry.getKey();
+            int count = entry.getValue();
+            if (count >= 2) {
+                signals.merge(key, count * 10.0, Double::sum);
+            }
+        }
+
+        // 5. Light changes (active player)
+        long now = System.currentTimeMillis();
+        for (Map.Entry<Long, long[]> entry : lightChangeTimestamps.entrySet()) {
+            long key = entry.getKey();
+            long[] stamps = entry.getValue();
+            int recentChanges = 0;
+            for (long t : stamps) {
+                if (t > 0 && now - t < LIGHT_WINDOW_MS) recentChanges++;
+            }
+            if (recentChanges >= RAPID_LIGHT_THRESHOLD) {
+                signals.merge(key, recentChanges * 20.0, Double::sum);
+            }
+        }
+
+        // 6. NewChunk penalty — reduce signals in new chunks
+        for (Long key : newChunks) {
+            if (signals.containsKey(key)) {
+                signals.put(key, signals.get(key) * 0.1);
+            }
+        }
+
+        // Remove weak signals
+        signals.entrySet().removeIf(e -> e.getValue() < 10);
+
+        return signals;
+    }
+
+    private double computeSpread(Map<Long, Double> signals, double centroidX, double centroidZ) {
+        if (signals.isEmpty()) return 999;
+        double maxDist = 0;
+        double totalWeight = 0;
+        double weightedDist = 0;
+        for (Map.Entry<Long, Double> entry : signals.entrySet()) {
+            if (entry.getValue() < 15) continue;
+            long key = entry.getKey();
+            double bx = keyX(key) * 16 + 8;
+            double bz = keyZ(key) * 16 + 8;
+            double dist = Math.sqrt((bx - centroidX) * (bx - centroidX) + (bz - centroidZ) * (bz - centroidZ));
+            weightedDist += dist * entry.getValue();
+            totalWeight += entry.getValue();
+            if (dist > maxDist) maxDist = dist;
+        }
+        // Use weighted average distance, not max, for smoother convergence
+        return totalWeight > 0 ? weightedDist / totalWeight : maxDist;
+    }
+
+    private int computeBypassConfidence(double maxSignal, int strongChunks, double spreadRadius) {
+        // Base confidence from signal strength
+        double conf = Math.min(maxSignal / 2.0, 60);
+
+        // Bonus for multiple strong chunks (cluster = more confident)
+        conf += Math.min(strongChunks * 5, 25);
+
+        // Bonus for tight spread (narrow = more confident)
+        if (spreadRadius < PINPOINT_RADIUS) conf += 20;
+        else if (spreadRadius < NARROW_RADIUS) conf += 10;
+
+        // Bonus if inhabited time data present
+        if (!inhabitedChunks.isEmpty()) conf += 10;
+
+        return Math.max(5, Math.min(99, (int) conf));
     }
 
     // ==========================================
@@ -576,9 +853,17 @@ public class BaseFinder {
         lightChanges.clear();
         lightChangeTimestamps.clear();
         playerFinds.clear();
+        inhabitedChunks.clear();
         dugChecker.reset();
         trailLength = 0;
         lastPos = null;
+        bypassState = BypassState.SCANNING;
+        bypassCentroidX = 0;
+        bypassCentroidZ = 0;
+        bypassSpreadRadius = 999;
+        bypassConfidence = 0;
+        scanTicksElapsed = 0;
+        nothingDisplayTicks = 0;
     }
 
     // ==========================================
@@ -594,6 +879,15 @@ public class BaseFinder {
     public int getTrailLength() { return trailLength; }
     public int getSpawnerCount() { return spawnerPositions.size(); }
     public int getSpawnerChunkCount() { return spawnersByChunk.size(); }
+
+    // === BYPASS STATE GETTERS ===
+    public BypassState getBypassState() { return bypassState; }
+    public double getBypassCentroidX() { return bypassCentroidX; }
+    public double getBypassCentroidZ() { return bypassCentroidZ; }
+    public double getBypassSpreadRadius() { return bypassSpreadRadius; }
+    public int getBypassConfidence() { return bypassConfidence; }
+    public int getNothingDisplayTicks() { return nothingDisplayTicks; }
+    public int getScanTicksElapsed() { return scanTicksElapsed; }
 
     public boolean isNewChunk(int cx, int cz) {
         return newChunks.contains(chunkKey(cx, cz));

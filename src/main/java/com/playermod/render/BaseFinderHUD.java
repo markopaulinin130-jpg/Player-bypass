@@ -1,25 +1,22 @@
 package com.playermod.render;
 
 import com.playermod.scanner.BaseFinder;
-import com.playermod.scanner.BaseFinder.ChunkResult;
-import com.playermod.scanner.BaseFinder.PlayerFind;
-import com.playermod.scanner.DugChecker;
+import com.playermod.scanner.BaseFinder.BypassState;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
-import java.util.List;
-
 /**
- * BaseFinderHUD v15 — Specter-style projected display, NO corner clutter.
+ * BaseFinderHUD v16 — Specter-style bypass chunk workflow display.
  *
- * Renders ONLY:
- * - In-world projected labels at detection points ("Possible 1  85%  43m")
- * - NO arrows — only shows detections that are on-screen
- * - Vertical beam lines at primary detection
- * - "fly lower" indicator when needed
+ * Shows bypass state progression:
+ * - SCANNING: "Scanning..." at top center
+ * - NOTHING: "No signal — RTP" briefly shown
+ * - BYPASS_DETECTED: Beam + "Bypass chunk!" label
+ * - NARROWING: Beam + "Possible XX% YYm" (like Specter)
+ * - PINPOINTED: Strong beam + "Player XX% YYm" + "BELOW"
  *
- * NO status bar, NO scan count, NO version text in corner.
+ * NO corner HUD, NO status bars, NO arrows.
  */
 public class BaseFinderHUD {
 
@@ -32,7 +29,9 @@ public class BaseFinderHUD {
     private static final int RED      = 0xFFFF5555;
     private static final int CYAN     = 0xFF55FFFF;
     private static final int BG       = 0x88000000;
-    private static final int BEAM_COLOR = 0x44AACCFF;
+    private static final int BEAM_WEAK   = 0x33AACCFF;
+    private static final int BEAM_STRONG = 0x66AAFFCC;
+    private static final int BEAM_PIN    = 0x8855FF55;
 
     private final BaseFinder finder = BaseFinder.getInstance();
 
@@ -54,76 +53,153 @@ public class BaseFinderHUD {
         double playerX = mc.player.getX();
         double playerZ = mc.player.getZ();
 
-        // ===== PROJECTED DETECTIONS =====
+        BypassState state = finder.getBypassState();
 
-        // 1. Dug check centroid (main detection)
-        DugChecker dug = finder.getDugChecker();
-        if (dug.hasDetection()) {
-            double targetX = dug.getCentroidX();
-            double targetZ = dug.getCentroidZ();
-            double targetY = 64;
+        switch (state) {
+            case SCANNING:
+                renderScanningIndicator(gfx, font, screenW);
+                break;
 
-            int conf = dug.getConfidence();
-            int dist = (int) Math.sqrt(
-                (targetX - playerX) * (targetX - playerX) +
-                (targetZ - playerZ) * (targetZ - playerZ));
+            case NOTHING:
+                if (finder.getNothingDisplayTicks() > 0) {
+                    renderNothingIndicator(gfx, font, screenW);
+                }
+                break;
 
-            String label1 = String.format("Possible %d%%", conf);
-            String label2 = String.format("%dm", dist);
+            case BYPASS_DETECTED:
+                renderBypassDetected(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                    playerX, playerZ, screenW, screenH);
+                break;
 
-            int color = conf >= 90 ? GREEN : conf >= 70 ? YELLOW : CYAN;
+            case NARROWING:
+                renderNarrowing(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                    playerX, playerZ, screenW, screenH);
+                break;
 
-            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
-                targetX, targetY, targetZ, screenW, screenH,
-                label1, label2, color, true);
+            case PINPOINTED:
+                renderPinpointed(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                    playerX, playerZ, screenW, screenH);
+                break;
         }
 
-        // 2. Player finds
-        List<PlayerFind> finds = finder.getPlayerFinds();
-        for (int i = 0; i < finds.size() && i < 5; i++) {
-            PlayerFind f = finds.get(i);
-
-            String label1 = String.format("Possible %d  %d%%", f.findNumber, f.confidence);
-            String label2 = String.format("%dm", (int) f.distance);
-
-            int color = f.confidence >= 70 ? GREEN : f.confidence >= 40 ? YELLOW : ORANGE;
-
-            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
-                f.blockX, 64, f.blockZ, screenW, screenH,
-                label1, label2, color, f.findNumber <= 2);
-        }
-
-        // 3. Top chunk targets (if no dug check and no player finds)
-        if (!dug.hasDetection() && finds.isEmpty()) {
-            List<ChunkResult> results = finder.getTopResults();
-            for (int i = 0; i < results.size() && i < 3; i++) {
-                ChunkResult r = results.get(i);
-                if (r.score < 15) continue;
-
-                String label1 = String.format("Target %d  s:%d", i + 1, (int) r.score);
-                String label2 = String.format("%dm", (int) r.distance);
-
-                int color = r.score >= 50 ? GREEN : r.score >= 25 ? YELLOW : ORANGE;
-
-                renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
-                    r.blockX(), 64, r.blockZ(), screenW, screenH,
-                    label1, label2, color, false);
+        // "fly lower" indicator (any detection state)
+        if (state == BypassState.BYPASS_DETECTED || state == BypassState.NARROWING || state == BypassState.PINPOINTED) {
+            if (mc.player.getY() > 90) {
+                String flyMsg = "\u2193 " + (int)(mc.player.getY() - 64) + "m  fly lower";
+                int fw = font.width(flyMsg);
+                gfx.fill(screenW / 2 - fw / 2 - 4, 2, screenW / 2 + fw / 2 + 4, 16, BG);
+                gfx.text(font, flyMsg, screenW / 2 - fw / 2, 4, CYAN);
             }
-        }
-
-        // ===== "FLY LOWER" indicator at top =====
-        if (mc.player.getY() > 90 && (dug.hasDetection() || !finds.isEmpty())) {
-            String flyMsg = "\u2193 " + (int)(mc.player.getY() - 64) + "m  fly lower";
-            int fw = font.width(flyMsg);
-            gfx.fill(screenW / 2 - fw / 2 - 4, 2, screenW / 2 + fw / 2 + 4, 16, BG);
-            gfx.text(font, flyMsg, screenW / 2 - fw / 2, 4, CYAN);
         }
     }
 
+    // ===== SCANNING =====
+    private void renderScanningIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
+        int scanned = finder.getTotalScanned();
+        String msg = "Scanning...  " + scanned + " chunks";
+        int w = font.width(msg);
+        int x = screenW / 2 - w / 2;
+        gfx.fill(x - 4, 20, x + w + 4, 34, BG);
+        gfx.text(font, msg, x, 22, GRAY);
+    }
+
+    // ===== NOTHING =====
+    private void renderNothingIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
+        String msg = "No signal \u2014 RTP";
+        int w = font.width(msg);
+        int x = screenW / 2 - w / 2;
+        gfx.fill(x - 4, 20, x + w + 4, 34, BG);
+        gfx.text(font, msg, x, 22, ORANGE);
+    }
+
+    // ===== BYPASS DETECTED =====
+    private void renderBypassDetected(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        double targetX = finder.getBypassCentroidX();
+        double targetZ = finder.getBypassCentroidZ();
+        int conf = finder.getBypassConfidence();
+        int dist = (int) Math.sqrt(
+            (targetX - playerX) * (targetX - playerX) +
+            (targetZ - playerZ) * (targetZ - playerZ));
+
+        String label1 = "Bypass chunk!";
+        String label2 = conf + "%  " + dist + "m";
+
+        renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            targetX, 64, targetZ, screenW, screenH,
+            label1, label2, YELLOW, BEAM_WEAK);
+
+        // Show spread info
+        String spread = "Fly around to narrow  (" + (int) finder.getBypassSpreadRadius() + "m spread)";
+        int sw = font.width(spread);
+        gfx.fill(screenW / 2 - sw / 2 - 4, screenH - 30, screenW / 2 + sw / 2 + 4, screenH - 16, BG);
+        gfx.text(font, spread, screenW / 2 - sw / 2, screenH - 28, GRAY);
+    }
+
+    // ===== NARROWING =====
+    private void renderNarrowing(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                  Minecraft mc, Camera camera,
+                                  double camX, double camY, double camZ,
+                                  float yaw, float pitch,
+                                  double playerX, double playerZ,
+                                  int screenW, int screenH) {
+        double targetX = finder.getBypassCentroidX();
+        double targetZ = finder.getBypassCentroidZ();
+        int conf = finder.getBypassConfidence();
+        int dist = (int) Math.sqrt(
+            (targetX - playerX) * (targetX - playerX) +
+            (targetZ - playerZ) * (targetZ - playerZ));
+
+        String label1 = "Possible " + conf + "%";
+        String label2 = dist + "m";
+
+        renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            targetX, 64, targetZ, screenW, screenH,
+            label1, label2, CYAN, BEAM_STRONG);
+
+        // Show narrowing progress
+        int spread = (int) finder.getBypassSpreadRadius();
+        String info = "Narrowing...  " + spread + "m spread";
+        int iw = font.width(info);
+        gfx.fill(screenW / 2 - iw / 2 - 4, screenH - 30, screenW / 2 + iw / 2 + 4, screenH - 16, BG);
+        gfx.text(font, info, screenW / 2 - iw / 2, screenH - 28, YELLOW);
+    }
+
+    // ===== PINPOINTED =====
+    private void renderPinpointed(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                   Minecraft mc, Camera camera,
+                                   double camX, double camY, double camZ,
+                                   float yaw, float pitch,
+                                   double playerX, double playerZ,
+                                   int screenW, int screenH) {
+        double targetX = finder.getBypassCentroidX();
+        double targetZ = finder.getBypassCentroidZ();
+        int conf = finder.getBypassConfidence();
+        int dist = (int) Math.sqrt(
+            (targetX - playerX) * (targetX - playerX) +
+            (targetZ - playerZ) * (targetZ - playerZ));
+
+        String label1 = "Player " + conf + "%";
+        String label2 = dist + "m";
+
+        renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            targetX, 64, targetZ, screenW, screenH,
+            label1, label2, GREEN, BEAM_PIN);
+
+        // "BELOW" indicator at bottom center
+        String below = "\u2193 BELOW \u2193";
+        int bw = font.width(below);
+        gfx.fill(screenW / 2 - bw / 2 - 6, screenH - 30, screenW / 2 + bw / 2 + 6, screenH - 14, 0xAA004400);
+        gfx.text(font, below, screenW / 2 - bw / 2, screenH - 28, GREEN);
+    }
+
     /**
-     * Renders a Specter-style projected label at a world position.
-     * If the target is on-screen: renders floating text + vertical beam line.
-     * If off-screen: skipped (no arrows).
+     * Renders a projected label at a world position with a vertical beam line.
+     * Off-screen targets are silently skipped (no arrows).
      */
     private void renderProjectedLabel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
                                        Minecraft mc, Camera camera,
@@ -132,7 +208,7 @@ public class BaseFinderHUD {
                                        double worldX, double worldY, double worldZ,
                                        int screenW, int screenH,
                                        String line1, String line2, int color,
-                                       boolean drawBeam) {
+                                       int beamColor) {
 
         // Calculate relative position
         double dx = worldX - camX;
@@ -153,7 +229,6 @@ public class BaseFinderHUD {
         double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
         double viewX = rotX;
 
-        // viewZ > 0 means in front of camera
         boolean inFront = viewZ > 0;
 
         if (inFront) {
@@ -165,38 +240,26 @@ public class BaseFinderHUD {
             double ndcX = viewX / (viewZ * tanHalfFov * aspect);
             double ndcY = viewY / (viewZ * tanHalfFov);
 
-            // NDC to screen coords (-1..1 → 0..screenW/H)
             int sx = (int) ((1.0 - ndcX) * screenW / 2.0);
             int sy = (int) ((1.0 - ndcY) * screenH / 2.0);
 
-            // Check if on screen (with margin)
             if (sx >= -50 && sx <= screenW + 50 && sy >= -50 && sy <= screenH + 50) {
-                // Clamp to screen
                 sx = Math.max(10, Math.min(sx, screenW - 10));
                 sy = Math.max(20, Math.min(sy, screenH - 40));
 
-                // Draw vertical beam line (Specter-style)
-                if (drawBeam) {
-                    int beamX = sx;
-                    gfx.fill(beamX - 1, 0, beamX + 1, screenH, BEAM_COLOR);
-                }
+                // Draw vertical beam line
+                gfx.fill(sx - 1, 0, sx + 1, screenH, beamColor);
 
-                // Draw label centered at projected position
+                // Draw label
                 int w1 = font.width(line1);
                 int w2 = font.width(line2);
                 int maxW = Math.max(w1, w2);
 
-                // Background
                 gfx.fill(sx - maxW / 2 - 3, sy - 2, sx + maxW / 2 + 3, sy + 22, BG);
-
-                // Text
                 gfx.text(font, line1, sx - w1 / 2, sy, color);
                 gfx.text(font, line2, sx - w2 / 2, sy + 11, GRAY);
-
-                return;
             }
         }
-
-        // Off-screen or behind camera → skip (no arrows)
+        // Off-screen → silently skipped
     }
 }
