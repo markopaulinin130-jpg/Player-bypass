@@ -5,6 +5,7 @@ import com.playermod.tracker.DeepChunkScanner;
 import com.playermod.tracker.ChunkMonitor;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.TrackedPlayer;
+import com.playermod.tracker.TickDetector;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -54,6 +55,7 @@ public class PlayerESP {
 
         BlockScanner scanner = BlockScanner.getInstance();
         DeepChunkScanner deep = DeepChunkScanner.getInstance();
+        TickDetector tickDet = TickDetector.getInstance();
         ChunkMonitor monitor = tracker.getChunkMonitor();
 
         Vec3 targetPos = null;
@@ -62,11 +64,41 @@ public class PlayerESP {
         int arrowCol = GREEN;
         boolean hasBlockScan = false;
         boolean hasDeepScan = false;
+        boolean hasTickDetect = false;
         String categories = "";
         int susCount = 0;
 
-        // === PRIORITY 0: Deep chunk scanner (STRONGEST — non-natural blocks underground) ===
-        ChunkPos bestDeep = deep.getBestDeepChunk(playerChunk);
+        // === PRIORITY -1: TICK DETECTION (ABSOLUTE STRONGEST — 100% unfakeable) ===
+        ChunkPos bestTick = tickDet.getBestTickingChunk(playerChunk);
+        if (bestTick != null) {
+            TickDetector.TickEvidence ev = tickDet.getEvidence(bestTick);
+            if (ev != null) {
+                targetPos = new Vec3(bestTick.x() * 16 + 8, 0, bestTick.z() * 16 + 8);
+                chunkDist = Math.min(12, Math.max(
+                    Math.abs(bestTick.x() - playerChunk.x()),
+                    Math.abs(bestTick.z() - playerChunk.z())
+                ));
+                categories = ev.getSummary();
+                hasTickDetect = true;
+                arrowLabel = "PLAYER " + chunkDist + "c";
+                arrowCol = 0xFF00FFFF; // BRIGHT CYAN
+
+                if (!notifiedChunks.contains(bestTick) && tick - lastNotifyTick > 200) {
+                    notifiedChunks.add(bestTick);
+                    lastNotifyTick = tick;
+                    mc.player.sendSystemMessage(Component.literal(
+                        "\u00a7e[PlayerBypass] \u00a7b\u2605\u2605 CONFIRMED PLAYER \u00a77" +
+                        (bestTick.x() * 16) + ", " + (bestTick.z() * 16) +
+                        " \u00a7f(" + categories + ")"
+                    ));
+                    try { mc.player.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1f, 2.5f); }
+                    catch (Exception ignored) {}
+                }
+            }
+        }
+
+        // === PRIORITY 0: Deep chunk scanner (non-natural blocks underground) ===
+        ChunkPos bestDeep = (targetPos == null) ? deep.getBestDeepChunk(playerChunk) : null;
         if (bestDeep != null) {
             DeepChunkScanner.DeepActivity da = deep.getDeepActivity(bestDeep);
             if (da != null) {
@@ -220,7 +252,10 @@ public class PlayerESP {
         gfx.text(font, "PlayerBypass", x + 3, ty, ORANGE, false);
         String status;
         int sCol;
-        if (hasDeepScan) {
+        if (hasTickDetect) {
+            status = "\u2605\u2605 PLAYER HERE";
+            sCol = CYAN;
+        } else if (hasDeepScan) {
             status = "\u2605 DIG DOWN";
             sCol = MAGENTA;
         } else if (hasBlockScan) {
@@ -238,6 +273,7 @@ public class PlayerESP {
 
         // Scan counts
         String info = "Scn:" + deep.getDeepScanned() +
+                      " Tick:" + tickDet.getTickingCount() +
                       " Deep:" + deep.getDeepCount() +
                       " Sus:" + monitor.getSuspiciousChunks().size();
         gfx.text(font, info, x + 3, ty, GRAY, false);

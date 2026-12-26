@@ -3,6 +3,7 @@ package com.playermod;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.BlockScanner;
 import com.playermod.tracker.DeepChunkScanner;
+import com.playermod.tracker.TickDetector;
 import com.playermod.render.PlayerESP;
 import com.playermod.render.InWorldRenderer;
 import net.fabricmc.api.ClientModInitializer;
@@ -24,6 +25,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final PlayerTracker tracker = new PlayerTracker();
     private static final BlockScanner blockScanner = BlockScanner.getInstance();
     private static final DeepChunkScanner deepScanner = DeepChunkScanner.getInstance();
+    private static final TickDetector tickDetector = TickDetector.getInstance();
     private static final PlayerESP esp = new PlayerESP();
     private static final InWorldRenderer worldRenderer = new InWorldRenderer(tracker);
 
@@ -51,6 +53,7 @@ public class PlayerMod implements ClientModInitializer {
 
         // Initialize chunk monitoring (event-based detection)
         tracker.init();
+        tickDetector.init();
 
         // Initialize in-world rendering (3D chunk outlines + floating text)
         try {
@@ -73,6 +76,7 @@ public class PlayerMod implements ClientModInitializer {
                 tracker.clearAll();
                 blockScanner.reset();
                 deepScanner.reset();
+                tickDetector.reset();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
                         Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all data")
@@ -84,6 +88,7 @@ public class PlayerMod implements ClientModInitializer {
                 tracker.tick(client);
                 blockScanner.tick(client);
                 deepScanner.tick(client);
+                tickDetector.tick(client);
             }
         });
 
