@@ -98,6 +98,10 @@ public class BaseFinder {
     // === Activity tracking (block updates per chunk) ===
     private final Map<Long, Integer> blockUpdates = new ConcurrentHashMap<>();
 
+    // === v19.1: REAL PLAYER UPDATES (non-redstone, non-farm) ===
+    // Farm updates (hoppers, observers, pistons, redstone) are NOT player signals
+    private final Map<Long, Integer> playerBlockUpdates = new ConcurrentHashMap<>();
+
     // === SPAWNER FINDER ===
     private final Set<Long> spawnerPositions = ConcurrentHashMap.newKeySet();
     private final Map<Long, Integer> spawnersByChunk = new ConcurrentHashMap<>();
@@ -176,7 +180,8 @@ public class BaseFinder {
         SCORES.put(Blocks.LODESTONE, 45);
         SCORES.put(Blocks.RESPAWN_ANCHOR, 45);
         SCORES.put(Blocks.ENDER_CHEST, 40);
-        SCORES.put(Blocks.ENCHANTING_TABLE, 35);
+        // NOTE: Enchanting table REMOVED from guaranteed — appears in raided bases
+        SCORES.put(Blocks.ENCHANTING_TABLE, 15);
 
         // === VERY LIKELY PLAYER ===
         SCORES.put(Blocks.ANVIL, 20);
@@ -241,7 +246,7 @@ public class BaseFinder {
         LIGHT_BLOCKS.add(Blocks.SOUL_LANTERN);
         LIGHT_BLOCKS.add(Blocks.GLOWSTONE);
         LIGHT_BLOCKS.add(Blocks.SEA_LANTERN);
-        LIGHT_BLOCKS.add(Blocks.REDSTONE_LAMP);
+        // REDSTONE_LAMP REMOVED — toggles from redstone farms, not players
         LIGHT_BLOCKS.add(Blocks.SHROOMLIGHT);
         LIGHT_BLOCKS.add(Blocks.END_ROD);
         LIGHT_BLOCKS.add(Blocks.CAMPFIRE);
@@ -276,9 +281,9 @@ public class BaseFinder {
 
         allSeen.add(key);
 
-        // === INSTANT BYPASS: Only if chunk ALSO has block updates (live activity) ===
+        // === INSTANT BYPASS: Only if chunk has NON-FARM block updates (live activity) ===
         if (bypassState == BypassState.SCANNING || bypassState == BypassState.NOTHING) {
-            if (blockUpdates.containsKey(key) && blockUpdates.get(key) >= 3) {
+            if (playerBlockUpdates.containsKey(key) && playerBlockUpdates.get(key) >= 3) {
                 checkInstantBypass(chunk, key);
             }
         }
@@ -344,6 +349,7 @@ public class BaseFinder {
 
             // === GUARANTEED PLAYER BLOCK TRACKING ===
             // These blocks NEVER appear in structures — 100% player placed
+            // NOTE: Enchanting table REMOVED — too common in raided bases
             for (LevelChunkSection section2 : chunk.getSections()) {
                 if (section2 == null || section2.hasOnlyAir()) continue;
                 boolean found = false;
@@ -352,8 +358,7 @@ public class BaseFinder {
                         for (int gy = 0; gy < 16 && !found; gy++) {
                             Block gb = section2.getStates().get(gx, gy, gz).getBlock();
                             if (gb == Blocks.BEACON || gb == Blocks.CONDUIT ||
-                                gb == Blocks.LODESTONE || gb == Blocks.RESPAWN_ANCHOR ||
-                                gb == Blocks.ENDER_CHEST || gb == Blocks.ENCHANTING_TABLE) {
+                                gb == Blocks.LODESTONE || gb == Blocks.RESPAWN_ANCHOR) {
                                 guaranteedPlayerChunks.add(key);
                                 found = true;
                             }
@@ -449,29 +454,54 @@ public class BaseFinder {
 
         blockUpdates.merge(chunkKey, 1, Integer::sum);
 
-        // === PLAYER MOVEMENT: Track update position + time ===
-        recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), System.currentTimeMillis()));
+        Block block = state.getBlock();
 
-        if (state.getBlock() == Blocks.SPAWNER) {
+        // === v19.1: SEPARATE PLAYER UPDATES FROM FARM UPDATES ===
+        // Farm blocks: redstone, hoppers, observers, pistons, comparators, droppers
+        // These update automatically WITHOUT a player — NOT live signals
+        boolean isFarmBlock = REDSTONE.contains(block) || CONTAINERS.contains(block)
+            || block == Blocks.SPAWNER || block == Blocks.WATER || block == Blocks.LAVA
+            || block == Blocks.KELP || block == Blocks.KELP_PLANT
+            || block == Blocks.SUGAR_CANE || block == Blocks.BAMBOO
+            || block == Blocks.CACTUS;
+        // Also check for falling blocks, fire, etc
+        try {
+            String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
+            if (path.contains("fire") || path.contains("bubble") || path.contains("candle")) {
+                isFarmBlock = true;
+            }
+        } catch (Exception ignored) {}
+
+        if (!isFarmBlock && !state.isAir()) {
+            // NON-FARM block update = possible player activity
+            playerBlockUpdates.merge(chunkKey, 1, Integer::sum);
+        }
+
+        // === PLAYER MOVEMENT: Track ONLY non-farm updates ===
+        if (!isFarmBlock) {
+            recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), System.currentTimeMillis()));
+        }
+
+        if (block == Blocks.SPAWNER) {
             long bpos = BlockPos.asLong(pos.getX(), pos.getY(), pos.getZ());
             if (spawnerPositions.add(bpos)) {
                 spawnersByChunk.merge(chunkKey, 1, Integer::sum);
             }
         }
 
-        // Container placed/broken = strong signal
-        if (CONTAINERS.contains(state.getBlock())) {
+        // Container placed/broken
+        if (CONTAINERS.contains(block)) {
             containersByChunk.merge(chunkKey, 1, Integer::sum);
         }
 
         // Redstone activity
-        if (REDSTONE.contains(state.getBlock())) {
+        if (REDSTONE.contains(block)) {
             redstoneByChunk.merge(chunkKey, 1, Integer::sum);
         }
 
-        // Light tracking — only real light-related blocks (torches, lanterns etc)
-        Block block = state.getBlock();
-        if (LIGHT_BLOCKS.contains(block) || state.isAir()) {
+        // Light tracking — EXCLUDE redstone lamps (they toggle automatically in farms!)
+        // Only track REAL player light: torches, lanterns, campfires
+        if (LIGHT_BLOCKS.contains(block) && block != Blocks.REDSTONE_LAMP) {
             lightChanges.merge(chunkKey, 1, Integer::sum);
 
             long now = System.currentTimeMillis();
@@ -772,7 +802,8 @@ public class BaseFinder {
             if (hasLiveSignal) break;
         }
         if (!hasLiveSignal) {
-            for (Map.Entry<Long, Integer> buEntry : blockUpdates.entrySet()) {
+            // v19.1: Use playerBlockUpdates (non-farm only) instead of blockUpdates
+            for (Map.Entry<Long, Integer> buEntry : playerBlockUpdates.entrySet()) {
                 if (buEntry.getValue() >= 5) {
                     hasLiveSignal = true;
                     break;
@@ -858,7 +889,8 @@ public class BaseFinder {
                 boolean clusterHasLive = false;
                 for (Long clKey : bestCluster) {
                     if (guaranteedPlayerChunks.contains(clKey)) clusterHasGuaranteed = true;
-                    Integer bu = blockUpdates.get(clKey);
+                    // v19.1: Use playerBlockUpdates (non-farm only)
+                    Integer bu = playerBlockUpdates.get(clKey);
                     Integer lc = lightChanges.get(clKey);
                     if ((bu != null && bu >= 5) || (lc != null && lc >= 3)) clusterHasLive = true;
                 }
@@ -1041,8 +1073,8 @@ public class BaseFinder {
             }
         }
 
-        // 1B. Block update activity (5+ = real activity, not random ticks)
-        for (Map.Entry<Long, Integer> entry : blockUpdates.entrySet()) {
+        // 1B. Block update activity — v19.1: ONLY non-farm updates count as live
+        for (Map.Entry<Long, Integer> entry : playerBlockUpdates.entrySet()) {
             long key = entry.getKey();
             int updates = entry.getValue();
             if (updates >= 5) {
@@ -1114,41 +1146,45 @@ public class BaseFinder {
             }
         }
 
-        // 3C. Containers — only strong if combined with activity
+        // 3C. Containers — only strong if combined with PLAYER activity (not farm)
         for (Map.Entry<Long, Integer> entry : containersByChunk.entrySet()) {
             long key = entry.getKey();
             int count = entry.getValue();
             if (count >= 1) {
-                boolean hasActivity = blockUpdates.containsKey(key) && blockUpdates.get(key) >= 3;
+                // v19.1: Use playerBlockUpdates — farm hopper/dropper activity doesn't count
+                boolean hasActivity = playerBlockUpdates.containsKey(key) && playerBlockUpdates.get(key) >= 3;
                 if (hasActivity) {
                     signals.merge(key, count * 25.0, Double::sum);
                 } else {
-                    signals.merge(key, count * 2.0, Double::sum); // Weak without activity
+                    signals.merge(key, count * 2.0, Double::sum); // Weak without player activity
                 }
             }
         }
 
-        // 3D. Redstone — strong if active (updates), weak if static
+        // 3D. Redstone — v19.1: redstone updates are NEVER live signals
+        // Active redstone farms generate thousands of updates but NO player
+        // Only count if there's also player (non-redstone) block updates
         for (Map.Entry<Long, Integer> entry : redstoneByChunk.entrySet()) {
             long key = entry.getKey();
             int count = entry.getValue();
             if (count >= 3) {
-                boolean hasUpdates = blockUpdates.containsKey(key) && blockUpdates.get(key) >= 5;
-                if (hasUpdates) {
-                    // Active redstone farm = player
-                    signals.merge(key, count * 12.0, Double::sum);
+                boolean hasPlayerUpdates = playerBlockUpdates.containsKey(key) && playerBlockUpdates.get(key) >= 5;
+                if (hasPlayerUpdates) {
+                    // Redstone + player activity = player is AT a farm
+                    signals.merge(key, count * 8.0, Double::sum);
                 } else {
-                    signals.merge(key, count * 1.0, Double::sum); // Static redstone = old
+                    // Redstone alone = just a running farm, NOT a player
+                    signals.merge(key, count * 0.5, Double::sum);
                 }
             }
         }
 
-        // 3E. Spawners — only if activity nearby
+        // 3E. Spawners — only if PLAYER activity nearby (not farm activity)
         for (Map.Entry<Long, Integer> entry : spawnersByChunk.entrySet()) {
             long key = entry.getKey();
             int count = entry.getValue();
             if (count >= 2) {
-                boolean hasActivity = blockUpdates.containsKey(key) && blockUpdates.get(key) >= 3;
+                boolean hasActivity = playerBlockUpdates.containsKey(key) && playerBlockUpdates.get(key) >= 3;
                 signals.merge(key, count * (hasActivity ? 12.0 : 1.5), Double::sum);
             }
         }
@@ -1252,10 +1288,10 @@ public class BaseFinder {
             conf += 30; // Movement = live player, huge confidence
         }
 
-        // Check if cluster has LIVE activity (block updates/light changes)
+        // Check if cluster has LIVE activity (NON-FARM block updates/light changes)
         boolean hasLiveActivity = false;
         for (Long key : bestCluster) {
-            Integer updates = blockUpdates.get(key);
+            Integer updates = playerBlockUpdates.get(key);
             Integer lights = lightChanges.get(key);
             if ((updates != null && updates >= 5) || (lights != null && lights >= 3)) {
                 hasLiveActivity = true;
@@ -1264,10 +1300,10 @@ public class BaseFinder {
         }
         if (hasLiveActivity) conf += 15;
 
-        // Container + activity = very likely
+        // Container + player activity = very likely
         boolean hasActiveContainers = false;
         for (Long key : bestCluster) {
-            if (containersByChunk.containsKey(key) && blockUpdates.containsKey(key)) {
+            if (containersByChunk.containsKey(key) && playerBlockUpdates.containsKey(key)) {
                 hasActiveContainers = true;
                 break;
             }
@@ -1421,7 +1457,7 @@ public class BaseFinder {
             if (containers != null) score += containers * 15;
             Integer redstone = redstoneByChunk.get(key);
             if (redstone != null && redstone >= 5) score += redstone * 5;
-            Integer updates = blockUpdates.get(key);
+            Integer updates = playerBlockUpdates.get(key);
             if (updates != null && updates > 50 && score > 0) score += Math.min(updates * 0.1, 10);
             Integer lights = lightChanges.get(key);
             if (lights != null && lights > 2) score += Math.min(lights * 2, 20);
@@ -1447,7 +1483,7 @@ public class BaseFinder {
             topResults.add(new ChunkResult(
                 cx, cz, entry.getValue(), dist,
                 newChunks.contains(key),
-                blockUpdates.getOrDefault(key, 0),
+                playerBlockUpdates.getOrDefault(key, 0),
                 chunkScores.getOrDefault(key, 0),
                 spawnersByChunk.getOrDefault(key, 0),
                 lightChanges.getOrDefault(key, 0)
@@ -1523,6 +1559,7 @@ public class BaseFinder {
         allSeen.clear();
         chunkScores.clear();
         blockUpdates.clear();
+        playerBlockUpdates.clear();
         topResults.clear();
         spawnerPositions.clear();
         spawnersByChunk.clear();
@@ -1562,6 +1599,7 @@ public class BaseFinder {
         allSeen.clear();
         chunkScores.clear();
         blockUpdates.clear();
+        playerBlockUpdates.clear();
         topResults.clear();
         spawnerPositions.clear();
         spawnersByChunk.clear();
