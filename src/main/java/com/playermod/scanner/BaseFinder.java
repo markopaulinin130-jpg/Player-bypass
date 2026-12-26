@@ -281,9 +281,10 @@ public class BaseFinder {
 
         allSeen.add(key);
 
-        // === INSTANT BYPASS: Only if chunk has NON-FARM block updates (live activity) ===
+        // === INSTANT BYPASS: Only with significant non-environmental block updates ===
         if (bypassState == BypassState.SCANNING || bypassState == BypassState.NOTHING) {
-            if (playerBlockUpdates.containsKey(key) && playerBlockUpdates.get(key) >= 3) {
+            // v19.2: Raised from 3 to 10 — leaves/vines won't reach this
+            if (playerBlockUpdates.containsKey(key) && playerBlockUpdates.get(key) >= 10) {
                 checkInstantBypass(chunk, key);
             }
         }
@@ -456,29 +457,59 @@ public class BaseFinder {
 
         Block block = state.getBlock();
 
-        // === v19.1: SEPARATE PLAYER UPDATES FROM FARM UPDATES ===
-        // Farm blocks: redstone, hoppers, observers, pistons, comparators, droppers
-        // These update automatically WITHOUT a player — NOT live signals
-        boolean isFarmBlock = REDSTONE.contains(block) || CONTAINERS.contains(block)
+        // === v19.2: AGGRESSIVE ENVIRONMENTAL FILTER ===
+        // ANYTHING that updates on its own WITHOUT a player = NOT a live signal
+        // This includes: redstone, farms, nature, weather, gravity, growth, decay
+        boolean isAutoBlock = REDSTONE.contains(block) || CONTAINERS.contains(block)
             || block == Blocks.SPAWNER || block == Blocks.WATER || block == Blocks.LAVA
             || block == Blocks.KELP || block == Blocks.KELP_PLANT
             || block == Blocks.SUGAR_CANE || block == Blocks.BAMBOO
-            || block == Blocks.CACTUS;
-        // Also check for falling blocks, fire, etc
-        try {
-            String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
-            if (path.contains("fire") || path.contains("bubble") || path.contains("candle")) {
-                isFarmBlock = true;
-            }
-        } catch (Exception ignored) {}
+            || block == Blocks.CACTUS || block == Blocks.SNOW
+            || block == Blocks.ICE || block == Blocks.FROSTED_ICE
+            || block == Blocks.FARMLAND || block == Blocks.COMPOSTER
+            || block == Blocks.POINTED_DRIPSTONE || block == Blocks.MOSS_BLOCK
+            || block == Blocks.MOSS_CARPET || block == Blocks.SCULK
+            || block == Blocks.SCULK_SENSOR || block == Blocks.SCULK_CATALYST
+            || block == Blocks.SCULK_SHRIEKER || block == Blocks.SCULK_VEIN;
+        // String-based check for large groups of similar blocks
+        if (!isAutoBlock) {
+            try {
+                String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
+                if (path.contains("fire") || path.contains("bubble") || path.contains("candle")
+                    || path.contains("leaves") || path.contains("vine") || path.contains("grass")
+                    || path.contains("fern") || path.contains("flower") || path.contains("tulip")
+                    || path.contains("daisy") || path.contains("orchid") || path.contains("allium")
+                    || path.contains("poppy") || path.contains("dandelion") || path.contains("azure")
+                    || path.contains("cornflower") || path.contains("lily") || path.contains("wither_rose")
+                    || path.contains("mushroom") || path.contains("sapling") || path.contains("propagule")
+                    || path.contains("crop") || path.contains("wheat") || path.contains("carrot")
+                    || path.contains("potato") || path.contains("beetroot") || path.contains("melon")
+                    || path.contains("pumpkin") || path.contains("cocoa") || path.contains("sweet_berry")
+                    || path.contains("snow") || path.contains("sand") || path.contains("gravel")
+                    || path.contains("concrete_powder") || path.contains("anvil")
+                    || path.contains("dripleaf") || path.contains("hanging_roots")
+                    || path.contains("spore_blossom") || path.contains("azalea")
+                    || path.contains("moss") || path.contains("lichen")
+                    || path.contains("rail") || path.contains("door") || path.contains("gate")
+                    || path.contains("pressure_plate") || path.contains("button")
+                    || path.contains("tripwire") || path.contains("target")
+                    || path.contains("bell") || path.contains("scaffolding")
+                    || path.contains("coral") || path.contains("sea_pickle")
+                    || path.contains("turtle_egg") || path.contains("frogspawn")
+                    || path.contains("suspicious") || path.contains("sniffer")) {
+                    isAutoBlock = true;
+                }
+            } catch (Exception ignored) {}
+        }
 
-        if (!isFarmBlock && !state.isAir()) {
-            // NON-FARM block update = possible player activity
+        if (!isAutoBlock && !state.isAir()) {
+            // REAL player-caused update: block placed/broken by player
+            // or render bubble blocks appearing/disappearing
             playerBlockUpdates.merge(chunkKey, 1, Integer::sum);
         }
 
-        // === PLAYER MOVEMENT: Track ONLY non-farm updates ===
-        if (!isFarmBlock) {
+        // === PLAYER MOVEMENT: Track ONLY real player updates ===
+        if (!isAutoBlock && !state.isAir()) {
             recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), System.currentTimeMillis()));
         }
 
@@ -785,29 +816,48 @@ public class BaseFinder {
             if (val >= 20) totalStrongChunks++;
         }
 
-        // === LIVE SIGNAL CHECK ===
-        // MUST have at least 1 live signal to trigger detection.
-        // Live = light changes OR block updates happening NOW.
-        // Static blocks (chests, redstone, dug tunnels) alone = NEVER flag.
+        // === v19.2: STRICT LIVE SIGNAL CHECK ===
+        // Live signal = PROOF that a player is there RIGHT NOW
+        // Must be: player movement detected, OR many non-environmental block updates
+        // Light changes alone are NOT enough (torches in old bases, natural light)
         boolean hasLiveSignal = false;
-        long liveCheckNow = System.currentTimeMillis();
-        for (Map.Entry<Long, long[]> liveEntry : lightChangeTimestamps.entrySet()) {
-            long[] stamps = liveEntry.getValue();
-            for (long t : stamps) {
-                if (t > 0 && liveCheckNow - t < LIGHT_WINDOW_MS) {
-                    hasLiveSignal = true;
-                    break;
+
+        // TIER 1: Player movement = GUARANTEED live (blocks moving in pattern)
+        if (playerMovementDetected) {
+            hasLiveSignal = true;
+        }
+
+        // TIER 2: Many non-environmental block updates in cluster chunks
+        if (!hasLiveSignal) {
+            int totalPlayerUpdatesInCluster = 0;
+            for (Long clKey : bestCluster) {
+                Integer pbu = playerBlockUpdates.get(clKey);
+                if (pbu != null) totalPlayerUpdatesInCluster += pbu;
+            }
+            // Need 20+ REAL block updates across the cluster (not 5)
+            // Leaves, vines, gravity blocks all filtered now
+            if (totalPlayerUpdatesInCluster >= 20) {
+                hasLiveSignal = true;
+            }
+        }
+
+        // TIER 3: Rapid light changes (3+ in 10 seconds) — but ONLY in cluster chunks
+        if (!hasLiveSignal) {
+            long liveCheckNow = System.currentTimeMillis();
+            int rapidLightChunks = 0;
+            for (Long clKey : bestCluster) {
+                long[] stamps = lightChangeTimestamps.get(clKey);
+                if (stamps != null) {
+                    int recentCount = 0;
+                    for (long t : stamps) {
+                        if (t > 0 && liveCheckNow - t < LIGHT_WINDOW_MS) recentCount++;
+                    }
+                    if (recentCount >= 3) rapidLightChunks++;
                 }
             }
-            if (hasLiveSignal) break;
-        }
-        if (!hasLiveSignal) {
-            // v19.1: Use playerBlockUpdates (non-farm only) instead of blockUpdates
-            for (Map.Entry<Long, Integer> buEntry : playerBlockUpdates.entrySet()) {
-                if (buEntry.getValue() >= 5) {
-                    hasLiveSignal = true;
-                    break;
-                }
+            // Need rapid light in at least 2 cluster chunks
+            if (rapidLightChunks >= 2) {
+                hasLiveSignal = true;
             }
         }
 
@@ -836,7 +886,8 @@ public class BaseFinder {
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25 && !clusterIsTravelChamber) {
+                // v19.2: Threshold 25→80 — stop flagging every old raided base
+                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 80 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -882,21 +933,20 @@ public class BaseFinder {
                 smoothedConfidence = (int)(smoothedConfidence * (1.0 - CONFIDENCE_EMA) + rawConfidence * CONFIDENCE_EMA);
                 bypassConfidence = smoothedConfidence;
 
-                // === PINPOINT REQUIRES 100% PROOF ===
-                // Must have EITHER: live signals (player there NOW)
-                // OR guaranteed player blocks (beacon, shulker, ender chest = 100% unraided base)
+                // === v19.2: PINPOINT REQUIRES HARD PROOF ===
+                // Movement = PLAYER (100%)
+                // Guaranteed blocks (beacon, conduit, lodestone) = UNRAIDED BASE
+                // Without either = only pinpoint if very high confidence
                 boolean clusterHasGuaranteed = false;
-                boolean clusterHasLive = false;
+                boolean clusterHasLive = playerMovementDetected; // v19.2: movement = live
                 for (Long clKey : bestCluster) {
                     if (guaranteedPlayerChunks.contains(clKey)) clusterHasGuaranteed = true;
-                    // v19.1: Use playerBlockUpdates (non-farm only)
-                    Integer bu = playerBlockUpdates.get(clKey);
-                    Integer lc = lightChanges.get(clKey);
-                    if ((bu != null && bu >= 5) || (lc != null && lc >= 3)) clusterHasLive = true;
                 }
                 boolean canPinpoint = clusterHasLive || clusterHasGuaranteed;
 
-                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 50 && canPinpoint) {
+                // v19.2: Higher confidence needed without movement
+                int pinpointThreshold = clusterHasLive ? 50 : 70;
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= pinpointThreshold && canPinpoint) {
                     if (bypassState != BypassState.PINPOINTED) {
                         bypassState = BypassState.PINPOINTED;
                         // === LOCK CENTROID ON PINPOINT ===
@@ -952,7 +1002,8 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25 && !clusterIsTravelChamber) {
+                // v19.2: Threshold 25→80
+                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 80 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     centroidLocked = false;
                     if (totalWeight > 0) {

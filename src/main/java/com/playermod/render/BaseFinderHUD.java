@@ -131,7 +131,8 @@ public class BaseFinderHUD {
         int cluster = finder.getClusterSize();
 
         boolean moving = finder.isPlayerMovementDetected();
-        String label1 = moving ? "PLAYER MOVING!" : "Player detected";
+        // v19.2: Only say PLAYER if movement confirmed
+        String label1 = moving ? "PLAYER MOVING!" : "Signal detected";
         String label2 = conf + "%  " + dist + "m";
         if (cluster > 1) label2 += "  [" + cluster + "]";
         if (moving) label2 += "  \u279c";
@@ -159,7 +160,8 @@ public class BaseFinderHUD {
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
         boolean moving = finder.isPlayerMovementDetected();
-        String label1 = moving ? "PLAYER " + conf + "%" : "Possible " + conf + "%";
+        // v19.2: Only say PLAYER if movement confirmed
+        String label1 = moving ? "PLAYER " + conf + "%" : "Narrowing " + conf + "%";
         String label2 = dist + "m";
         if (moving) label2 += "  \u279c moving";
 
@@ -190,15 +192,20 @@ public class BaseFinderHUD {
         boolean guaranteed = finder.hasGuaranteedBlocks();
         String label1;
         if (moving) {
+            // Movement detected = 100% player there right now
             label1 = "PLAYER " + conf + "%";
         } else if (guaranteed) {
+            // Beacon/conduit/lodestone = player-built, likely unraided
             label1 = "BASE " + conf + "%";
         } else {
-            label1 = "Player " + conf + "%";
+            // v19.2: No movement + no guaranteed = just "AREA" not "Player"
+            // Could be old base, could be player — NOT confirmed
+            label1 = "AREA " + conf + "%";
         }
         String label2 = dist + "m";
         if (moving) label2 += "  \u279c LIVE";
         else if (guaranteed) label2 += "  \u279c UNRAIDED";
+        else label2 += "  \u279c CHECK";
         if (finder.isCentroidLocked()) label2 += "  \u25c9"; // locked indicator
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
