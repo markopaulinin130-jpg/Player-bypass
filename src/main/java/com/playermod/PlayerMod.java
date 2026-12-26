@@ -104,6 +104,8 @@ public class PlayerMod implements ClientModInitializer {
             // Tick the scanner
             if (enabled && client.level != null && client.player != null) {
                 finder.tick(client);
+                // Render chunk overlays (fallback if event registration failed)
+                ChunkOverlayRenderer.tickRender();
             }
         });
 
