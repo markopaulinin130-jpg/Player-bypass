@@ -17,22 +17,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v16 — Specter-style bypass chunk detection.
+ * BaseFinder v17 — Improved bypass chunk detection + floor arrows.
  *
- * Workflow:
- * 1. RTP → SCANNING — scan loaded chunks for signals
- * 2. If strong signal found → BYPASS_DETECTED — beam appears
- * 3. Fly toward beam → NARROWING — area shrinks, confidence rises
- * 4. When cluster tight enough → PINPOINTED — player/base below
- * 5. If nothing after scan → NOTHING — RTP again
- *
- * Detection signals:
- * - Inhabited time (ticks players spent in chunk — strongest signal)
- * - DUG CHECK — placed blocks, flat floors, air pockets underground
- * - Spawner Finder — mob spawners in loaded chunks
- * - Block Scoring — player-only blocks (beacons, enchanting tables etc)
- * - Light Changes — torch/redstone activity = active player
- * - NewChunks — fluid flow at chunk edges
+ * v17 changes from v16:
+ * - PINPOINTING FIX: Uses only top-8 strongest chunks for centroid/spread
+ *   (before: ALL signal chunks, spreading centroid too wide)
+ * - Lower thresholds: PINPOINT_RADIUS 48→32, confidence 85→65
+ * - ACTIVE PLAYER WEIGHT: Light changes and block updates weighted 3x higher
+ * - Floor arrow support: getDirectionToTarget() for HUD floor arrows
+ * - Signal decay: Old static signals fade, active signals boosted
  *
  * DonutSMP seed: 6608149111735331168
  */
@@ -61,8 +54,9 @@ public class BaseFinder {
     private int nothingDisplayTicks = 0; // countdown for showing "No signal" message
     private static final int SCAN_TIMEOUT_TICKS = 200; // 10 seconds of scanning before "nothing"
     private static final int NOTHING_DISPLAY_TICKS = 100; // 5 sec display of "No signal"
-    private static final double PINPOINT_RADIUS = 48.0; // 3 chunks = pinpointed
-    private static final double NARROW_RADIUS = 128.0;  // 8 chunks = narrowing
+    private static final double PINPOINT_RADIUS = 32.0; // 2 chunks = pinpointed
+    private static final double NARROW_RADIUS = 96.0;   // 6 chunks = narrowing
+    private static final int TOP_N_CHUNKS = 8; // Only use strongest N chunks for centroid
 
     // === INHABITED TIME — ticks players spent in chunk (strongest signal if available) ===
     private final Map<Long, Long> inhabitedChunks = new ConcurrentHashMap<>();
@@ -363,26 +357,36 @@ public class BaseFinder {
         // Calculate combined signal strength across all chunks
         Map<Long, Double> signalMap = computeSignalMap();
 
-        // Find the strongest cluster
+        // Sort by signal strength and use ONLY top N for centroid calculation
+        // This prevents distant weak signals from pulling the centroid away
+        List<Map.Entry<Long, Double>> sortedSignals = new ArrayList<>(signalMap.entrySet());
+        sortedSignals.sort(Map.Entry.<Long, Double>comparingByValue().reversed());
+
         double totalWeight = 0;
         double weightedX = 0;
         double weightedZ = 0;
         double maxSignal = 0;
         int strongChunks = 0;
+        int used = 0;
 
-        for (Map.Entry<Long, Double> entry : signalMap.entrySet()) {
+        for (Map.Entry<Long, Double> entry : sortedSignals) {
             long key = entry.getKey();
             double signal = entry.getValue();
-            int cx = keyX(key);
-            int cz = keyZ(key);
-            double bx = cx * 16 + 8;
-            double bz = cz * 16 + 8;
-
-            totalWeight += signal;
-            weightedX += bx * signal;
-            weightedZ += bz * signal;
-            if (signal > maxSignal) maxSignal = signal;
             if (signal >= 30) strongChunks++;
+            if (signal > maxSignal) maxSignal = signal;
+
+            // Only use top N strongest for centroid
+            if (used < TOP_N_CHUNKS) {
+                int cx = keyX(key);
+                int cz = keyZ(key);
+                double bx = cx * 16 + 8;
+                double bz = cz * 16 + 8;
+
+                totalWeight += signal;
+                weightedX += bx * signal;
+                weightedZ += bz * signal;
+                used++;
+            }
         }
 
         switch (bypassState) {
@@ -428,7 +432,7 @@ public class BaseFinder {
                 bypassSpreadRadius = computeSpread(signalMap, bypassCentroidX, bypassCentroidZ);
                 bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius);
 
-                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 85) {
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 65) {
                     if (bypassState != BypassState.PINPOINTED) {
                         bypassState = BypassState.PINPOINTED;
                         if (mc.player != null) {
@@ -502,12 +506,12 @@ public class BaseFinder {
             }
         }
 
-        // 3. Block scores (player-only blocks)
+        // 3. Block scores (player-only blocks) — lower weight (finds old bases too)
         for (Map.Entry<Long, Integer> entry : chunkScores.entrySet()) {
             long key = entry.getKey();
             int bs = entry.getValue();
             if (bs >= 10) {
-                signals.merge(key, (double) bs, Double::sum);
+                signals.merge(key, bs * 0.8, Double::sum);
             }
         }
 
@@ -516,11 +520,11 @@ public class BaseFinder {
             long key = entry.getKey();
             int count = entry.getValue();
             if (count >= 2) {
-                signals.merge(key, count * 10.0, Double::sum);
+                signals.merge(key, count * 12.0, Double::sum);
             }
         }
 
-        // 5. Light changes (active player)
+        // 5. Light changes (ACTIVE player — 3x boost, strongest live signal)
         long now = System.currentTimeMillis();
         for (Map.Entry<Long, long[]> entry : lightChangeTimestamps.entrySet()) {
             long key = entry.getKey();
@@ -530,7 +534,18 @@ public class BaseFinder {
                 if (t > 0 && now - t < LIGHT_WINDOW_MS) recentChanges++;
             }
             if (recentChanges >= RAPID_LIGHT_THRESHOLD) {
-                signals.merge(key, recentChanges * 20.0, Double::sum);
+                // Active light changes = player is THERE RIGHT NOW → 3x weight
+                signals.merge(key, recentChanges * 60.0, Double::sum);
+            }
+        }
+
+        // 5b. Block update activity (player moving around, breaking/placing)
+        for (Map.Entry<Long, Integer> entry : blockUpdates.entrySet()) {
+            long key = entry.getKey();
+            int updates = entry.getValue();
+            if (updates >= 20) {
+                // Active block updates = player activity → strong signal
+                signals.merge(key, Math.min(updates * 1.5, 80.0), Double::sum);
             }
         }
 
@@ -549,21 +564,29 @@ public class BaseFinder {
 
     private double computeSpread(Map<Long, Double> signals, double centroidX, double centroidZ) {
         if (signals.isEmpty()) return 999;
-        double maxDist = 0;
+
+        // Sort by signal strength and use only top N for spread
+        List<Map.Entry<Long, Double>> sorted = new ArrayList<>(signals.entrySet());
+        sorted.sort(Map.Entry.<Long, Double>comparingByValue().reversed());
+
         double totalWeight = 0;
         double weightedDist = 0;
-        for (Map.Entry<Long, Double> entry : signals.entrySet()) {
+        int used = 0;
+
+        for (Map.Entry<Long, Double> entry : sorted) {
+            if (used >= TOP_N_CHUNKS) break;
             if (entry.getValue() < 15) continue;
+
             long key = entry.getKey();
             double bx = keyX(key) * 16 + 8;
             double bz = keyZ(key) * 16 + 8;
             double dist = Math.sqrt((bx - centroidX) * (bx - centroidX) + (bz - centroidZ) * (bz - centroidZ));
             weightedDist += dist * entry.getValue();
             totalWeight += entry.getValue();
-            if (dist > maxDist) maxDist = dist;
+            used++;
         }
-        // Use weighted average distance, not max, for smoother convergence
-        return totalWeight > 0 ? weightedDist / totalWeight : maxDist;
+
+        return totalWeight > 0 ? weightedDist / totalWeight : 999;
     }
 
     private int computeBypassConfidence(double maxSignal, int strongChunks, double spreadRadius) {
@@ -888,6 +911,26 @@ public class BaseFinder {
     public int getBypassConfidence() { return bypassConfidence; }
     public int getNothingDisplayTicks() { return nothingDisplayTicks; }
     public int getScanTicksElapsed() { return scanTicksElapsed; }
+
+    /**
+     * Get angle (in degrees) from player to bypass centroid.
+     * 0 = south (+Z), 90 = west (-X), 180 = north (-Z), 270 = east (+X)
+     * This matches Minecraft's coordinate system for HUD floor arrows.
+     */
+    public double getDirectionAngle(double playerX, double playerZ) {
+        double dx = bypassCentroidX - playerX;
+        double dz = bypassCentroidZ - playerZ;
+        return Math.toDegrees(Math.atan2(-dx, dz));
+    }
+
+    /**
+     * Get distance from player to bypass centroid.
+     */
+    public double getDistanceTo(double playerX, double playerZ) {
+        double dx = bypassCentroidX - playerX;
+        double dz = bypassCentroidZ - playerZ;
+        return Math.sqrt(dx * dx + dz * dz);
+    }
 
     public boolean isNewChunk(int cx, int cz) {
         return newChunks.contains(chunkKey(cx, cz));
