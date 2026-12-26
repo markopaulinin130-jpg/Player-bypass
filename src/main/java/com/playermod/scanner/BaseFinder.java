@@ -627,13 +627,54 @@ public class BaseFinder {
 
         if (!isAutoBlock && !state.isAir()) {
             // REAL player-caused update: block placed/broken by player
-            // or render bubble blocks appearing/disappearing
             playerBlockUpdates.merge(chunkKey, 1, Integer::sum);
         }
 
         // === PLAYER MOVEMENT: Track ONLY real player updates ===
         if (!isAutoBlock && !state.isAir()) {
             recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), System.currentTimeMillis()));
+        }
+
+        // === v19.4.2: RENDER BUBBLE DETECTION v2 ===
+        // Anti-ESP sends ~3 block render bubble around hidden players below y=0.
+        // If we receive ANY block data below y=0 in a chunk that was loaded 5+ seconds ago,
+        // that's NOT chunk loading — it's a player's render bubble!
+        // Previous version failed because chunk loading triggered false positives.
+        // Now we have chunk load tracking to avoid that.
+        if (blockY < 0) {
+            Long loadedAt = chunkLoadTime.get(chunkKey);
+            long now = System.currentTimeMillis();
+
+            // Only count if chunk was loaded more than 5 seconds ago
+            // AND we're not underground ourselves (our own render bubble)
+            Minecraft mcBubble = Minecraft.getInstance();
+            boolean weAreUnderground = mcBubble.player != null && mcBubble.player.blockPosition().getY() < 0;
+
+            if (loadedAt != null && now - loadedAt > CHUNK_LOAD_GRACE_MS && !weAreUnderground) {
+                // Skip blocks near us (within 2 chunks)
+                if (mcBubble.player != null) {
+                    int pCX = mcBubble.player.blockPosition().getX() >> 4;
+                    int pCZ = mcBubble.player.blockPosition().getZ() >> 4;
+                    if (Math.abs(chunkX - pCX) <= 2 && Math.abs(chunkZ - pCZ) <= 2) {
+                        // Too close — might be our own data
+                    } else {
+                        // RENDER BUBBLE DETECTED — this is a player below y=0!
+                        // Add MASSIVE signal — this is basically 100% player
+                        playerBlockUpdates.merge(chunkKey, 10, Integer::sum); // 10x weight
+                        recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), now));
+
+                        // Also track as light change for live signal
+                        long[] stamps = lightChangeTimestamps.computeIfAbsent(chunkKey, k -> new long[8]);
+                        int oldestIdx = 0;
+                        long oldestTime = Long.MAX_VALUE;
+                        for (int i = 0; i < stamps.length; i++) {
+                            if (stamps[i] < oldestTime) { oldestTime = stamps[i]; oldestIdx = i; }
+                        }
+                        stamps[oldestIdx] = now;
+                        lightChanges.merge(chunkKey, 1, Integer::sum);
+                    }
+                }
+            }
         }
 
         if (block == Blocks.SPAWNER) {
