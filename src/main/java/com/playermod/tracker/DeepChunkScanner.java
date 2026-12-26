@@ -170,8 +170,13 @@ public class DeepChunkScanner {
 
                         if (state.isAir()) continue;
 
-                        String blockId = state.getBlock().builtInRegistryHolder()
-                            .key().location().toString();
+                        String blockId;
+                        try {
+                            blockId = net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                                .getKey(state.getBlock()).toString();
+                        } catch (Exception e) {
+                            continue;
+                        }
 
                         if (!NATURAL_BLOCKS.contains(blockId)) {
                             nonNaturalCount++;
