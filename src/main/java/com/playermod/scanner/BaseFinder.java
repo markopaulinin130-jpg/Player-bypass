@@ -1187,12 +1187,32 @@ public class BaseFinder {
                           totalWeight > 0 ? weightedZ / totalWeight : bypassCentroidZ),
             bestCluster.size());
 
+        // === v19.5: PLAYER-ONLY MODE ===
+        // ONLY detect actual players, NOT bases/farms/stashes.
+        // Requires hasLiveSignal (movement, render bubble, or sound)
+        // Movement = blocks shifting position over time = live player
+        // Render bubble = block data below y=0 in already-loaded chunk = player there
+        // No live signal = old base/farm = SKIP
+
+        // Check for render bubble blocks in cluster
+        boolean hasRenderBubble = false;
+        for (Long clKey : bestCluster) {
+            Integer pbu = playerBlockUpdates.get(clKey);
+            // Render bubble adds 10 per block, so 10+ = at least 1 bubble block
+            if (pbu != null && pbu >= 10) {
+                hasRenderBubble = true;
+                break;
+            }
+        }
+
+        // Combined live check: movement OR render bubble OR sound
+        boolean isLivePlayer = playerMovementDetected || hasRenderBubble || soundPlayerDetected;
+
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                // v19.4: ANY significant signal = BYPASS DETECTED. Dig down and check.
-                // hasLiveSignal upgrades to PLAYER label, but detection doesn't need it
-                if (strongChunks > 0 && maxSignal >= 30 && !clusterIsTravelChamber) {
+                // v19.5: ONLY flag when we have LIVE player proof
+                if (isLivePlayer && strongChunks > 0 && maxSignal >= 20 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -1238,17 +1258,10 @@ public class BaseFinder {
                 smoothedConfidence = (int)(smoothedConfidence * (1.0 - CONFIDENCE_EMA) + rawConfidence * CONFIDENCE_EMA);
                 bypassConfidence = smoothedConfidence;
 
-                // === v19.4: ALWAYS PINPOINT — just dig down like everyone else ===
-                // Movement = PLAYER label, Guaranteed = UNRAIDED label, else = SIGNAL label
-                boolean clusterHasGuaranteed = false;
-                boolean clusterHasLive = playerMovementDetected || soundPlayerDetected;
-                for (Long clKey : bestCluster) {
-                    if (guaranteedPlayerChunks.contains(clKey)) clusterHasGuaranteed = true;
-                }
-
-                // v19.4: Always pinpoint when close enough — confidence 40+ is enough
-                int pinpointThreshold = clusterHasLive ? 35 : 40;
-                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= pinpointThreshold) {
+                // === v19.5: PLAYER-ONLY PINPOINT ===
+                // We only get here with live player proof, so always PLAYER
+                // v19.5: Always pinpoint when close enough
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 30) {
                     if (bypassState != BypassState.PINPOINTED) {
                         bypassState = BypassState.PINPOINTED;
                         // === LOCK CENTROID ON PINPOINT ===
@@ -1304,8 +1317,8 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                // v19.4: re-detect from NOTHING state — same as SCANNING
-                if (strongChunks > 0 && maxSignal >= 30 && !clusterIsTravelChamber) {
+                // v19.5: re-detect requires live player proof
+                if (isLivePlayer && strongChunks > 0 && maxSignal >= 20 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     centroidLocked = false;
                     if (totalWeight > 0) {

@@ -130,12 +130,11 @@ public class BaseFinderHUD {
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
         int cluster = finder.getClusterSize();
 
-        boolean moving = finder.isPlayerMovementDetected();
-        // v19.4: Signal detected = dig down
-        String label1 = moving ? "PLAYER " + conf + "%" : "BYPASS " + conf + "%";
+        // v19.5: Player-only mode — only triggers on live player
+        String label1 = "PLAYER " + conf + "%";
         String label2 = dist + "m";
         if (cluster > 1) label2 += "  [" + cluster + "]";
-        if (moving) label2 += "  \u279c LIVE";
+        label2 += "  \u279c TRACKING";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
@@ -159,11 +158,9 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        boolean moving = finder.isPlayerMovementDetected();
-        // v19.4: Narrowing = keep flying toward
-        String label1 = moving ? "PLAYER " + conf + "%" : "BYPASS " + conf + "%";
+        // v19.5: Player-only
+        String label1 = "PLAYER " + conf + "%";
         String label2 = dist + "m  narrowing";
-        if (moving) label2 += "  \u279c LIVE";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
@@ -188,28 +185,12 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
+        // v19.5: Player-only — everything that reaches pinpoint IS a player
         boolean moving = finder.isPlayerMovementDetected();
-        boolean guaranteed = finder.hasGuaranteedBlocks();
-        boolean soundDetected = finder.isSoundPlayerDetected();
-        String label1;
-        if (soundDetected) {
-            // SOUND = 100% player, exact coordinates from sound packet
-            label1 = "PLAYER " + conf + "%";
-        } else if (moving) {
-            // Movement detected = 100% player there right now
-            label1 = "PLAYER " + conf + "%";
-        } else if (guaranteed) {
-            // Beacon/conduit/lodestone = player-built, likely unraided
-            label1 = "BASE " + conf + "%";
-        } else {
-            // v19.4: Signal = dig down and check, like every other client
-            label1 = "BYPASS " + conf + "%";
-        }
+        String label1 = "PLAYER " + conf + "%";
         String label2 = dist + "m";
-        if (soundDetected) label2 += "  \u279c SOUND";
-        else if (moving) label2 += "  \u279c LIVE";
-        else if (guaranteed) label2 += "  \u279c UNRAIDED";
-        else label2 += "  \u279c DIG";
+        if (moving) label2 += "  \u279c LIVE";
+        else label2 += "  \u279c DIG DOWN";
         if (finder.isCentroidLocked()) label2 += "  \u25c9"; // locked indicator
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
