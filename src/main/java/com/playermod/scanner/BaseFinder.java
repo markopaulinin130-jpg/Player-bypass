@@ -5,7 +5,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-// ChunkPos used only as record accessor — key math done locally
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -18,20 +17,26 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v12 — Real base finding engine.
+ * BaseFinder v13 — Specter-style player finder.
  *
- * Uses three proven techniques:
- * 1. NewChunks (fluid-flow detection) — detects freshly generated chunks
- *    Old chunks = someone has been there before = follow the trail to bases
- * 2. Block Scoring — scores chunks for player-made blocks (torches, crafting tables, etc.)
- * 3. Activity Tracking — counts block updates per chunk, high activity = player nearby
+ * Full detection engine:
+ * 1. Spawner Finder — scans all loaded chunks for mob spawners (Blocks.SPAWNER)
+ *    Shows total count like Specter's "1.1k spawners found"
+ * 2. NewChunks — fluid-flow detection at chunk boundaries
+ * 3. Block Scoring — scores chunks for player-only blocks
+ * 4. Light Change Detection — tracks light level changes to detect player activity
+ *    (players place/break torches, open doors, use redstone = light changes)
+ * 5. Player Finder — combines all signals to pinpoint player locations
+ *    "Find 1: most likely within 3x3 chunks around X, Z (confidence%)"
  *
- * DonutSMP's AntiFreecam hides underground block entities from surface players,
- * so we DON'T rely on getBlockEntities() — we use chunk-level signals instead.
+ * DonutSMP seed: 6608149111735331168
  */
 public class BaseFinder {
 
     private static final BaseFinder INSTANCE = new BaseFinder();
+
+    /** DonutSMP overworld seed (from Specter Client source). */
+    public static final long DONUT_SEED = 6608149111735331168L;
 
     // === NewChunks tracking ===
     private final Set<Long> newChunks = ConcurrentHashMap.newKeySet();
@@ -45,6 +50,21 @@ public class BaseFinder {
     // === Activity tracking (block updates per chunk) ===
     private final Map<Long, Integer> blockUpdates = new ConcurrentHashMap<>();
 
+    // === SPAWNER FINDER ===
+    private final Set<Long> spawnerPositions = ConcurrentHashMap.newKeySet(); // BlockPos.asLong values
+    private final Map<Long, Integer> spawnersByChunk = new ConcurrentHashMap<>(); // chunk key → count
+
+    // === LIGHT CHANGE DETECTION ===
+    // Tracks light-level block updates per chunk — players cause these by placing/breaking torches
+    private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
+    // Tracks rapid light changes (within short time window) — strong player signal
+    private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
+    private static final int LIGHT_WINDOW_MS = 10000; // 10 second window
+    private static final int RAPID_LIGHT_THRESHOLD = 3; // 3+ changes in window = player
+
+    // === PLAYER FINDER — combines all signals ===
+    private final List<PlayerFind> playerFinds = new CopyOnWriteArrayList<>();
+
     // === Results — top chunks worth investigating ===
     private final List<ChunkResult> topResults = new CopyOnWriteArrayList<>();
 
@@ -56,30 +76,20 @@ public class BaseFinder {
     private BlockPos lastPos = null;
     private long tickCount = 0;
 
-    // === Stats ===
-    private int totalBlockScore = 0;
-
-    // === Chunk key helpers (ChunkPos is a record in MC 26.3, no toLong/asLong) ===
+    // === Chunk key helpers ===
     private static long chunkKey(int cx, int cz) {
         return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
     }
     private static int keyX(long key) { return (int) (key >> 32); }
     private static int keyZ(long key) { return (int) key; }
 
-    // Block score lookup (static for fast access)
+    // Block score lookup
     private static final Map<Block, Integer> SCORES = new HashMap<>();
 
-    static {
-        // ============================================================
-        // ONLY blocks that NEVER generate naturally in vanilla MC.
-        // Mineshafts have torches/rails/chests — those are EXCLUDED.
-        // Villages have furnaces/crafting tables/beds — those are EXCLUDED.
-        // Dungeons have chests — EXCLUDED.
-        // Jungle temples have redstone — EXCLUDED.
-        //
-        // If a block appears in ANY generated structure, it scores 0.
-        // ============================================================
+    // Light-emitting blocks (placing/breaking these = strong player signal)
+    private static final Set<Block> LIGHT_BLOCKS = new HashSet<>();
 
+    static {
         // === GUARANTEED PLAYER (never in any structure) ===
         SCORES.put(Blocks.BEACON, 50);
         SCORES.put(Blocks.CONDUIT, 40);
@@ -88,7 +98,7 @@ public class BaseFinder {
         SCORES.put(Blocks.ENDER_CHEST, 30);
         SCORES.put(Blocks.ENCHANTING_TABLE, 25);
 
-        // === VERY LIKELY PLAYER (extremely rare in structures) ===
+        // === VERY LIKELY PLAYER ===
         SCORES.put(Blocks.ANVIL, 15);
         SCORES.put(Blocks.CHIPPED_ANVIL, 15);
         SCORES.put(Blocks.DAMAGED_ANVIL, 15);
@@ -102,8 +112,8 @@ public class BaseFinder {
         SCORES.put(Blocks.CAMPFIRE, 6);
         SCORES.put(Blocks.SOUL_CAMPFIRE, 6);
 
-        // === MODERATE CONFIDENCE (appear in some structures but uncommon) ===
-        SCORES.put(Blocks.BARREL, 6);  // fisher villager
+        // === MODERATE CONFIDENCE ===
+        SCORES.put(Blocks.BARREL, 6);
         SCORES.put(Blocks.HOPPER, 5);
         SCORES.put(Blocks.STICKY_PISTON, 5);
         SCORES.put(Blocks.STONECUTTER, 4);
@@ -111,26 +121,24 @@ public class BaseFinder {
         SCORES.put(Blocks.LOOM, 3);
         SCORES.put(Blocks.CARTOGRAPHY_TABLE, 3);
         SCORES.put(Blocks.FLETCHING_TABLE, 3);
-        SCORES.put(Blocks.LADDER, 1); // strongholds have them, but rare
+        SCORES.put(Blocks.LADDER, 1);
         SCORES.put(Blocks.FARMLAND, 2);
 
-        // === ZERO SCORE — these appear in generated structures ===
-        // Torch, Wall Torch, Soul Torch — mineshafts
-        // Rail, Powered Rail, Detector Rail, Activator Rail — mineshafts
-        // Chest, Trapped Chest — dungeons, temples, mineshafts
-        // Crafting Table, Furnace — villages, igloos
-        // Blast Furnace, Smoker, Smithing Table — villages
-        // Bed (all colors) — villages, igloos
-        // Lantern — villages, bastion remnants
-        // Obsidian, Crying Obsidian — ruined portals
-        // Brewing Stand — igloos, end ships
-        // Lectern — villages
-        // Bell — villages
-        // Composter — villages
-        // Lever, Tripwire Hook — jungle temples
-        // Dispenser, Piston — jungle temples
-        // Repeater, Redstone Wire — jungle temples
-        // Flower Pot — villages, woodland mansions
+        // === LIGHT-EMITTING BLOCKS ===
+        LIGHT_BLOCKS.add(Blocks.TORCH);
+        LIGHT_BLOCKS.add(Blocks.WALL_TORCH);
+        LIGHT_BLOCKS.add(Blocks.SOUL_TORCH);
+        LIGHT_BLOCKS.add(Blocks.SOUL_WALL_TORCH);
+        LIGHT_BLOCKS.add(Blocks.LANTERN);
+        LIGHT_BLOCKS.add(Blocks.SOUL_LANTERN);
+        LIGHT_BLOCKS.add(Blocks.GLOWSTONE);
+        LIGHT_BLOCKS.add(Blocks.SEA_LANTERN);
+        LIGHT_BLOCKS.add(Blocks.REDSTONE_LAMP);
+        LIGHT_BLOCKS.add(Blocks.SHROOMLIGHT);
+        LIGHT_BLOCKS.add(Blocks.END_ROD);
+        LIGHT_BLOCKS.add(Blocks.CAMPFIRE);
+        LIGHT_BLOCKS.add(Blocks.SOUL_CAMPFIRE);
+        LIGHT_BLOCKS.add(Blocks.JACK_O_LANTERN);
     }
 
     public static BaseFinder getInstance() {
@@ -142,36 +150,63 @@ public class BaseFinder {
             try {
                 onChunkLoad(chunk);
             } catch (Exception e) {
-                // Silently ignore — don't crash the game
+                // Silently ignore
             }
         });
     }
 
     // ==========================================
-    // CHUNK LOAD — scan for player-made blocks
+    // CHUNK LOAD — scan for spawners + player blocks
     // ==========================================
 
     private void onChunkLoad(LevelChunk chunk) {
-        long key = chunkKey(chunk.getPos().x(), chunk.getPos().z());
-
-        // Skip spawn area (SpawnStash fake chests trap)
         int cx = chunk.getPos().x();
         int cz = chunk.getPos().z();
+        long key = chunkKey(cx, cz);
+
         if (StealthMode.isNearSpawn(cx, cz)) return;
 
         allSeen.add(key);
 
-        // Only score once per chunk
+        // Score + scan spawners (only once per chunk)
         if (!chunkScores.containsKey(key)) {
-            int score = scoreChunk(chunk);
-            if (score > 0) {
-                chunkScores.put(key, score);
+            int score = 0;
+            int spawnerCount = 0;
+
+            for (LevelChunkSection section : chunk.getSections()) {
+                if (section == null || section.hasOnlyAir()) continue;
+
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int y = 0; y < 16; y++) {
+                            BlockState state = section.getStates().get(x, y, z);
+                            Block block = state.getBlock();
+
+                            // Spawner check
+                            if (block == Blocks.SPAWNER) {
+                                spawnerCount++;
+                                int sectionIndex = chunk.getSectionIndex(section.bottomBlockY());
+                                int worldY = section.bottomBlockY() + y;
+                                int worldX = cx * 16 + x;
+                                int worldZ = cz * 16 + z;
+                                long bpos = BlockPos.asLong(worldX, worldY, worldZ);
+                                spawnerPositions.add(bpos);
+                            }
+
+                            // Block score
+                            score += getBlockScore(state);
+                        }
+                    }
+                }
             }
+
+            if (score > 0) chunkScores.put(key, score);
+            if (spawnerCount > 0) spawnersByChunk.put(key, spawnerCount);
         }
     }
 
     // ==========================================
-    // BLOCK UPDATE — NewChunks fluid detection + activity
+    // BLOCK UPDATE — NewChunks + activity + light tracking
     // ==========================================
 
     public void onBlockUpdate(BlockPos pos, BlockState state) {
@@ -179,29 +214,65 @@ public class BaseFinder {
         int chunkZ = pos.getZ() >> 4;
         long chunkKey = chunkKey(chunkX, chunkZ);
 
-        // Skip spawn
         if (StealthMode.isNearSpawn(chunkX, chunkZ)) return;
 
         // --- Activity tracking ---
         blockUpdates.merge(chunkKey, 1, Integer::sum);
 
+        // --- Spawner detection from block updates ---
+        if (state.getBlock() == Blocks.SPAWNER) {
+            long bpos = pos.asLong();
+            if (spawnerPositions.add(bpos)) {
+                spawnersByChunk.merge(chunkKey, 1, Integer::sum);
+            }
+        }
+
+        // --- Light change detection ---
+        // Player placing/breaking light-emitting blocks = strong signal
+        Block block = state.getBlock();
+        if (LIGHT_BLOCKS.contains(block) || state.isAir()) {
+            // A light-related block changed
+            lightChanges.merge(chunkKey, 1, Integer::sum);
+
+            // Track timestamps for rapid-change detection
+            long now = System.currentTimeMillis();
+            long[] stamps = lightChangeTimestamps.computeIfAbsent(chunkKey, k -> new long[16]);
+            // Shift array and add new timestamp
+            System.arraycopy(stamps, 1, stamps, 0, stamps.length - 1);
+            stamps[stamps.length - 1] = now;
+        }
+
         // --- NewChunks: fluid flow at chunk boundaries ---
         FluidState fluid = state.getFluidState();
         if (!fluid.isEmpty() && !fluid.isSource()) {
-            // Non-source (flowing) fluid detected
             int localX = pos.getX() & 15;
             int localZ = pos.getZ() & 15;
-
-            // At a chunk boundary? (edge columns)
             if (localX == 0 || localX == 15 || localZ == 0 || localZ == 15) {
-                // This chunk was just generated — fluid is flowing from an adjacent chunk
                 newChunks.add(chunkKey);
             }
         }
     }
 
     // ==========================================
-    // TICK — update results, detect teleport
+    // LIGHT UPDATE PACKET — detect player-caused light changes
+    // ==========================================
+
+    public void onLightUpdate(int chunkX, int chunkZ, boolean hasSkyChanges, boolean hasBlockChanges) {
+        if (!hasBlockChanges) return; // only block light changes are player-caused
+
+        long chunkKey = chunkKey(chunkX, chunkZ);
+        if (StealthMode.isNearSpawn(chunkX, chunkZ)) return;
+
+        lightChanges.merge(chunkKey, 1, Integer::sum);
+
+        long now = System.currentTimeMillis();
+        long[] stamps = lightChangeTimestamps.computeIfAbsent(chunkKey, k -> new long[16]);
+        System.arraycopy(stamps, 1, stamps, 0, stamps.length - 1);
+        stamps[stamps.length - 1] = now;
+    }
+
+    // ==========================================
+    // TICK
     // ==========================================
 
     public void tick(Minecraft mc) {
@@ -210,7 +281,7 @@ public class BaseFinder {
 
         BlockPos currentPos = mc.player.blockPosition();
 
-        // Auto-reset on teleport (>128 blocks in one tick)
+        // Auto-reset on teleport
         if (lastPos != null) {
             double dist = Math.sqrt(lastPos.distSqr(currentPos));
             if (dist > 128) {
@@ -218,21 +289,129 @@ public class BaseFinder {
                 if (mc.player != null) {
                     mc.player.sendSystemMessage(
                         net.minecraft.network.chat.Component.literal(
-                            "\u00a7e[BaseFinder] \u00a7fAuto-reset (teleport detected)")
+                            "\u00a7e[PlayerFinder] \u00a7fAuto-reset (teleport)")
                     );
                 }
             }
         }
         lastPos = currentPos;
 
-        // Update results every second (20 ticks)
+        // Update every second
         if (tickCount % 20 == 0) {
             updateResults(currentPos);
+            updatePlayerFinds(currentPos);
         }
     }
 
     // ==========================================
-    // RESULTS — combine all signals into ranked chunks
+    // PLAYER FINDER — Specter-style "Find 1: most likely within 3x3 chunks"
+    // ==========================================
+
+    private void updatePlayerFinds(BlockPos playerPos) {
+        playerFinds.clear();
+        long now = System.currentTimeMillis();
+        double px = playerPos.getX();
+        double pz = playerPos.getZ();
+
+        // Find chunks with RAPID light changes (strong player signal)
+        Map<Long, Double> playerScores = new HashMap<>();
+
+        for (Map.Entry<Long, long[]> entry : lightChangeTimestamps.entrySet()) {
+            long key = entry.getKey();
+            long[] stamps = entry.getValue();
+
+            // Count changes within last LIGHT_WINDOW_MS
+            int recentChanges = 0;
+            for (long t : stamps) {
+                if (t > 0 && now - t < LIGHT_WINDOW_MS) {
+                    recentChanges++;
+                }
+            }
+
+            if (recentChanges >= RAPID_LIGHT_THRESHOLD) {
+                // Strong player signal!
+                double score = recentChanges * 20.0;
+
+                // Boost if chunk also has spawners (spawner farm = player base)
+                Integer spawners = spawnersByChunk.get(key);
+                if (spawners != null && spawners > 0) {
+                    score += spawners * 15;
+                }
+
+                // Boost if chunk has player blocks
+                Integer blockScore = chunkScores.get(key);
+                if (blockScore != null) {
+                    score += blockScore;
+                }
+
+                // Boost if old chunk (not new)
+                if (!newChunks.contains(key)) {
+                    score += 10;
+                }
+
+                playerScores.put(key, score);
+            }
+        }
+
+        // Also add chunks with high spawner counts as potential player spots
+        for (Map.Entry<Long, Integer> entry : spawnersByChunk.entrySet()) {
+            long key = entry.getKey();
+            int count = entry.getValue();
+            if (count >= 3 && !playerScores.containsKey(key)) {
+                // Multiple spawners in one chunk = likely spawner farm
+                double score = count * 10.0;
+                Integer blockScore = chunkScores.get(key);
+                if (blockScore != null) score += blockScore;
+                if (!newChunks.contains(key)) score += 5;
+                playerScores.put(key, score);
+            }
+        }
+
+        // Also add chunks with very high block scores
+        for (Map.Entry<Long, Integer> entry : chunkScores.entrySet()) {
+            long key = entry.getKey();
+            int score = entry.getValue();
+            if (score >= 25 && !playerScores.containsKey(key)) {
+                double ps = score * 1.5;
+                if (!newChunks.contains(key)) ps += 10;
+                playerScores.put(key, ps);
+            }
+        }
+
+        // Convert to PlayerFind results, sorted by score
+        List<Map.Entry<Long, Double>> sorted = new ArrayList<>(playerScores.entrySet());
+        sorted.sort(Map.Entry.<Long, Double>comparingByValue().reversed());
+
+        int findNum = 0;
+        for (Map.Entry<Long, Double> entry : sorted) {
+            if (findNum >= 5) break;
+            long key = entry.getKey();
+            int cx = keyX(key);
+            int cz = keyZ(key);
+            int blockX = cx * 16 + 8;
+            int blockZ = cz * 16 + 8;
+            double dist = Math.sqrt((blockX - px) * (blockX - px) + (blockZ - pz) * (blockZ - pz));
+
+            // Calculate confidence based on signal strength
+            double maxScore = 200.0;
+            int confidence = Math.min(99, (int) (entry.getValue() / maxScore * 100));
+            if (confidence < 20) confidence = 20; // minimum 20% if we're listing it
+
+            boolean hasSpawners = spawnersByChunk.containsKey(key);
+            boolean hasBlocks = chunkScores.containsKey(key) && chunkScores.get(key) >= 5;
+            boolean hasLightActivity = lightChanges.containsKey(key) && lightChanges.get(key) >= 3;
+
+            playerFinds.add(new PlayerFind(
+                findNum + 1, cx, cz, blockX, blockZ, dist,
+                confidence, entry.getValue(),
+                hasSpawners, hasBlocks, hasLightActivity
+            ));
+            findNum++;
+        }
+    }
+
+    // ==========================================
+    // RESULTS — combine all signals
     // ==========================================
 
     private void updateResults(BlockPos playerPos) {
@@ -240,44 +419,47 @@ public class BaseFinder {
         double px = playerPos.getX();
         double pz = playerPos.getZ();
 
-        // Combine scores from all detection methods
         Map<Long, Double> combined = new HashMap<>();
 
         for (Long key : allSeen) {
-            int cx = keyX(key);
-            int cz = keyZ(key);
-
             double score = 0;
 
             // 1. Block score
             Integer bs = chunkScores.get(key);
             if (bs != null) score += bs;
 
-            // 2. Activity bonus — ONLY if chunk also has player blocks
-            //    Natural caves produce thousands of block updates (water/lava flow)
-            //    So activity alone means nothing
+            // 2. Spawner bonus
+            Integer spawners = spawnersByChunk.get(key);
+            if (spawners != null) score += spawners * 10;
+
+            // 3. Activity bonus — ONLY if chunk has player blocks or spawners
             Integer updates = blockUpdates.get(key);
             if (updates != null && updates > 50 && score > 0) {
                 score += Math.min(updates * 0.1, 10);
             }
 
-            // 3. Old chunk bonus — only matters if chunk has SOME player blocks
+            // 4. Light change bonus
+            Integer lights = lightChanges.get(key);
+            if (lights != null && lights > 2) {
+                score += Math.min(lights * 2, 20);
+            }
+
+            // 5. Old chunk bonus
             if (!newChunks.contains(key) && score > 0) {
                 score += 2;
             }
 
-            // 4. PENALTY for new chunks — freshly generated, no player trail
+            // 6. New chunk penalty
             if (newChunks.contains(key)) {
                 score *= 0.05;
             }
 
-            // Only keep chunks with real player block evidence
             if (score >= 5) {
                 combined.put(key, score);
             }
         }
 
-        // Sort by score descending, take top 20
+        // Sort by score descending
         List<Map.Entry<Long, Double>> sorted = new ArrayList<>(combined.entrySet());
         sorted.sort(Map.Entry.<Long, Double>comparingByValue().reversed());
 
@@ -295,37 +477,36 @@ public class BaseFinder {
                 cx, cz, entry.getValue(), dist,
                 newChunks.contains(key),
                 blockUpdates.getOrDefault(key, 0),
-                chunkScores.getOrDefault(key, 0)
+                chunkScores.getOrDefault(key, 0),
+                spawnersByChunk.getOrDefault(key, 0),
+                lightChanges.getOrDefault(key, 0)
             ));
             count++;
         }
 
-        // Detect old chunk trail direction
         detectTrail(px, pz);
     }
 
     // ==========================================
-    // TRAIL DETECTION — find direction of old chunk clusters
+    // TRAIL DETECTION
     // ==========================================
 
     private void detectTrail(double px, double pz) {
-        // Find the direction where most OLD (non-new) scored chunks cluster
         double sumDx = 0, sumDz = 0;
         int trailCount = 0;
 
         for (Long key : allSeen) {
-            if (newChunks.contains(key)) continue; // skip new chunks
+            if (newChunks.contains(key)) continue;
             Integer score = chunkScores.get(key);
-            if (score == null || score < 5) continue; // only consider scored old chunks
+            if (score == null || score < 5) continue;
 
             int cx = keyX(key);
             int cz = keyZ(key);
             double dx = (cx * 16 + 8) - px;
             double dz = (cz * 16 + 8) - pz;
             double dist = Math.sqrt(dx * dx + dz * dz);
-            if (dist < 16) continue; // skip chunks we're standing in
+            if (dist < 16) continue;
 
-            // Weight by score, normalize by distance
             double weight = score / Math.max(dist, 1);
             sumDx += dx * weight;
             sumDz += dz * weight;
@@ -341,45 +522,21 @@ public class BaseFinder {
     }
 
     // ==========================================
-    // BLOCK SCORING — score a chunk for player-made blocks
+    // BLOCK SCORING
     // ==========================================
-
-    private int scoreChunk(LevelChunk chunk) {
-        int score = 0;
-
-        for (LevelChunkSection section : chunk.getSections()) {
-            if (section == null || section.hasOnlyAir()) continue;
-
-            for (int x = 0; x < 16; x++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int y = 0; y < 16; y++) {
-                        BlockState state = section.getStates().get(x, y, z);
-                        score += getBlockScore(state);
-                    }
-                }
-            }
-        }
-
-        return score;
-    }
 
     private int getBlockScore(BlockState state) {
         Block block = state.getBlock();
 
-        // Fast lookup from pre-built map
         Integer s = SCORES.get(block);
         if (s != null) return s;
 
-        // Check by registry name for variant blocks
-        // ONLY guaranteed player-placed variants — no beds/signs/doors (villages)
         try {
             String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
-            if (path.contains("shulker_box")) return 40;  // NEVER generated naturally
-            if (path.contains("glazed_terracotta")) return 8; // never generated
-            if (path.contains("_banner")) return 5;  // rarely in structures
-            if (path.contains("_candle")) return 3;  // never generated
-            // Beds, signs, doors, buttons, pressure plates, trapdoors, fence gates,
-            // carpets → all appear in villages/structures → SCORE 0
+            if (path.contains("shulker_box")) return 40;
+            if (path.contains("glazed_terracotta")) return 8;
+            if (path.contains("_banner")) return 5;
+            if (path.contains("_candle")) return 3;
         } catch (Exception ignored) {}
 
         return 0;
@@ -395,9 +552,13 @@ public class BaseFinder {
         chunkScores.clear();
         blockUpdates.clear();
         topResults.clear();
+        spawnerPositions.clear();
+        spawnersByChunk.clear();
+        lightChanges.clear();
+        lightChangeTimestamps.clear();
+        playerFinds.clear();
         trailLength = 0;
         lastPos = null;
-        totalBlockScore = 0;
     }
 
     // ==========================================
@@ -405,30 +566,32 @@ public class BaseFinder {
     // ==========================================
 
     public List<ChunkResult> getTopResults() { return topResults; }
+    public List<PlayerFind> getPlayerFinds() { return playerFinds; }
     public int getNewChunkCount() { return newChunks.size(); }
     public int getOldChunkCount() { return allSeen.size() - newChunks.size(); }
     public int getTotalScanned() { return allSeen.size(); }
     public double getTrailAngle() { return trailAngle; }
     public int getTrailLength() { return trailLength; }
+    public int getSpawnerCount() { return spawnerPositions.size(); }
+    public int getSpawnerChunkCount() { return spawnersByChunk.size(); }
 
     public boolean isNewChunk(int cx, int cz) {
         return newChunks.contains(chunkKey(cx, cz));
     }
 
     // ==========================================
-    // DIRECTION HELPER
+    // DIRECTION HELPERS
     // ==========================================
 
     public static String directionArrow(double angle) {
-        // angle in degrees: 0=East, 90=South, 180=West, -90=North
-        if (angle >= -22.5 && angle < 22.5)   return "\u2192";   // → E
-        if (angle >= 22.5 && angle < 67.5)    return "\u2198";   // ↘ SE
-        if (angle >= 67.5 && angle < 112.5)   return "\u2193";   // ↓ S
-        if (angle >= 112.5 && angle < 157.5)  return "\u2199";   // ↙ SW
-        if (angle >= 157.5 || angle < -157.5) return "\u2190";   // ← W
-        if (angle >= -157.5 && angle < -112.5) return "\u2196";  // ↖ NW
-        if (angle >= -112.5 && angle < -67.5) return "\u2191";   // ↑ N
-        if (angle >= -67.5 && angle < -22.5)  return "\u2197";   // ↗ NE
+        if (angle >= -22.5 && angle < 22.5)   return "\u2192";
+        if (angle >= 22.5 && angle < 67.5)    return "\u2198";
+        if (angle >= 67.5 && angle < 112.5)   return "\u2193";
+        if (angle >= 112.5 && angle < 157.5)  return "\u2199";
+        if (angle >= 157.5 || angle < -157.5) return "\u2190";
+        if (angle >= -157.5 && angle < -112.5) return "\u2196";
+        if (angle >= -112.5 && angle < -67.5) return "\u2191";
+        if (angle >= -67.5 && angle < -22.5)  return "\u2197";
         return "?";
     }
 
@@ -445,7 +608,7 @@ public class BaseFinder {
     }
 
     // ==========================================
-    // RESULT RECORD
+    // RESULT RECORDS
     // ==========================================
 
     public static class ChunkResult {
@@ -455,9 +618,12 @@ public class BaseFinder {
         public final boolean isNew;
         public final int updates;
         public final int blockScore;
+        public final int spawnerCount;
+        public final int lightChanges;
 
         public ChunkResult(int cx, int cz, double score, double distance,
-                           boolean isNew, int updates, int blockScore) {
+                           boolean isNew, int updates, int blockScore,
+                           int spawnerCount, int lightChanges) {
             this.cx = cx;
             this.cz = cz;
             this.score = score;
@@ -465,9 +631,42 @@ public class BaseFinder {
             this.isNew = isNew;
             this.updates = updates;
             this.blockScore = blockScore;
+            this.spawnerCount = spawnerCount;
+            this.lightChanges = lightChanges;
         }
 
         public int blockX() { return cx * 16 + 8; }
         public int blockZ() { return cz * 16 + 8; }
+    }
+
+    /**
+     * Player Find result — like Specter's "Find 1: most likely within 3x3 chunks around X, Z (98%)"
+     */
+    public static class PlayerFind {
+        public final int findNumber;
+        public final int cx, cz;
+        public final int blockX, blockZ;
+        public final double distance;
+        public final int confidence; // 0-99%
+        public final double score;
+        public final boolean hasSpawners;
+        public final boolean hasBlocks;
+        public final boolean hasLightActivity;
+
+        public PlayerFind(int findNumber, int cx, int cz, int blockX, int blockZ,
+                          double distance, int confidence, double score,
+                          boolean hasSpawners, boolean hasBlocks, boolean hasLightActivity) {
+            this.findNumber = findNumber;
+            this.cx = cx;
+            this.cz = cz;
+            this.blockX = blockX;
+            this.blockZ = blockZ;
+            this.distance = distance;
+            this.confidence = confidence;
+            this.score = score;
+            this.hasSpawners = hasSpawners;
+            this.hasBlocks = hasBlocks;
+            this.hasLightActivity = hasLightActivity;
+        }
     }
 }

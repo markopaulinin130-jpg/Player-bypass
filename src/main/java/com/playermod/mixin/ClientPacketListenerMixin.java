@@ -5,6 +5,7 @@ import com.playermod.scanner.BaseFinder;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -13,9 +14,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Intercepts block update packets for:
- * 1. NewChunks fluid-flow detection (non-source fluid at chunk boundaries = new chunk)
- * 2. Activity tracking (block updates per chunk)
+ * Intercepts packets for:
+ * 1. Block updates — NewChunks, activity, spawner detection
+ * 2. Light updates — player detection (torches, redstone = light changes)
  */
 @Mixin(ClientPacketListener.class)
 public class ClientPacketListenerMixin {
@@ -35,6 +36,19 @@ public class ClientPacketListenerMixin {
             packet.runUpdates((BlockPos pos, BlockState state) -> {
                 BaseFinder.getInstance().onBlockUpdate(pos, state);
             });
+        } catch (Exception ignored) {}
+    }
+
+    @Inject(method = "handleLightUpdatePacket", at = @At("TAIL"), require = 0)
+    private void playermod$onLightUpdate(ClientboundLightUpdatePacket packet, CallbackInfo ci) {
+        if (!PlayerMod.enabled) return;
+        try {
+            // Light updates contain sky and block light changes
+            // Block light changes are caused by players (placing/breaking torches, redstone, etc.)
+            var lightData = packet.getLightData();
+            boolean hasBlockChanges = !lightData.getBlockYMask().isEmpty();
+            boolean hasSkyChanges = !lightData.getSkyYMask().isEmpty();
+            BaseFinder.getInstance().onLightUpdate(packet.getX(), packet.getZ(), hasSkyChanges, hasBlockChanges);
         } catch (Exception ignored) {}
     }
 }

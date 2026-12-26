@@ -17,14 +17,17 @@ import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
 
 /**
- * PlayerBypass v12 — BaseFinder edition.
+ * PlayerFinder v13 — Specter-style player detection.
  *
- * Real base finding using:
- * - NewChunks (fluid-flow detection at chunk boundaries)
- * - Block Scoring (player-made blocks per chunk)
- * - Activity Tracking (block updates per chunk)
- * - Trail Detection (old chunk cluster direction)
+ * Full detection engine:
+ * - Spawner Finder — scans all loaded chunks for mob spawners
+ * - NewChunks — fluid-flow detection at chunk boundaries
+ * - Block Scoring — player-only blocks per chunk
+ * - Light Change Detection — detects player activity via light updates
+ * - Player Finder — combines signals with confidence % like Specter
+ * - Trail Detection — old chunk cluster direction
  *
+ * DonutSMP seed: 6608149111735331168
  * + DonutSMP anti-cheat bypass (sign translation MC-265322)
  *
  * Controls:
@@ -74,11 +77,11 @@ public class PlayerMod implements ClientModInitializer {
                 enabled = !enabled;
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7e[BaseFinder] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
+                        Component.literal("\u00a7d[PlayerFinder] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
                     );
                     if (enabled) {
                         client.player.sendSystemMessage(
-                            Component.literal("\u00a77Scanning chunks... fly around to detect old trails")
+                            Component.literal("\u00a77Scanning spawners, light changes, player blocks...")
                         );
                     }
                 }
@@ -89,7 +92,7 @@ public class PlayerMod implements ClientModInitializer {
                 finder.resetAll();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7e[BaseFinder] \u00a7fCleared all data")
+                        Component.literal("\u00a7d[PlayerFinder] \u00a7fCleared all data")
                     );
                 }
             }

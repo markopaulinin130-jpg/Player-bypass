@@ -2,23 +2,24 @@ package com.playermod.render;
 
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BaseFinder.ChunkResult;
+import com.playermod.scanner.BaseFinder.PlayerFind;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 import java.util.List;
 
 /**
- * BaseFinderHUD v12 — Clean, useful display.
+ * BaseFinderHUD v13 — Specter-style player finder display.
  *
  * Shows:
- * - Status bar: chunks scanned, old vs new ratio
- * - Trail direction: compass arrow pointing toward old chunk clusters
- * - Top 5 results: ranked by score with distance, arrow, breakdown
- * - Color coded: green=base likely, yellow=activity, gray=new chunk
+ * - Spawner count (like Specter's "1.1k spawners found")
+ * - Player Finder results with confidence % (like Specter's "Find 1: most likely within 3x3 chunks around X, Z (98%)")
+ * - Trail direction compass
+ * - Top targets with breakdown
  */
 public class BaseFinderHUD {
 
-    // ARGB colors (MC 26.3 requires alpha channel)
+    // ARGB colors
     private static final int WHITE    = 0xFFFFFFFF;
     private static final int GRAY     = 0xFFAAAAAA;
     private static final int GREEN    = 0xFF55FF55;
@@ -26,8 +27,11 @@ public class BaseFinderHUD {
     private static final int ORANGE   = 0xFFFFAA00;
     private static final int RED      = 0xFFFF5555;
     private static final int CYAN     = 0xFF55FFFF;
-    private static final int BG       = 0xAA000000; // semi-transparent black
+    private static final int MAGENTA  = 0xFFFF55FF;
+    private static final int PINK     = 0xFFFF88CC;
+    private static final int BG       = 0xAA000000;
     private static final int BG_ENTRY = 0x66000000;
+    private static final int BG_FIND  = 0x88220044; // dark purple for player finds
 
     private final BaseFinder finder = BaseFinder.getInstance();
 
@@ -39,64 +43,96 @@ public class BaseFinderHUD {
         int x = 4;
         int y = 4;
         int lineH = 11;
+        int panelW = 210;
 
         // ===== HEADER =====
-        gfx.fill(x - 2, y - 2, x + 180, y + lineH, BG);
-        gfx.text(font, "\u00a7l\u00a7eBaseFinder \u00a7rv12", x, y, WHITE);
+        gfx.fill(x - 2, y - 2, x + panelW, y + lineH, BG);
+        gfx.text(font, "\u00a7l\u00a7dPlayerFinder \u00a7rv13", x, y, WHITE);
         y += lineH + 2;
+
+        // ===== SPAWNER COUNT (Specter-style) =====
+        int spawnerCount = finder.getSpawnerCount();
+        if (spawnerCount > 0) {
+            gfx.fill(x - 2, y - 1, x + panelW, y + lineH + 1, BG);
+            String spawnerText;
+            if (spawnerCount >= 1000) {
+                spawnerText = String.format("%.1fk spawners found", spawnerCount / 1000.0);
+            } else {
+                spawnerText = spawnerCount + " spawners found";
+            }
+            gfx.text(font, "\u00a7b" + spawnerText, x, y, CYAN);
+            y += lineH + 2;
+        }
 
         // ===== STATS BAR =====
         int total = finder.getTotalScanned();
         int oldCount = finder.getOldChunkCount();
         int newCount = finder.getNewChunkCount();
 
-        gfx.fill(x - 2, y - 1, x + 180, y + lineH * 2 + 2, BG);
-
-        String statsLine = String.format("Scanned: %d | Old: %d | New: %d", total, oldCount, newCount);
+        gfx.fill(x - 2, y - 1, x + panelW, y + lineH + 2, BG);
+        String statsLine = String.format("Chunks: %d | Old: %d | New: %d", total, oldCount, newCount);
         gfx.text(font, statsLine, x, y, GRAY);
-        y += lineH;
-
-        // Old chunk percentage bar
-        if (total > 0) {
-            int oldPct = (oldCount * 100) / total;
-            int barWidth = 140;
-            int barHeight = 6;
-            int barX = x;
-
-            // Background bar
-            gfx.fill(barX, y + 1, barX + barWidth, y + 1 + barHeight, 0xFF333333);
-
-            // Old chunk fill (green = good, more old = more player activity)
-            int fillW = (oldCount * barWidth) / total;
-            int barColor = oldPct > 60 ? GREEN : oldPct > 30 ? YELLOW : RED;
-            gfx.fill(barX, y + 1, barX + fillW, y + 1 + barHeight, barColor);
-
-            gfx.text(font, oldPct + "% old", barX + barWidth + 4, y, barColor);
-        }
         y += lineH + 4;
+
+        // ===== PLAYER FINDER RESULTS (Specter-style) =====
+        List<PlayerFind> finds = finder.getPlayerFinds();
+        if (!finds.isEmpty()) {
+            gfx.fill(x - 2, y - 1, x + panelW, y + lineH + 1, BG);
+            gfx.text(font, "\u00a7l\u00a7dPLAYER FINDER:", x, y, MAGENTA);
+            y += lineH + 2;
+
+            for (PlayerFind f : finds) {
+                if (f.findNumber > 3) break; // show top 3
+
+                gfx.fill(x - 2, y - 1, x + panelW, y + lineH * 2 + 3, BG_FIND);
+
+                // Direction arrow
+                double dx = f.blockX - mc.player.getX();
+                double dz = f.blockZ - mc.player.getZ();
+                double angle = Math.atan2(dz, dx) * 180 / Math.PI;
+                String arrow = BaseFinder.directionArrow(angle);
+
+                // "Find 1: most likely within 3x3 chunks around X, Z (98%)"
+                int confColor = f.confidence >= 70 ? GREEN : f.confidence >= 40 ? YELLOW : ORANGE;
+
+                String line1 = String.format("Find %d: %s %dm (%d%%)",
+                    f.findNumber, arrow, (int) f.distance, f.confidence);
+                gfx.text(font, line1, x, y, confColor);
+                y += lineH;
+
+                // "  around X, Z — spawners/blocks/light"
+                StringBuilder details = new StringBuilder();
+                details.append(String.format("  [%d, %d]", f.blockX, f.blockZ));
+                if (f.hasSpawners) details.append(" \u00a7bSPWN");
+                if (f.hasBlocks) details.append(" \u00a7aBLK");
+                if (f.hasLightActivity) details.append(" \u00a7eLIGHT");
+                gfx.text(font, details.toString(), x, y, GRAY);
+                y += lineH + 3;
+            }
+            y += 2;
+        }
 
         // ===== TRAIL DIRECTION =====
         int trailLen = finder.getTrailLength();
         if (trailLen > 0) {
-            gfx.fill(x - 2, y - 1, x + 180, y + lineH + 1, BG);
-            double angle = finder.getTrailAngle();
-            String arrow = BaseFinder.directionArrow(angle);
-            String dir = BaseFinder.directionName(angle);
-            String trailText = String.format("Trail: %s %s (%d chunks)", arrow, dir, trailLen);
-            gfx.text(font, trailText, x, y, CYAN);
+            gfx.fill(x - 2, y - 1, x + panelW, y + lineH + 1, BG);
+            double tAngle = finder.getTrailAngle();
+            String tArrow = BaseFinder.directionArrow(tAngle);
+            String dir = BaseFinder.directionName(tAngle);
+            gfx.text(font, String.format("Trail: %s %s (%d chunks)", tArrow, dir, trailLen), x, y, CYAN);
             y += lineH + 4;
         }
 
-        // ===== TOP RESULTS =====
+        // ===== TOP TARGETS =====
         List<ChunkResult> results = finder.getTopResults();
         if (results.isEmpty()) {
-            gfx.fill(x - 2, y - 1, x + 180, y + lineH + 1, BG);
-            gfx.text(font, "No targets yet — fly around to scan", x, y, GRAY);
+            gfx.fill(x - 2, y - 1, x + panelW, y + lineH + 1, BG);
+            gfx.text(font, "Scanning... fly around to detect", x, y, GRAY);
             return;
         }
 
-        gfx.fill(x - 2, y - 1, x + 180, y + lineH + 1, BG);
-        gfx.text(font, "\u00a7lTOP TARGETS:", x, y, WHITE);
+        gfx.fill(x - 2, y - 1, x + panelW, y + lineH + 1, BG);
+        gfx.text(font, "\u00a7lTARGETS:", x, y, WHITE);
         y += lineH + 2;
 
         double px = mc.player.getX();
@@ -104,37 +140,34 @@ public class BaseFinderHUD {
 
         int shown = 0;
         for (ChunkResult r : results) {
-            if (shown >= 8) break;
+            if (shown >= 6) break;
 
-            // Direction from player to target
-            double dx = r.blockX() - px;
-            double dz = r.blockZ() - pz;
-            double angle = Math.atan2(dz, dx) * 180 / Math.PI;
-            String arrow = BaseFinder.directionArrow(angle);
+            double rdx = r.blockX() - px;
+            double rdz = r.blockZ() - pz;
+            double rAngle = Math.atan2(rdz, rdx) * 180 / Math.PI;
+            String rArrow = BaseFinder.directionArrow(rAngle);
 
-            // Color based on score
             int color;
-            if (r.score >= 30) color = GREEN;
-            else if (r.score >= 15) color = YELLOW;
-            else if (r.score >= 8) color = ORANGE;
-            else color = GRAY;
+            String label;
+            if (r.score >= 50) { color = GREEN; label = "\u00a7aBASE"; }
+            else if (r.score >= 25) { color = YELLOW; label = "\u00a7ePLAYER"; }
+            else if (r.score >= 10) { color = ORANGE; label = "\u00a76maybe"; }
+            else { color = GRAY; label = "\u00a77weak"; }
 
-            // Entry background
-            gfx.fill(x - 2, y - 1, x + 180, y + lineH * 2 + 2, BG_ENTRY);
+            gfx.fill(x - 2, y - 1, x + panelW, y + lineH + 1, BG_ENTRY);
 
-            // Line 1: rank, coords, arrow, distance
-            String line1 = String.format("%d. [%d, %d] %s %dm",
-                shown + 1, r.blockX(), r.blockZ(), arrow, (int) r.distance);
-            gfx.text(font, line1, x, y, color);
-            y += lineH;
+            // Build info tags
+            StringBuilder tags = new StringBuilder();
+            if (r.spawnerCount > 0) tags.append(" \u00a7bS:" + r.spawnerCount);
+            if (r.lightChanges > 0) tags.append(" \u00a7eL:" + r.lightChanges);
+            if (r.isNew) tags.append(" \u00a7cNEW");
 
-            // Line 2: score breakdown — confidence label
-            String conf = r.score >= 30 ? "\u00a7aBASE?" : r.score >= 15 ? "\u00a7ePLAYER" : "\u00a77maybe";
-            String line2 = String.format("   %s \u00a77Score:%.0f%s",
-                conf, r.score,
-                r.isNew ? " \u00a7cNEW" : "");
-            gfx.text(font, line2, x, y, GRAY);
-            y += lineH + 2;
+            String line = String.format("%s [%d,%d] %s %dm %s%s",
+                label, r.blockX(), r.blockZ(), rArrow, (int) r.distance,
+                "\u00a77S:" + String.format("%.0f", r.score),
+                tags);
+            gfx.text(font, line, x, y, color);
+            y += lineH + 1;
 
             shown++;
         }
