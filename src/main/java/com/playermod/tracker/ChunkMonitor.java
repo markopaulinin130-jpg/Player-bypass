@@ -34,8 +34,8 @@ public class ChunkMonitor {
     private static final int BURST_THRESHOLD = 3;           // 3+ suspicious in 10 ticks = burst (RTP)
     private static final int BURST_WINDOW_TICKS = 10;
     private static final int BURST_COOLDOWN_TICKS = 100;    // 5 sec cooldown after burst
-    private static final int MIN_PERSIST_TICKS = 200;       // 10 sec minimum — real base = chunk stays loaded
-    private static final int CONFIRM_DELAY_TICKS = 60;      // 3 sec before chunk counts as suspicious
+    private static final int MIN_PERSIST_TICKS = 400;       // 20 sec minimum — real base = chunk stays loaded LONG
+    private static final int CONFIRM_DELAY_TICKS = 100;     // 5 sec before chunk counts as suspicious
     private static final int MOVEMENT_CHECK_TICKS = 200;
     private static final int MAX_STALE_TICKS = 6000;
 

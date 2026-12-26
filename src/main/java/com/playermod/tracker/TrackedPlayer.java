@@ -48,6 +48,14 @@ public class TrackedPlayer {
     private String suggestedDirName = "";
     private int suggestedWalkDist = 48;
 
+    // Stationarity tracking — a player at a base doesn't move
+    private final List<Vec3> positionHistory = new ArrayList<>();
+    private long lastPositionRecordTick = 0;
+    private boolean stationary = false;
+    private static final int POSITION_RECORD_INTERVAL = 100; // Record every 5 sec
+    private static final int STATIONARY_SAMPLES = 4;          // Need 4 samples (20 sec)
+    private static final double STATIONARY_THRESHOLD = 48.0;  // Max movement in blocks
+
     // Signal counts for multi-signal fusion
     private int chunkSignals = 0;
     private int soundSignals = 0;
@@ -70,6 +78,14 @@ public class TrackedPlayer {
     public void updateChunks(Set<ChunkPos> newSuspicious, long tick) {
         lastUpdateTick = tick;
         chunkSignals++;
+
+        // Track position history for stationarity
+        if (tick - lastPositionRecordTick >= POSITION_RECORD_INTERVAL && estimatedPos != null) {
+            positionHistory.add(estimatedPos);
+            lastPositionRecordTick = tick;
+            if (positionHistory.size() > 20) positionHistory.remove(0);
+            updateStationarity();
+        }
 
         // Add weight to chunks we see again (confirmation)
         for (ChunkPos cp : newSuspicious) {
@@ -404,6 +420,33 @@ public class TrackedPlayer {
             if (Math.abs(e.x() - cp.x()) <= 3 && Math.abs(e.z() - cp.z()) <= 3) return true;
         return false;
     }
+
+    /**
+     * Check if the detected player is stationary (at a base).
+     * A stationary player's estimated position doesn't move much over time.
+     */
+    private void updateStationarity() {
+        if (positionHistory.size() < STATIONARY_SAMPLES) {
+            stationary = false;
+            return;
+        }
+
+        // Check last N positions — if they're all close together, player is stationary
+        int start = positionHistory.size() - STATIONARY_SAMPLES;
+        Vec3 first = positionHistory.get(start);
+        double maxDrift = 0;
+        for (int i = start + 1; i < positionHistory.size(); i++) {
+            Vec3 p = positionHistory.get(i);
+            double drift = Math.sqrt((p.x - first.x) * (p.x - first.x) +
+                                      (p.z - first.z) * (p.z - first.z));
+            maxDrift = Math.max(maxDrift, drift);
+        }
+
+        // If all recent positions are within STATIONARY_THRESHOLD blocks, player is at a base
+        stationary = maxDrift <= STATIONARY_THRESHOLD;
+    }
+
+    public boolean isStationary() { return stationary; }
 
     public String formatTime(long currentTick) {
         long s = (currentTick - firstDetectedTick) / 20;
