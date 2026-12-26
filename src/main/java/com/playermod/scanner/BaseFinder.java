@@ -66,13 +66,13 @@ public class BaseFinder {
     private int bypassConfidence = 0;
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
-    private static final int SCAN_TIMEOUT_TICKS = 100; // 5 seconds (was 10)
-    private static final int NOTHING_DISPLAY_TICKS = 80; // 4 sec display
-    private static final double PINPOINT_RADIUS = 28.0; // < 2 chunks = pinpointed
-    private static final double NARROW_RADIUS = 80.0;   // 5 chunks = narrowing
-    private static final int TOP_N_CHUNKS = 5; // Only top 5 for centroid (tighter)
-    private static final double CLUSTER_RADIUS = 64.0; // DBSCAN cluster radius (4 chunks)
-    private static final int CLUSTER_MIN_POINTS = 2; // Min chunks to form a cluster
+    private static final int SCAN_TIMEOUT_TICKS = 60; // 3 seconds — ultra fast scan
+    private static final int NOTHING_DISPLAY_TICKS = 40; // 2 sec display — faster RTP cycle
+    private static final double PINPOINT_RADIUS = 36.0; // ~2 chunks = pinpointed (easier threshold)
+    private static final double NARROW_RADIUS = 96.0;   // 6 chunks = narrowing (triggers earlier)
+    private static final int TOP_N_CHUNKS = 4; // Only top 4 for centroid (even tighter)
+    private static final double CLUSTER_RADIUS = 80.0; // DBSCAN cluster radius (5 chunks — catches bigger bases)
+    private static final int CLUSTER_MIN_POINTS = 1; // Single strong chunk can be a cluster (solo player)
 
     // === INHABITED TIME ===
     private final Map<Long, Long> inhabitedChunks = new ConcurrentHashMap<>();
@@ -247,6 +247,12 @@ public class BaseFinder {
 
         allSeen.add(key);
 
+        // === INSTANT BYPASS: If we see beacon/conduit/shulker, skip scan timer ===
+        // This cuts detection time from 3s to INSTANT on strong signals
+        if (bypassState == BypassState.SCANNING || bypassState == BypassState.NOTHING) {
+            checkInstantBypass(chunk, key);
+        }
+
         // === INHABITED TIME CHECK ===
         try {
             long inhabited = chunk.getInhabitedTime();
@@ -290,6 +296,67 @@ public class BaseFinder {
             if (spawnerCount > 0) spawnersByChunk.put(key, spawnerCount);
             if (containerCount > 0) containersByChunk.put(key, containerCount);
             if (redstoneCount > 0) redstoneByChunk.put(key, redstoneCount);
+        }
+    }
+
+    // ==========================================
+    // INSTANT BYPASS — skip scan timer for guaranteed signals
+    // ==========================================
+
+    private void checkInstantBypass(LevelChunk chunk, long key) {
+        int cx = chunk.getPos().x();
+        int cz = chunk.getPos().z();
+
+        boolean hasGuaranteed = false;
+        for (LevelChunkSection section : chunk.getSections()) {
+            if (section == null || section.hasOnlyAir()) continue;
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int y = 0; y < 16; y++) {
+                        Block block = section.getStates().get(x, y, z).getBlock();
+                        // Guaranteed player blocks — NEVER in structures
+                        if (block == Blocks.BEACON || block == Blocks.CONDUIT ||
+                            block == Blocks.LODESTONE || block == Blocks.RESPAWN_ANCHOR ||
+                            block == Blocks.ENDER_CHEST) {
+                            hasGuaranteed = true;
+                            break;
+                        }
+                        // Shulker box check
+                        try {
+                            String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
+                            if (path.contains("shulker_box")) {
+                                hasGuaranteed = true;
+                                break;
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    if (hasGuaranteed) break;
+                }
+                if (hasGuaranteed) break;
+            }
+            if (hasGuaranteed) break;
+        }
+
+        if (hasGuaranteed) {
+            // INSTANT DETECT — no waiting for scan timer
+            bypassState = BypassState.BYPASS_DETECTED;
+            bypassCentroidX = cx * 16 + 8;
+            bypassCentroidZ = cz * 16 + 8;
+            bypassSpreadRadius = 16;
+            bypassConfidence = 85;
+
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                mc.player.sendSystemMessage(
+                    net.minecraft.network.chat.Component.literal(
+                        "\u00a7a[Bypass] \u00a7fINSTANT DETECT! Guaranteed player block found!")
+                );
+                try {
+                    mc.player.playSound(
+                        net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(),
+                        1.0F, 2.5F);
+                } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -397,7 +464,7 @@ public class BaseFinder {
         }
         lastPos = currentPos;
 
-        if (tickCount % 20 == 0) {
+        if (tickCount % 10 == 0) { // Update every 0.5s instead of 1s — 2x faster detection
             updateResults(currentPos);
             updatePlayerFinds(currentPos);
             updateBypassState(mc, currentPos);
@@ -524,7 +591,7 @@ public class BaseFinder {
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                if (strongChunks > 0 && maxSignal >= 25) {
+                if (strongChunks > 0 && maxSignal >= 18) { // Lower threshold — detect faster
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -541,7 +608,7 @@ public class BaseFinder {
                                 1.0F, 2.0F);
                         } catch (Exception ignored) {}
                     }
-                } else if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS / 20) {
+                } else if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS / 10) { // Match 0.5s tick rate
                     bypassState = BypassState.NOTHING;
                     nothingDisplayTicks = NOTHING_DISPLAY_TICKS;
                 }
@@ -561,7 +628,7 @@ public class BaseFinder {
                 bypassSpreadRadius = computeSpread(clusterEntries, bypassCentroidX, bypassCentroidZ);
                 bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius, bestCluster.size());
 
-                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 60) {
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 50) { // Lower conf for faster pinpoint
                     if (bypassState != BypassState.PINPOINTED) {
                         bypassState = BypassState.PINPOINTED;
                         if (mc.player != null) {
@@ -593,7 +660,7 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                if (strongChunks > 0 && maxSignal >= 25) {
+                if (strongChunks > 0 && maxSignal >= 18) { // Match lower threshold
                     bypassState = BypassState.BYPASS_DETECTED;
                     if (totalWeight > 0) {
                         bypassCentroidX = weightedX / totalWeight;
@@ -616,7 +683,7 @@ public class BaseFinder {
 
         for (Long key : signals.keySet()) {
             if (visited.contains(key)) continue;
-            if (signals.getOrDefault(key, 0.0) < 15) continue;
+            if (signals.getOrDefault(key, 0.0) < 10) continue; // Lower cluster entry threshold
 
             // Find neighbors within CLUSTER_RADIUS
             List<Long> neighbors = getNeighbors(key, signals);
@@ -635,7 +702,7 @@ public class BaseFinder {
         if (clusters.isEmpty()) {
             List<Long> fallback = new ArrayList<>();
             for (Map.Entry<Long, Double> entry : signals.entrySet()) {
-                if (entry.getValue() >= 15) fallback.add(entry.getKey());
+                if (entry.getValue() >= 10) fallback.add(entry.getKey());
             }
             if (!fallback.isEmpty()) clusters.add(fallback);
         }
@@ -733,13 +800,13 @@ public class BaseFinder {
             }
         }
 
-        // 5. CONTAINERS — strong player signal (Specter misses these!)
+        // 5. CONTAINERS — STRONGEST player signal (Specter misses these!)
         for (Map.Entry<Long, Integer> entry : containersByChunk.entrySet()) {
             long key = entry.getKey();
             int count = entry.getValue();
             if (count >= 1) {
-                // Even 1 chest underground = player
-                signals.merge(key, count * 20.0, Double::sum);
+                // Even 1 chest underground = player — INSTANT DETECT
+                signals.merge(key, count * 30.0, Double::sum);
             }
         }
 
@@ -747,9 +814,8 @@ public class BaseFinder {
         for (Map.Entry<Long, Integer> entry : redstoneByChunk.entrySet()) {
             long key = entry.getKey();
             int count = entry.getValue();
-            if (count >= 5) {
-                // 5+ redstone components = likely farm
-                signals.merge(key, count * 8.0, Double::sum);
+            if (count >= 3) { // 3+ redstone = likely farm (was 5)
+                signals.merge(key, count * 10.0, Double::sum);
             }
         }
 
