@@ -17,7 +17,7 @@ public class PlayerTracker {
     private static final int TRIANGULATE_INTERVAL = 40;
     private static final int CLUSTER_MERGE_DIST = 3;
     private static final int MIN_CLUSTER_SIZE = 3;          // Need 3+ chunks clustered
-    private static final int MIN_PERSIST_BEFORE_TRACK = 400; // 20 sec before TrackedPlayer (was 10)
+    private static final int MIN_PERSIST_BEFORE_TRACK = 200; // 10 sec before TrackedPlayer
     private static final int MAX_TRACKED = 1;
     private static final int SELF_IGNORE_RADIUS = 3;
     private static final int MAX_DETECT_RANGE = 12;
@@ -266,16 +266,16 @@ public class PlayerTracker {
             // Must persist for 20 sec
             if (age < MIN_PERSIST_BEFORE_TRACK) continue;
 
-            // Must have been seen 25+ times (was 15 — stricter now)
-            if (pd.seenCount < 25) {
+            // Must have been seen 8+ times
+            if (pd.seenCount < 8) {
                 if (age > MIN_PERSIST_BEFORE_TRACK * 5) {
                     it.remove();
                 }
                 continue;
             }
 
-            // Must have had LIVE activity at least 5 times
-            if (pd.liveSeenCount < 5) {
+            // Must have had LIVE activity at least 2 times
+            if (pd.liveSeenCount < 2) {
                 if (age > MIN_PERSIST_BEFORE_TRACK * 10) it.remove();
                 continue;
             }

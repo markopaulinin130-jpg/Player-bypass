@@ -35,14 +35,14 @@ public class ChunkMonitor {
     // === LIVE ACTIVITY TRACKING ===
     private final LinkedList<ActivityEvent> activityLog = new LinkedList<>();
     private static final int ACTIVITY_WINDOW = 600;        // 30 sec window
-    private static final int MIN_ACTIVITY_FOR_LIVE = 10;   // Need 10+ events (ULTRA STRICT)
-    private static final int ACTIVITY_RADIUS = 3;          // Events within 3 chunks (tighter)
+    private static final int MIN_ACTIVITY_FOR_LIVE = 4;    // 4+ events = player loading chunks
+    private static final int ACTIVITY_RADIUS = 3;          // Events within 3 chunks
     private static final int MAX_DETECT_RANGE = 12;        // HARD CAP
 
     // === BREATHING DETECTION ===
     private final LinkedList<BreathEvent> breathLog = new LinkedList<>();
     private static final int BREATH_WINDOW = 400;          // 20 sec window
-    private static final int MIN_BREATHS_FOR_CONFIRM = 4;  // 4+ breaths required (stricter)
+    private static final int MIN_BREATHS_FOR_CONFIRM = 2;  // 2+ breaths = confirmed
 
     // === MOVEMENT TRACKING ===
     // Real players shift position over time — static chunks = server artifact
@@ -58,11 +58,11 @@ public class ChunkMonitor {
     private int debugLiveActivity = 0;
 
     // Strict thresholds
-    private static final int BURST_THRESHOLD = 2;          // 2+ at once = fake (stricter!)
-    private static final int BURST_WINDOW_TICKS = 5;       // Tighter window (0.25 sec)
-    private static final int BURST_COOLDOWN_TICKS = 200;   // 10 sec cooldown after burst (longer!)
-    private static final int MIN_PERSIST_TICKS = 600;      // 30 sec persistence required (was 20)
-    private static final int CONFIRM_DELAY_TICKS = 200;    // 10 sec before even considering (was 5)
+    private static final int BURST_THRESHOLD = 4;          // 4+ at once = fake RTP burst
+    private static final int BURST_WINDOW_TICKS = 5;       // 0.25 sec window
+    private static final int BURST_COOLDOWN_TICKS = 100;   // 5 sec cooldown after burst
+    private static final int MIN_PERSIST_TICKS = 200;      // 10 sec persistence
+    private static final int CONFIRM_DELAY_TICKS = 60;     // 3 sec before considering
     private static final int MAX_STALE_TICKS = 6000;
 
     public void init() {
@@ -264,8 +264,8 @@ public class ChunkMonitor {
     public boolean isLiveNear(ChunkPos center, long currentTick) {
         int activity = getActivityLevel(center, currentTick);
         int breaths = getBreathCount(center, currentTick);
-        // BOTH required — activity alone = server chunk management, breaths alone = random unloads
-        return activity >= MIN_ACTIVITY_FOR_LIVE && breaths >= MIN_BREATHS_FOR_CONFIRM;
+        // Activity OR breathing — either is enough signal
+        return activity >= MIN_ACTIVITY_FOR_LIVE || breaths >= MIN_BREATHS_FOR_CONFIRM;
     }
 
     public Set<ChunkPos> scanLoadedChunks(Minecraft mc) {
