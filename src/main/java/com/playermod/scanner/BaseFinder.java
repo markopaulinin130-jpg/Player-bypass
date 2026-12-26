@@ -142,16 +142,16 @@ public class BaseFinder {
     // === LIGHT CHANGE DETECTION ===
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
     private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
-    private static final int LIGHT_WINDOW_MS = 10000; // 10s window
-    private static final int RAPID_LIGHT_THRESHOLD = 3; // Need 3+ light changes = real activity
+    private static final int LIGHT_WINDOW_MS = 15000; // 15s window (more time to detect)
+    private static final int RAPID_LIGHT_THRESHOLD = 2; // 2+ light changes = activity
 
     // === PLAYER MOVEMENT DETECTION ===
     // Track block update positions over time to detect MOVING signal centers
     // Moving center = LIVE PLAYER (not static base)
     private final List<TimedUpdate> recentUpdates = new CopyOnWriteArrayList<>();
-    private static final int MOVEMENT_WINDOW_MS = 15000; // 15 second window
-    private static final int MOVEMENT_SLOTS = 3; // Split window into 3 time slots
-    private static final double MOVEMENT_THRESHOLD = 8.0; // 8+ blocks center shift = movement
+    private static final int MOVEMENT_WINDOW_MS = 30000; // 30 second window (was 15, too short)
+    private static final int MOVEMENT_SLOTS = 5; // Split window into 5 time slots (was 3)
+    private static final double MOVEMENT_THRESHOLD = 3.0; // 3+ blocks center shift = movement (was 8, too strict)
     private boolean playerMovementDetected = false;
     private double movementSpeed = 0; // blocks per second
     private double movementAngle = 0; // direction player is moving
@@ -1031,21 +1031,20 @@ public class BaseFinder {
             hasLiveSignal = true;
         }
 
-        // TIER 2: Many non-environmental block updates in cluster chunks
+        // TIER 2: Non-environmental block updates in cluster chunks
         if (!hasLiveSignal) {
             int totalPlayerUpdatesInCluster = 0;
             for (Long clKey : bestCluster) {
                 Integer pbu = playerBlockUpdates.get(clKey);
                 if (pbu != null) totalPlayerUpdatesInCluster += pbu;
             }
-            // Need 20+ REAL block updates across the cluster (not 5)
-            // Leaves, vines, gravity blocks all filtered now
-            if (totalPlayerUpdatesInCluster >= 20) {
+            // 5+ REAL block updates (environmental already filtered)
+            if (totalPlayerUpdatesInCluster >= 5) {
                 hasLiveSignal = true;
             }
         }
 
-        // TIER 3: Rapid light changes (3+ in 10 seconds) — but ONLY in cluster chunks
+        // TIER 3: Rapid light changes in cluster chunks
         if (!hasLiveSignal) {
             long liveCheckNow = System.currentTimeMillis();
             int rapidLightChunks = 0;
@@ -1056,13 +1055,18 @@ public class BaseFinder {
                     for (long t : stamps) {
                         if (t > 0 && liveCheckNow - t < LIGHT_WINDOW_MS) recentCount++;
                     }
-                    if (recentCount >= 3) rapidLightChunks++;
+                    if (recentCount >= 2) rapidLightChunks++;
                 }
             }
-            // Need rapid light in at least 2 cluster chunks
-            if (rapidLightChunks >= 2) {
+            // 1+ chunk with rapid light = live signal
+            if (rapidLightChunks >= 1) {
                 hasLiveSignal = true;
             }
+        }
+
+        // TIER 4: Sound detection (if anti-cheat allows sounds below y=0)
+        if (!hasLiveSignal && soundPlayerDetected) {
+            hasLiveSignal = true;
         }
 
         // === TRAVEL CHAMBER FILTER ===
@@ -1090,8 +1094,9 @@ public class BaseFinder {
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                // v19.2: Threshold 25→80 — stop flagging every old raided base
-                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 80 && !clusterIsTravelChamber) {
+                // v19.4: ANY significant signal = BYPASS DETECTED. Dig down and check.
+                // hasLiveSignal upgrades to PLAYER label, but detection doesn't need it
+                if (strongChunks > 0 && maxSignal >= 30 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -1110,7 +1115,7 @@ public class BaseFinder {
                                 1.0F, 2.0F);
                         } catch (Exception ignored) {}
                     }
-                } else if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS / 10) {
+                } else if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS) {
                     bypassState = BypassState.NOTHING;
                     nothingDisplayTicks = NOTHING_DISPLAY_TICKS;
                 }
@@ -1137,20 +1142,17 @@ public class BaseFinder {
                 smoothedConfidence = (int)(smoothedConfidence * (1.0 - CONFIDENCE_EMA) + rawConfidence * CONFIDENCE_EMA);
                 bypassConfidence = smoothedConfidence;
 
-                // === v19.2: PINPOINT REQUIRES HARD PROOF ===
-                // Movement = PLAYER (100%)
-                // Guaranteed blocks (beacon, conduit, lodestone) = UNRAIDED BASE
-                // Without either = only pinpoint if very high confidence
+                // === v19.4: ALWAYS PINPOINT — just dig down like everyone else ===
+                // Movement = PLAYER label, Guaranteed = UNRAIDED label, else = SIGNAL label
                 boolean clusterHasGuaranteed = false;
-                boolean clusterHasLive = playerMovementDetected; // v19.2: movement = live
+                boolean clusterHasLive = playerMovementDetected || soundPlayerDetected;
                 for (Long clKey : bestCluster) {
                     if (guaranteedPlayerChunks.contains(clKey)) clusterHasGuaranteed = true;
                 }
-                boolean canPinpoint = clusterHasLive || clusterHasGuaranteed;
 
-                // v19.2: Higher confidence needed without movement
-                int pinpointThreshold = clusterHasLive ? 50 : 70;
-                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= pinpointThreshold && canPinpoint) {
+                // v19.4: Always pinpoint when close enough — confidence 40+ is enough
+                int pinpointThreshold = clusterHasLive ? 35 : 40;
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= pinpointThreshold) {
                     if (bypassState != BypassState.PINPOINTED) {
                         bypassState = BypassState.PINPOINTED;
                         // === LOCK CENTROID ON PINPOINT ===
@@ -1206,8 +1208,8 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                // v19.2: Threshold 25→80
-                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 80 && !clusterIsTravelChamber) {
+                // v19.4: re-detect from NOTHING state — same as SCANNING
+                if (strongChunks > 0 && maxSignal >= 30 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     centroidLocked = false;
                     if (totalWeight > 0) {
@@ -1328,12 +1330,12 @@ public class BaseFinder {
             }
         }
 
-        // 1B. Block update activity — v19.1: ONLY non-farm updates count as live
+        // 1B. Block update activity — v19.4: even 2 non-environmental updates = signal
         for (Map.Entry<Long, Integer> entry : playerBlockUpdates.entrySet()) {
             long key = entry.getKey();
             int updates = entry.getValue();
-            if (updates >= 5) {
-                signals.merge(key, Math.min(updates * 5.0, 150.0), Double::sum);
+            if (updates >= 2) {
+                signals.merge(key, Math.min(updates * 8.0, 200.0), Double::sum);
             }
         }
 
@@ -1364,40 +1366,26 @@ public class BaseFinder {
         // These alone are NOT enough — they only boost live signals
         // ============================================================
 
-        // 3A. Dug check — only count if chunk ALSO has live signal or inhabited time
+        // 3A. Dug check — contributes signal (boosted if live)
         for (Map.Entry<Long, DugChecker.DugResult> entry : dugChecker.getDugResults().entrySet()) {
             long key = entry.getKey();
             DugChecker.DugResult dug = entry.getValue();
-            if (dug.dugScore >= 15) {
-                boolean hasLiveSignal = signals.containsKey(key) && signals.get(key) >= 20;
-                boolean hasInhabited = inhabitedChunks.containsKey(key);
-
-                if (hasLiveSignal || hasInhabited) {
-                    // Dug + live signal = confirmed base with player
-                    double score = dug.dugScore * 2.0;
-                    if (dug.flatFloors > 0) score += dug.flatFloors * 20;
-                    if (dug.placedBlocks > 2) score += dug.placedBlocks * 8;
-                    signals.merge(key, score, Double::sum);
-                } else {
-                    // Dug without live signal = probably old base, weak score
-                    signals.merge(key, dug.dugScore * 0.3, Double::sum);
-                }
+            if (dug.dugScore >= 10) {
+                boolean hasLiveSignal = signals.containsKey(key) && signals.get(key) >= 15;
+                double score = dug.dugScore * (hasLiveSignal ? 2.0 : 0.8);
+                if (dug.flatFloors > 0) score += dug.flatFloors * 15;
+                if (dug.placedBlocks > 2) score += dug.placedBlocks * 5;
+                signals.merge(key, score, Double::sum);
             }
         }
 
-        // 3B. Block scores — ONLY as support for live signals (very weak alone)
+        // 3B. Block scores — always contribute (boosted with live signal)
         for (Map.Entry<Long, Integer> entry : chunkScores.entrySet()) {
             long key = entry.getKey();
             int bs = entry.getValue();
-            if (bs >= 8) {
+            if (bs >= 5) {
                 boolean hasLiveSignal = signals.containsKey(key) && signals.get(key) >= 15;
-                if (hasLiveSignal) {
-                    // Blocks + live = player base, good score
-                    signals.merge(key, bs * 1.5, Double::sum);
-                } else {
-                    // Blocks alone = old base, almost ignore
-                    signals.merge(key, bs * 0.15, Double::sum);
-                }
+                signals.merge(key, bs * (hasLiveSignal ? 1.5 : 0.5), Double::sum);
             }
         }
 
