@@ -514,10 +514,17 @@ public class BaseFinder {
         int blockY = pos.getY();
 
         // === v19.2: RENDER BUBBLE ESP ===
-        // DonutSMP anti-ESP hides EVERYTHING below y=0 from surface players.
-        // The ONLY blocks you receive below y=0 are ~3 blocks around hidden players.
-        // If we get block updates of NATURAL terrain blocks below y=0 = RENDER BUBBLE = PLAYER
-        if (blockY < 0 && RENDER_BUBBLE_BLOCKS.contains(block)) {
+        // ONLY active when YOU are underground (below y=0).
+        // When on surface, server sends chunk data below y=0 during loading = NOT render bubble.
+        // When YOU are underground, anti-ESP hides everything except ~3 blocks around players.
+        // Block updates from NATURAL terrain far from you = another player's render bubble.
+        Minecraft mcEsp = Minecraft.getInstance();
+        boolean playerUnderground = mcEsp.player != null && mcEsp.player.getY() < 0;
+        if (playerUnderground && blockY < 0 && RENDER_BUBBLE_BLOCKS.contains(block)) {
+            // Skip blocks very close to us — that's OUR render bubble, not another player's
+            double distToPlayer = mcEsp.player != null ?
+                Math.sqrt(Math.pow(pos.getX() - mcEsp.player.getX(), 2) + Math.pow(pos.getZ() - mcEsp.player.getZ(), 2)) : 0;
+            if (distToPlayer < 16) return; // Skip blocks within 16 blocks of us — our own bubble
             renderBubbleHits.merge(chunkKey, 1, Integer::sum);
             
             // Track timestamps for recent detection
