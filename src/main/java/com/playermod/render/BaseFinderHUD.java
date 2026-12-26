@@ -15,7 +15,7 @@ import java.util.List;
  *
  * Renders ONLY:
  * - In-world projected labels at detection points ("Possible 1  85%  43m")
- * - Screen-edge arrows for off-screen detections
+ * - NO arrows — only shows detections that are on-screen
  * - Vertical beam lines at primary detection
  * - "fly lower" indicator when needed
  *
@@ -33,8 +33,6 @@ public class BaseFinderHUD {
     private static final int CYAN     = 0xFF55FFFF;
     private static final int BG       = 0x88000000;
     private static final int BEAM_COLOR = 0x44AACCFF;
-
-    private static final String[] COMPASS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
     private final BaseFinder finder = BaseFinder.getInstance();
 
@@ -125,7 +123,7 @@ public class BaseFinderHUD {
     /**
      * Renders a Specter-style projected label at a world position.
      * If the target is on-screen: renders floating text + vertical beam line.
-     * If off-screen: renders an arrow at the screen edge pointing toward it.
+     * If off-screen: skipped (no arrows).
      */
     private void renderProjectedLabel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
                                        Minecraft mc, Camera camera,
@@ -199,57 +197,6 @@ public class BaseFinderHUD {
             }
         }
 
-        // Off-screen or behind camera → draw edge arrow
-        double angle;
-        if (inFront) {
-            angle = Math.atan2(-viewX, viewZ);
-        } else {
-            angle = Math.atan2(viewX, -viewZ);
-        }
-
-        int centerX = screenW / 2;
-        int centerY = screenH / 2;
-        int margin = 20;
-
-        double cos = Math.cos(angle);
-        double sin = Math.sin(angle);
-
-        double halfW = centerX - margin;
-        double halfH = centerY - margin;
-
-        double edgeX, edgeY;
-        if (Math.abs(cos) * halfH > Math.abs(sin) * halfW) {
-            edgeY = sin > 0 ? margin : screenH - margin;
-            edgeX = centerX - cos * halfH / Math.abs(sin);
-        } else {
-            edgeX = cos < 0 ? screenW - margin : margin;
-            edgeY = centerY - sin * halfW / Math.abs(cos);
-        }
-
-        edgeX = Math.max(margin, Math.min(edgeX, screenW - margin));
-        edgeY = Math.max(margin, Math.min(edgeY, screenH - margin));
-
-        int ax = (int) edgeX;
-        int ay = (int) edgeY;
-
-        // Draw arrow (small filled diamond)
-        int arrowSize = 6;
-        gfx.fill(ax - arrowSize, ay - arrowSize, ax + arrowSize, ay + arrowSize, color & 0x88FFFFFF);
-        gfx.fill(ax - arrowSize + 1, ay - arrowSize + 1, ax + arrowSize - 1, ay + arrowSize - 1, color);
-
-        // Distance + compass label next to arrow
-        int dist = (int) Math.sqrt(
-            (worldX - mc.player.getX()) * (worldX - mc.player.getX()) +
-            (worldZ - mc.player.getZ()) * (worldZ - mc.player.getZ()));
-
-        double worldAngle = Math.atan2(worldX - mc.player.getX(), -(worldZ - mc.player.getZ()));
-        int compassIdx = (int) Math.round(Math.toDegrees(worldAngle) / 45.0) & 7;
-
-        String edgeLabel = String.format("%dm %s", dist, COMPASS[compassIdx]);
-        int labelX = ax + (ax < centerX ? arrowSize + 2 : -font.width(edgeLabel) - arrowSize - 2);
-        int labelY = ay - 4;
-
-        gfx.fill(labelX - 2, labelY - 1, labelX + font.width(edgeLabel) + 2, labelY + 10, BG);
-        gfx.text(font, edgeLabel, labelX, labelY, color);
+        // Off-screen or behind camera → skip (no arrows)
     }
 }
