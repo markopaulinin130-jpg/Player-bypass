@@ -43,6 +43,7 @@ public class TrackedPlayer {
     private long lastUpdateTick;
     private boolean notifiedNew = false;
     private boolean notifiedPinpoint = false;
+    private long lastLiveTick = 0;
 
     private Vec3 suggestedWalkDir = null;
     private String suggestedDirName = "";
@@ -513,6 +514,8 @@ public class TrackedPlayer {
     public int getSampleCount() { return samples.size(); }
     public int getSignalCount() { return chunkSignals + soundSignals + timingSignals + packetSignals; }
     public int getSoundSignals() { return soundSignals; }
+    public long getLastLiveTick() { return lastLiveTick; }
+    public void setLastLiveTick(long t) { lastLiveTick = t; }
 
     private static class TriangulationSample {
         final Vec3 playerPos;

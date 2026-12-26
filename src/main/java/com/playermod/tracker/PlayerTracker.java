@@ -13,14 +13,14 @@ import java.util.concurrent.ConcurrentHashMap;
 public class PlayerTracker {
 
     private static final long STALE_THRESHOLD = 12000;
-    private static final int SCAN_INTERVAL = 20;             // 1 sec scan interval
-    private static final int TRIANGULATE_INTERVAL = 40;     // 2 sec
-    private static final int CLUSTER_MERGE_DIST = 3;        // Chunks must be within 3c of each other
-    private static final int MIN_CLUSTER_SIZE = 3;          // Need 3+ chunks clustered (server loads ~3 around player)
-    private static final int MIN_PERSIST_BEFORE_TRACK = 200; // 10 sec before TrackedPlayer
-    private static final int MAX_TRACKED = 1;               // Only 1 tracked player at a time
-    private static final int SELF_IGNORE_RADIUS = 3;        // Ignore chunks within 3c of self
-    private static final int MAX_DETECT_RANGE = 12;         // HARD CAP: ignore everything beyond 12c
+    private static final int SCAN_INTERVAL = 20;
+    private static final int TRIANGULATE_INTERVAL = 40;
+    private static final int CLUSTER_MERGE_DIST = 3;
+    private static final int MIN_CLUSTER_SIZE = 3;          // Need 3+ chunks clustered
+    private static final int MIN_PERSIST_BEFORE_TRACK = 400; // 20 sec before TrackedPlayer (was 10)
+    private static final int MAX_TRACKED = 1;
+    private static final int SELF_IGNORE_RADIUS = 3;
+    private static final int MAX_DETECT_RANGE = 12;
 
     private final ConcurrentHashMap<Integer, TrackedPlayer> tracked = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, PendingDetection> pending = new ConcurrentHashMap<>();
@@ -29,15 +29,19 @@ public class PlayerTracker {
     private long lastScanTick = 0;
     private long lastTriangulateTick = 0;
     private int debugScanCount = 0;
-    private int lastNotifiedSusCount = 0;
 
     // === TELEPORT/RTP DETECTION ===
-    // When player teleports, RESET everything — old data is garbage
     private double lastPlayerX = Double.NaN;
     private double lastPlayerZ = Double.NaN;
     private long cooldownUntilTick = 0;
-    private static final double TELEPORT_THRESHOLD = 100.0; // 100+ blocks = teleport
-    private static final int POST_TELEPORT_COOLDOWN = 200;  // 10 sec cooldown after RTP
+    private static final double TELEPORT_THRESHOLD = 100.0;
+    private static final int POST_TELEPORT_COOLDOWN = 200;
+
+    // === CONTINUOUS VERIFICATION ===
+    // If tracked player loses LIVE status for too long, demote them
+    private static final int LIVE_VERIFY_INTERVAL = 100;    // Check every 5 sec
+    private static final int MAX_NO_LIVE_TICKS = 600;       // 30 sec without LIVE = demote
+    private long lastLiveVerify = 0;
 
     public void init() {
         chunkMonitor.init();
@@ -54,19 +58,16 @@ public class PlayerTracker {
             double moved = Math.sqrt((px - lastPlayerX) * (px - lastPlayerX) +
                                       (pz - lastPlayerZ) * (pz - lastPlayerZ));
             if (moved > TELEPORT_THRESHOLD) {
-                // TELEPORTED (RTP) — wipe ALL old data, start fresh
                 clearAll();
                 cooldownUntilTick = tick + POST_TELEPORT_COOLDOWN;
                 lastPlayerX = px;
                 lastPlayerZ = pz;
-                return; // Skip this tick entirely
+                return;
             }
         }
         lastPlayerX = px;
         lastPlayerZ = pz;
 
-        // Post-teleport cooldown — ignore chunks loading right after RTP
-        // (server sends a burst of chunks when you TP, all are your own render area)
         if (tick < cooldownUntilTick) return;
 
         TimingAnalyzer.getInstance().onTick(client);
@@ -84,16 +85,21 @@ public class PlayerTracker {
             triangulate(client, tick);
         }
 
-        // Promote pending detections that have persisted
         promotePending(client, tick);
 
-        // ONLY notify when LIVE activity confirmed (player is there RIGHT NOW)
+        // === CONTINUOUS VERIFICATION ===
+        // Demote tracked players that lose LIVE activity
+        if (tick - lastLiveVerify >= LIVE_VERIFY_INTERVAL) {
+            lastLiveVerify = tick;
+            verifyTracked(tick);
+        }
+
+        // ONLY notify when LIVE activity is CONFIRMED
         for (TrackedPlayer tp : tracked.values()) {
             if (!tp.hasNotifiedNew()) {
-                // Check if live before notifying
                 boolean live = tp.getEstimatedChunk() != null &&
                                chunkMonitor.isLiveNear(tp.getEstimatedChunk(), tick);
-                if (live || tp.getSoundSignals() > 0) {
+                if (live) {
                     tp.setNotifiedNew(true);
                     String posInfo = "";
                     if (tp.getEstimatedChunk() != null) {
@@ -118,21 +124,45 @@ public class PlayerTracker {
 
         // Remove stale
         tracked.entrySet().removeIf(e -> e.getValue().staleness(tick) > STALE_THRESHOLD);
-        // Remove stale pending
         pending.entrySet().removeIf(e -> tick - e.getValue().firstSeen > 6000);
+    }
+
+    /**
+     * Verify that tracked players still have LIVE activity.
+     * If not, track how long they've been without it and demote if too long.
+     */
+    private void verifyTracked(long tick) {
+        Iterator<Map.Entry<Integer, TrackedPlayer>> it = tracked.entrySet().iterator();
+        while (it.hasNext()) {
+            TrackedPlayer tp = it.next().getValue();
+            ChunkPos est = tp.getEstimatedChunk();
+            if (est == null) continue;
+
+            boolean live = chunkMonitor.isLiveNear(est, tick);
+            if (live) {
+                tp.setLastLiveTick(tick);
+            } else {
+                long lastLive = tp.getLastLiveTick();
+                if (lastLive > 0 && tick - lastLive > MAX_NO_LIVE_TICKS) {
+                    // Player left or server stopped loading — DEMOTE
+                    it.remove();
+                }
+            }
+        }
     }
 
     private void scan(Minecraft client, long tick) {
         ClientLevel level = client.level;
         if (level == null) return;
 
-        // PRIORITY: Use LIVE chunks (ongoing activity = real player there NOW)
-        // Fall back to all suspicious only if no live chunks found
+        // ONLY use LIVE chunks — no fallback to regular suspicious
+        // This is the strictest mode: if no chunks have live activity, we show nothing
         Set<ChunkPos> liveChunks = chunkMonitor.getLiveChunks(tick);
         Set<ChunkPos> suspicious;
         if (!liveChunks.isEmpty()) {
-            suspicious = liveChunks; // BEST: only chunks with live activity
+            suspicious = liveChunks;
         } else {
+            // Still scan for suspicious chunks but DON'T create TrackedPlayers from them alone
             suspicious = chunkMonitor.getSuspiciousChunks();
             if (tick % 5 == 0) {
                 Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
@@ -146,16 +176,14 @@ public class PlayerTracker {
             int dx2 = Math.abs(cp.x() - selfChunk.x());
             int dz2 = Math.abs(cp.z() - selfChunk.z());
             int dist = Math.max(dx2, dz2);
-            // Remove if too close (self) OR too far (not a real nearby player)
             return dist < SELF_IGNORE_RADIUS || dist > MAX_DETECT_RANGE;
         });
 
-        // Packet/sound/timing only as SUPPLEMENTS, not standalone detections
         Set<ChunkPos> packetHints = PacketDetector.getInstance().drainAll();
         Set<ChunkPos> soundHints = SoundDetector.getInstance().drainSoundHints();
         Set<ChunkPos> timingHints = TimingAnalyzer.getInstance().drainTimingHints();
 
-        // Cross-correlate: only add hints if they match existing suspicious chunks
+        // Cross-correlate
         for (ChunkPos soundChunk : soundHints) {
             if (chunkMonitor.hasChunkNear(soundChunk.x() * 16.0, soundChunk.z() * 16.0, 3)) {
                 chunkMonitor.confirmChunkReal(soundChunk);
@@ -167,7 +195,6 @@ public class PlayerTracker {
                 chunkMonitor.confirmChunkReal(timingChunk);
             }
         }
-        // Packet hints only count if near existing suspicious
         for (ChunkPos pkt : packetHints) {
             if (chunkMonitor.hasChunkNear(pkt.x() * 16.0, pkt.z() * 16.0, 3)) {
                 suspicious.add(pkt);
@@ -180,44 +207,39 @@ public class PlayerTracker {
 
         if (suspicious.isEmpty()) return;
 
-        // Cluster — strict minimum
         List<Set<ChunkPos>> clusters = cluster(suspicious);
 
         for (Set<ChunkPos> cl : clusters) {
-            // Try to match to existing tracked player
             TrackedPlayer match = findMatch(cl);
             if (match != null) {
                 match.updateChunks(cl, tick);
                 routeSignals(match, cl, soundHints, packetHints, timingHints);
             } else if (tracked.size() < MAX_TRACKED) {
-                // Don't create TrackedPlayer immediately — add to pending
-                addPending(cl, tick, soundHints, packetHints, timingHints);
+                addPending(cl, tick, soundHints, packetHints, timingHints, liveChunks);
             }
         }
     }
 
-    /**
-     * Pending detection — must persist for MIN_PERSIST_BEFORE_TRACK ticks
-     * before becoming a real TrackedPlayer.
-     */
     private void addPending(Set<ChunkPos> cluster, long tick,
                             Set<ChunkPos> soundHints, Set<ChunkPos> packetHints,
-                            Set<ChunkPos> timingHints) {
+                            Set<ChunkPos> timingHints, Set<ChunkPos> liveChunks) {
         // Find existing pending near this cluster
         for (PendingDetection pd : pending.values()) {
             if (clustersOverlap(pd.chunks, cluster)) {
                 pd.chunks.addAll(cluster);
                 pd.lastSeen = tick;
                 pd.seenCount++;
-                // Count correlated signals
                 for (ChunkPos s : soundHints) {
                     if (isChunkNearCluster(s, cluster, 4)) pd.soundCorrelations++;
+                }
+                // Track if this scan had live chunks
+                for (ChunkPos cp : cluster) {
+                    if (liveChunks.contains(cp)) pd.liveSeenCount++;
                 }
                 return;
             }
         }
 
-        // New pending
         PendingDetection pd = new PendingDetection();
         pd.id = nextId++;
         pd.chunks = new HashSet<>(cluster);
@@ -225,48 +247,51 @@ public class PlayerTracker {
         pd.lastSeen = tick;
         pd.seenCount = 1;
         pd.soundCorrelations = 0;
+        pd.liveSeenCount = 0;
         for (ChunkPos s : soundHints) {
             if (isChunkNearCluster(s, cluster, 4)) pd.soundCorrelations++;
+        }
+        for (ChunkPos cp : cluster) {
+            if (liveChunks.contains(cp)) pd.liveSeenCount++;
         }
         pending.put(pd.id, pd);
     }
 
-    /**
-     * Promote pending detections that have persisted long enough.
-     */
     private void promotePending(Minecraft client, long tick) {
         Iterator<Map.Entry<Integer, PendingDetection>> it = pending.entrySet().iterator();
         while (it.hasNext()) {
             PendingDetection pd = it.next().getValue();
             long age = tick - pd.firstSeen;
 
-            // Must be seen for MIN_PERSIST_BEFORE_TRACK ticks
+            // Must persist for 20 sec
             if (age < MIN_PERSIST_BEFORE_TRACK) continue;
 
-            // Must have been seen 15+ times (real player stays = many sightings)
-            if (pd.seenCount < 15) {
-                // If old and not seen enough — fake, remove
+            // Must have been seen 25+ times (was 15 — stricter now)
+            if (pd.seenCount < 25) {
                 if (age > MIN_PERSIST_BEFORE_TRACK * 5) {
                     it.remove();
                 }
                 continue;
             }
 
-            // Already have max tracked — skip
+            // Must have had LIVE activity at least 5 times
+            if (pd.liveSeenCount < 5) {
+                if (age > MIN_PERSIST_BEFORE_TRACK * 10) it.remove();
+                continue;
+            }
+
             if (tracked.size() >= MAX_TRACKED) continue;
 
-            // Verify chunks still exist AND have live activity
+            // Verify chunks still exist AND have LIVE activity RIGHT NOW
             Set<ChunkPos> stillLoaded = new HashSet<>();
             boolean hasLiveActivity = false;
             ChunkPos selfChunk = client.player != null ? client.player.chunkPosition() : null;
             for (ChunkPos cp : pd.chunks) {
-                // Skip self chunks
                 if (selfChunk != null &&
                     Math.abs(cp.x() - selfChunk.x()) < SELF_IGNORE_RADIUS &&
                     Math.abs(cp.z() - selfChunk.z()) < SELF_IGNORE_RADIUS) continue;
                 if (chunkMonitor.getSuspiciousChunks().contains(cp)) {
                     stillLoaded.add(cp);
-                    // Check for live activity near this chunk
                     if (chunkMonitor.isLiveNear(cp, tick)) {
                         hasLiveActivity = true;
                     }
@@ -278,17 +303,14 @@ public class PlayerTracker {
                 continue;
             }
 
-            // REQUIRE live activity OR sound correlations for promotion
-            // This ensures we only track areas with a CURRENT player
-            if (!hasLiveActivity && pd.soundCorrelations < 1) {
-                // No live activity yet — keep waiting, don't promote
-                // But if it's been way too long with no activity, it's dead
+            // REQUIRE live activity for promotion — NO EXCEPTIONS
+            if (!hasLiveActivity) {
                 if (age > MIN_PERSIST_BEFORE_TRACK * 10) it.remove();
                 continue;
             }
 
-            // PROMOTED — create real TrackedPlayer (max 1)
             TrackedPlayer tp = new TrackedPlayer(pd.id, stillLoaded, pd.firstSeen);
+            tp.setLastLiveTick(tick);
             tracked.put(pd.id, tp);
             it.remove();
         }
@@ -437,5 +459,6 @@ public class PlayerTracker {
         long lastSeen;
         int seenCount;
         int soundCorrelations;
+        int liveSeenCount;    // How many times we saw LIVE activity
     }
 }

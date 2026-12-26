@@ -61,42 +61,52 @@ public class PlayerESP {
 
         if (best != null && best.getEstimatedPos() != null) {
             targetPos = best.getEstimatedPos();
-            chunkDist = best.getChunkDistance(pos);
+            // Use CHEBYSHEV distance (chunk distance), NOT Euclidean — fixes 13c bug
+            if (best.getEstimatedChunk() != null) {
+                chunkDist = Math.max(
+                    Math.abs(best.getEstimatedChunk().x() - playerChunk.x()),
+                    Math.abs(best.getEstimatedChunk().z() - playerChunk.z())
+                );
+            }
+            chunkDist = Math.min(chunkDist, 12); // HARD CAP
             chunkCount = best.getSuspiciousChunks().size();
             pinpointed = best.isPinpointed();
             timeStr = best.formatTime(tick);
             confidence = best.getConfidence();
             isStationary = best.isStationary();
-            // Check if there's live activity near the tracked player
             if (best.getEstimatedChunk() != null) {
                 isLive = monitor.isLiveNear(best.getEstimatedChunk(), tick);
             }
         } else {
-            // Prefer LIVE chunks over just suspicious
+            // ONLY show LIVE chunks — don't show random suspicious chunks
             Set<ChunkPos> liveChunks = monitor.getLiveChunks(tick);
-            Set<ChunkPos> susChunks = liveChunks.isEmpty() ? monitor.getSuspiciousChunks() : liveChunks;
-            ChunkPos bestChunk = null;
-            long bestAge = 0;
-            for (ChunkPos cp : susChunks) {
-                int dx2 = Math.abs(cp.x() - playerChunk.x());
-                int dz2 = Math.abs(cp.z() - playerChunk.z());
-                int d = Math.max(dx2, dz2);
-                if (d >= 2 && d <= 12) {
-                    long age = monitor.getChunkAge(cp, tick);
-                    if (age > bestAge) { bestAge = age; bestChunk = cp; }
+            if (!liveChunks.isEmpty()) {
+                ChunkPos bestChunk = null;
+                long bestAge = 0;
+                for (ChunkPos cp : liveChunks) {
+                    int d = Math.max(
+                        Math.abs(cp.x() - playerChunk.x()),
+                        Math.abs(cp.z() - playerChunk.z())
+                    );
+                    if (d >= 3 && d <= 12) {
+                        long age = monitor.getChunkAge(cp, tick);
+                        if (age > bestAge) { bestAge = age; bestChunk = cp; }
+                    }
                 }
-            }
-            if (bestChunk != null) {
-                int bx = bestChunk.x() * 16 + 8;
-                int bz = bestChunk.z() * 16 + 8;
-                targetPos = new Vec3(bx, 0, bz);
-                double ddx = bx - pos.x;
-                double ddz = bz - pos.z;
-                chunkDist = (int)(Math.sqrt(ddx * ddx + ddz * ddz) / 16);
-                chunkCount = 1;
-                timeStr = (bestAge / 20) + "s";
-                isStationary = bestAge >= 600;
-                isLive = monitor.isLiveNear(bestChunk, tick);
+                if (bestChunk != null) {
+                    int bx = bestChunk.x() * 16 + 8;
+                    int bz = bestChunk.z() * 16 + 8;
+                    targetPos = new Vec3(bx, 0, bz);
+                    chunkDist = Math.max(
+                        Math.abs(bestChunk.x() - playerChunk.x()),
+                        Math.abs(bestChunk.z() - playerChunk.z())
+                    );
+                    chunkDist = Math.min(chunkDist, 12); // HARD CAP
+                    chunkCount = 1;
+                    timeStr = (bestAge / 20) + "s";
+                    isStationary = bestAge >= 600;
+                    isLive = true; // It's from live chunks
+                }
             }
         }
 

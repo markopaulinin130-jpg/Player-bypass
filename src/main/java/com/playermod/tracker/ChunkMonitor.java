@@ -10,18 +10,15 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * ChunkMonitor v3 — LIVE ACTIVITY detection.
+ * ChunkMonitor v4 — ULTRA-STRICT detection.
  *
- * Key insight: a REAL player at a base causes a "breathing" pattern.
- * When they move even slightly, some chunks unload and new nearby ones load.
- * This ongoing activity is the #1 proof a player is CURRENTLY there.
- *
- * Detection layers:
- * 1. Burst filter — 3+ chunks at once = fake RTP decoy
- * 2. Cooldown filter — anything after a burst = also fake
- * 3. Persistence filter — chunk must stay loaded 20+ sec
- * 4. Activity filter — area must have ONGOING load/unload events (breathing)
- * 5. Only chunks with live activity get promoted to suspicious
+ * Key changes from v3:
+ * - Require BOTH activity AND breathing for LIVE (not OR)
+ * - Much higher thresholds (10+ activity, 4+ breaths)
+ * - Movement tracking: cluster center must shift (player walks in base)
+ * - Continuous verification: chunks that stop cycling get demoted
+ * - Tighter activity radius (3c instead of 4c)
+ * - Only 1 chunk detected per session = most persistent cluster center
  */
 public class ChunkMonitor {
 
@@ -36,19 +33,24 @@ public class ChunkMonitor {
     private long learningUntilTick = -1;
 
     // === LIVE ACTIVITY TRACKING ===
-    // Every load/unload outside view dist is an "activity event" with a position.
-    // Areas with ongoing activity = live player. No activity = player left.
     private final LinkedList<ActivityEvent> activityLog = new LinkedList<>();
     private static final int ACTIVITY_WINDOW = 600;        // 30 sec window
-    private static final int MIN_ACTIVITY_FOR_LIVE = 6;    // Need 6+ events in 30s to be "live" (stricter!)
-    private static final int ACTIVITY_RADIUS = 4;          // Events within 4 chunks count together (tighter)
-    private static final int MAX_DETECT_RANGE = 12;        // HARD CAP: nothing beyond 12c
+    private static final int MIN_ACTIVITY_FOR_LIVE = 10;   // Need 10+ events (ULTRA STRICT)
+    private static final int ACTIVITY_RADIUS = 3;          // Events within 3 chunks (tighter)
+    private static final int MAX_DETECT_RANGE = 12;        // HARD CAP
 
     // === BREATHING DETECTION ===
-    // A player at base causes paired load/unload near same spot = "breathing"
     private final LinkedList<BreathEvent> breathLog = new LinkedList<>();
     private static final int BREATH_WINDOW = 400;          // 20 sec window
-    private static final int MIN_BREATHS_FOR_CONFIRM = 3;  // 3+ breaths = confirmed live player (stricter!)
+    private static final int MIN_BREATHS_FOR_CONFIRM = 4;  // 4+ breaths required (stricter)
+
+    // === MOVEMENT TRACKING ===
+    // Real players shift position over time — static chunks = server artifact
+    private final LinkedList<ClusterSnapshot> clusterHistory = new LinkedList<>();
+    private static final int MOVEMENT_CHECK_INTERVAL = 200; // Check every 10 sec
+    private static final int MOVEMENT_HISTORY_SIZE = 6;     // Keep 6 snapshots (60 sec)
+    private static final double MIN_CLUSTER_DRIFT = 0.5;    // Cluster center must drift 0.5+ chunks
+    private long lastMovementCheck = 0;
 
     private int debugTotalLoaded = 0;
     private int debugSuspiciousCount = 0;
@@ -56,11 +58,11 @@ public class ChunkMonitor {
     private int debugLiveActivity = 0;
 
     // Strict thresholds
-    private static final int BURST_THRESHOLD = 3;
-    private static final int BURST_WINDOW_TICKS = 10;
-    private static final int BURST_COOLDOWN_TICKS = 100;
-    private static final int MIN_PERSIST_TICKS = 400;      // 20 sec persistence
-    private static final int CONFIRM_DELAY_TICKS = 100;    // 5 sec before counting
+    private static final int BURST_THRESHOLD = 2;          // 2+ at once = fake (stricter!)
+    private static final int BURST_WINDOW_TICKS = 5;       // Tighter window (0.25 sec)
+    private static final int BURST_COOLDOWN_TICKS = 200;   // 10 sec cooldown after burst (longer!)
+    private static final int MIN_PERSIST_TICKS = 600;      // 30 sec persistence required (was 20)
+    private static final int CONFIRM_DELAY_TICKS = 200;    // 10 sec before even considering (was 5)
     private static final int MAX_STALE_TICKS = 6000;
 
     public void init() {
@@ -97,11 +99,13 @@ public class ChunkMonitor {
 
         int viewDist = getEffectiveViewDist(mc);
 
-        // HARD CAP: ignore chunks beyond 12c — too far to be a nearby hidden player
+        // HARD CAP: ignore chunks beyond 12c
         if (chebDist > MAX_DETECT_RANGE) return;
+        // Ignore self chunks
+        if (chebDist < 3) return;
 
         if (dx > viewDist || dz > viewDist) {
-            // === BURST DETECTION ===
+            // === BURST DETECTION (ULTRA STRICT) ===
             recentSuspiciousLoadTimes.add(tick);
             while (!recentSuspiciousLoadTimes.isEmpty() &&
                    tick - recentSuspiciousLoadTimes.peek() > BURST_WINDOW_TICKS) {
@@ -146,7 +150,6 @@ public class ChunkMonitor {
                 debugSuspiciousCount = suspiciousChunks.size();
             } else {
                 // Long-lived chunk unloading = player moved slightly = BREATHING
-                // This is the strongest signal of a live player
                 activityLog.add(new ActivityEvent(cp, tick, false));
                 breathLog.add(new BreathEvent(cp, tick));
             }
@@ -161,19 +164,19 @@ public class ChunkMonitor {
         return clientDist + 1;
     }
 
-    /**
-     * Called each tick to:
-     * 1. Promote persistent chunks
-     * 2. Check for live activity
-     * 3. Remove chunks with no live activity
-     */
     public void tickConfirmation(long currentTick) {
-        // Clean old activity/breath logs
+        // Clean old logs
         while (!activityLog.isEmpty() && currentTick - activityLog.peek().tick > ACTIVITY_WINDOW) {
             activityLog.poll();
         }
         while (!breathLog.isEmpty() && currentTick - breathLog.peek().tick > BREATH_WINDOW) {
             breathLog.poll();
+        }
+
+        // Movement tracking
+        if (currentTick - lastMovementCheck >= MOVEMENT_CHECK_INTERVAL) {
+            lastMovementCheck = currentTick;
+            recordClusterSnapshot(currentTick);
         }
 
         for (Map.Entry<ChunkPos, ChunkRecord> entry : chunkRecords.entrySet()) {
@@ -196,9 +199,39 @@ public class ChunkMonitor {
     }
 
     /**
-     * Get activity level near a chunk position.
-     * Returns the number of load/unload events near this position in the last 30 sec.
+     * Record cluster center for movement tracking.
      */
+    private void recordClusterSnapshot(long tick) {
+        Set<ChunkPos> sus = getSuspiciousChunks();
+        if (sus.isEmpty()) return;
+
+        double cx = 0, cz = 0;
+        for (ChunkPos cp : sus) { cx += cp.x(); cz += cp.z(); }
+        cx /= sus.size();
+        cz /= sus.size();
+
+        clusterHistory.add(new ClusterSnapshot(cx, cz, tick));
+        while (clusterHistory.size() > MOVEMENT_HISTORY_SIZE) {
+            clusterHistory.poll();
+        }
+    }
+
+    /**
+     * Has the cluster center drifted over time?
+     * A real player moves around their base. Static = server artifact.
+     */
+    public boolean hasClusterMovement() {
+        if (clusterHistory.size() < 3) return false; // Need history
+
+        ClusterSnapshot first = clusterHistory.getFirst();
+        ClusterSnapshot last = clusterHistory.getLast();
+        double drift = Math.sqrt(
+            (last.cx - first.cx) * (last.cx - first.cx) +
+            (last.cz - first.cz) * (last.cz - first.cz)
+        );
+        return drift >= MIN_CLUSTER_DRIFT;
+    }
+
     public int getActivityLevel(ChunkPos center, long currentTick) {
         int count = 0;
         for (ActivityEvent ev : activityLog) {
@@ -211,9 +244,6 @@ public class ChunkMonitor {
         return count;
     }
 
-    /**
-     * Get breath count near a position — paired load/unload = player moving at base.
-     */
     public int getBreathCount(ChunkPos center, long currentTick) {
         int count = 0;
         for (BreathEvent ev : breathLog) {
@@ -227,14 +257,15 @@ public class ChunkMonitor {
     }
 
     /**
-     * Is there a LIVE player near this position?
-     * Requires ongoing activity — not just a persistent old chunk.
+     * ULTRA STRICT: Is there a LIVE player near this position?
+     * Requires BOTH ongoing activity AND breathing pattern.
+     * Either alone can be a server artifact.
      */
     public boolean isLiveNear(ChunkPos center, long currentTick) {
         int activity = getActivityLevel(center, currentTick);
         int breaths = getBreathCount(center, currentTick);
-        // Live if: enough activity events OR breathing detected
-        return activity >= MIN_ACTIVITY_FOR_LIVE || breaths >= MIN_BREATHS_FOR_CONFIRM;
+        // BOTH required — activity alone = server chunk management, breaths alone = random unloads
+        return activity >= MIN_ACTIVITY_FOR_LIVE && breaths >= MIN_BREATHS_FOR_CONFIRM;
     }
 
     public Set<ChunkPos> scanLoadedChunks(Minecraft mc) {
@@ -243,13 +274,14 @@ public class ChunkMonitor {
         Set<ChunkPos> suspicious = new HashSet<>();
         ChunkPos playerChunk = mc.player.chunkPosition();
         int viewDist = getEffectiveViewDist(mc);
-        int scanR = Math.min(viewDist + 12, 12);
 
-        for (int cx = playerChunk.x() - scanR; cx <= playerChunk.x() + scanR; cx++) {
-            for (int cz = playerChunk.z() - scanR; cz <= playerChunk.z() + scanR; cz++) {
+        for (int cx = playerChunk.x() - MAX_DETECT_RANGE; cx <= playerChunk.x() + MAX_DETECT_RANGE; cx++) {
+            for (int cz = playerChunk.z() - MAX_DETECT_RANGE; cz <= playerChunk.z() + MAX_DETECT_RANGE; cz++) {
                 int dx = Math.abs(cx - playerChunk.x());
                 int dz = Math.abs(cz - playerChunk.z());
-                if (dx <= viewDist && dz <= viewDist) continue;
+                int dist = Math.max(dx, dz);
+                if (dist <= viewDist) continue;
+                if (dist < 3 || dist > MAX_DETECT_RANGE) continue;
 
                 try {
                     if (mc.level.getChunkSource().hasChunk(cx, cz)) {
@@ -269,7 +301,8 @@ public class ChunkMonitor {
     }
 
     /**
-     * Get only chunks with LIVE activity — the best filter for finding active bases.
+     * Get only chunks with LIVE activity — ULTRA STRICT filter.
+     * Requires both activity AND breathing.
      */
     public Set<ChunkPos> getLiveChunks(long currentTick) {
         Minecraft mc = Minecraft.getInstance();
@@ -277,7 +310,6 @@ public class ChunkMonitor {
         Set<ChunkPos> live = new HashSet<>();
         int liveCount = 0;
         for (ChunkPos cp : suspiciousChunks.keySet()) {
-            // Distance filter
             if (self != null) {
                 int dist = Math.max(Math.abs(cp.x() - self.x()), Math.abs(cp.z() - self.z()));
                 if (dist > MAX_DETECT_RANGE || dist < 3) continue;
@@ -292,7 +324,7 @@ public class ChunkMonitor {
     }
 
     public void analyzeMovement(long currentTick) {
-        // Movement analysis now handled by activity/breathing system
+        // Movement analysis now in cluster snapshot system
     }
 
     public void confirmChunkReal(ChunkPos cp) {
@@ -328,12 +360,11 @@ public class ChunkMonitor {
     public Set<ChunkPos> getSuspiciousChunks() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return new HashSet<>(suspiciousChunks.keySet());
-        // Filter by distance — only return chunks within MAX_DETECT_RANGE
         ChunkPos self = mc.player.chunkPosition();
         Set<ChunkPos> result = new HashSet<>();
         for (ChunkPos cp : suspiciousChunks.keySet()) {
             int dist = Math.max(Math.abs(cp.x() - self.x()), Math.abs(cp.z() - self.z()));
-            if (dist <= MAX_DETECT_RANGE && dist >= 3) { // Min 3c (not self)
+            if (dist <= MAX_DETECT_RANGE && dist >= 3) {
                 result.add(cp);
             }
         }
@@ -357,10 +388,12 @@ public class ChunkMonitor {
         recentSuspiciousLoadTimes.clear();
         activityLog.clear();
         breathLog.clear();
+        clusterHistory.clear();
         learnedViewDist = -1;
         maxObservedDist = 0;
         learningUntilTick = -1;
         lastBurstTick = 0;
+        lastMovementCheck = 0;
         debugTotalLoaded = 0;
         debugSuspiciousCount = 0;
         debugFakeFiltered = 0;
@@ -398,7 +431,7 @@ public class ChunkMonitor {
     private static class ActivityEvent {
         final ChunkPos pos;
         final long tick;
-        final boolean load; // true=load, false=unload
+        final boolean load;
 
         ActivityEvent(ChunkPos pos, long tick, boolean load) {
             this.pos = pos;
@@ -413,6 +446,17 @@ public class ChunkMonitor {
 
         BreathEvent(ChunkPos pos, long tick) {
             this.pos = pos;
+            this.tick = tick;
+        }
+    }
+
+    private static class ClusterSnapshot {
+        final double cx, cz;
+        final long tick;
+
+        ClusterSnapshot(double cx, double cz, long tick) {
+            this.cx = cx;
+            this.cz = cz;
             this.tick = tick;
         }
     }
