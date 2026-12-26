@@ -2,7 +2,7 @@ package com.playermod;
 
 import com.playermod.scanner.BaseFinder;
 import com.playermod.render.BaseFinderHUD;
-import com.playermod.render.ChunkOverlayRenderer;
+
 import com.playermod.anticheat.TranslationGuard;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -18,9 +18,10 @@ import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
 
 /**
- * PlayerFinder v13 — Specter-style player detection.
+ * PlayerFinder v14 — Dug check + player detection.
  *
  * Full detection engine:
+ * - Dug Check — structural terrain analysis (Specter-style)
  * - Spawner Finder — scans all loaded chunks for mob spawners
  * - NewChunks — fluid-flow detection at chunk boundaries
  * - Block Scoring — player-only blocks per chunk
@@ -68,9 +69,6 @@ public class PlayerMod implements ClientModInitializer {
         // Initialize scanner (registers chunk load event)
         finder.init();
 
-        // Register in-world chunk overlay renderer
-        ChunkOverlayRenderer.register();
-
         // Tick handler
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             // Anti-cheat bypass always active
@@ -104,8 +102,6 @@ public class PlayerMod implements ClientModInitializer {
             // Tick the scanner
             if (enabled && client.level != null && client.player != null) {
                 finder.tick(client);
-                // Render chunk overlays (fallback if event registration failed)
-                ChunkOverlayRenderer.tickRender();
             }
         });
 

@@ -17,17 +17,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v13 — Specter-style player finder.
+ * BaseFinder v14 — Dug check + player finder.
  *
- * Full detection engine:
- * 1. Spawner Finder — scans all loaded chunks for mob spawners (Blocks.SPAWNER)
- *    Shows total count like Specter's "1.1k spawners found"
- * 2. NewChunks — fluid-flow detection at chunk boundaries
- * 3. Block Scoring — scores chunks for player-only blocks
- * 4. Light Change Detection — tracks light level changes to detect player activity
- *    (players place/break torches, open doors, use redstone = light changes)
- * 5. Player Finder — combines all signals to pinpoint player locations
- *    "Find 1: most likely within 3x3 chunks around X, Z (confidence%)"
+ * Detection engine:
+ * 1. DUG CHECK — analyzes underground chunks for player modifications
+ *    (placed blocks, unnatural air pockets, flat floors, tunnels)
+ *    Progressive narrowing: centroid converges on base as you explore
+ * 2. Spawner Finder — scans loaded chunks for mob spawners
+ * 3. NewChunks — fluid-flow detection at chunk boundaries
+ * 4. Block Scoring — player-only blocks per chunk
+ * 5. Light Change Detection — tracks light updates from player activity
+ * 6. Player Finder — combines ALL signals (dug + spawner + light + blocks)
  *
  * DonutSMP seed: 6608149111735331168
  */
@@ -37,6 +37,9 @@ public class BaseFinder {
 
     /** DonutSMP overworld seed (from Specter Client source). */
     public static final long DONUT_SEED = 6608149111735331168L;
+
+    // === DUG CHECKER ===
+    private final DugChecker dugChecker = new DugChecker();
 
     // === NewChunks tracking ===
     private final Set<Long> newChunks = ConcurrentHashMap.newKeySet();
@@ -167,6 +170,11 @@ public class BaseFinder {
         if (StealthMode.isNearSpawn(cx, cz)) return;
 
         allSeen.add(key);
+
+        // Run dug check on underground chunks
+        try {
+            dugChecker.analyzeChunk(chunk);
+        } catch (Exception ignored) {}
 
         // Score + scan spawners (only once per chunk)
         if (!chunkScores.containsKey(key)) {
@@ -373,6 +381,20 @@ public class BaseFinder {
             }
         }
 
+        // Add chunks with high dug scores (most important signal!)
+        for (Map.Entry<Long, DugChecker.DugResult> entry : dugChecker.getDugResults().entrySet()) {
+            long key = entry.getKey();
+            DugChecker.DugResult dug = entry.getValue();
+            if (dug.dugScore >= 15) {
+                double existing = playerScores.getOrDefault(key, 0.0);
+                // Dug check is the strongest signal — add it on top
+                double dugBonus = dug.dugScore * 2.0;
+                if (dug.flatFloors > 0) dugBonus += dug.flatFloors * 20;
+                if (dug.placedBlocks > 2) dugBonus += dug.placedBlocks * 8;
+                playerScores.put(key, existing + dugBonus);
+            }
+        }
+
         // Convert to PlayerFind results, sorted by score
         List<Map.Entry<Long, Double>> sorted = new ArrayList<>(playerScores.entrySet());
         sorted.sort(Map.Entry.<Long, Double>comparingByValue().reversed());
@@ -395,11 +417,13 @@ public class BaseFinder {
             boolean hasSpawners = spawnersByChunk.containsKey(key);
             boolean hasBlocks = chunkScores.containsKey(key) && chunkScores.get(key) >= 5;
             boolean hasLightActivity = lightChanges.containsKey(key) && lightChanges.get(key) >= 3;
+            DugChecker.DugResult dugResult = dugChecker.getDugResults().get(key);
+            boolean hasDug = dugResult != null && dugResult.dugScore >= 15;
 
             playerFinds.add(new PlayerFind(
                 findNum + 1, cx, cz, blockX, blockZ, dist,
                 confidence, entry.getValue(),
-                hasSpawners, hasBlocks, hasLightActivity
+                hasSpawners, hasBlocks, hasLightActivity, hasDug
             ));
             findNum++;
         }
@@ -552,6 +576,7 @@ public class BaseFinder {
         lightChanges.clear();
         lightChangeTimestamps.clear();
         playerFinds.clear();
+        dugChecker.reset();
         trailLength = 0;
         lastPos = null;
     }
@@ -579,6 +604,7 @@ public class BaseFinder {
     public Map<Long, Integer> getLightChanges() { return lightChanges; }
     public Set<Long> getNewChunksSet() { return newChunks; }
     public Set<Long> getAllSeen() { return allSeen; }
+    public DugChecker getDugChecker() { return dugChecker; }
 
     /** Extract chunk X from key */
     public static int keyToX(long key) { return (int)(key >> 32); }
@@ -658,10 +684,12 @@ public class BaseFinder {
         public final boolean hasSpawners;
         public final boolean hasBlocks;
         public final boolean hasLightActivity;
+        public final boolean hasDug;
 
         public PlayerFind(int findNumber, int cx, int cz, int blockX, int blockZ,
                           double distance, int confidence, double score,
-                          boolean hasSpawners, boolean hasBlocks, boolean hasLightActivity) {
+                          boolean hasSpawners, boolean hasBlocks, boolean hasLightActivity,
+                          boolean hasDug) {
             this.findNumber = findNumber;
             this.cx = cx;
             this.cz = cz;
@@ -673,6 +701,7 @@ public class BaseFinder {
             this.hasSpawners = hasSpawners;
             this.hasBlocks = hasBlocks;
             this.hasLightActivity = hasLightActivity;
+            this.hasDug = hasDug;
         }
     }
 }
