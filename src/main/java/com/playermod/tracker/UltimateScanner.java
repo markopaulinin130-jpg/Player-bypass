@@ -9,9 +9,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.sheep.Sheep;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.decoration.ItemFrame;
-import net.minecraft.world.entity.vehicle.AbstractMinecart;
 import net.minecraft.world.entity.animal.Animal;
-import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
@@ -315,10 +313,13 @@ public class UltimateScanner {
 
             if (e instanceof ArmorStand) { type = "ARMOR_STAND"; priority = 95; }
             else if (e instanceof ItemFrame) { type = "ITEM_FRAME"; priority = 90; }
-            else if (e instanceof AbstractMinecart) { type = "MINECART"; priority = 85; }
             else if (e instanceof Animal && !(e instanceof Sheep)) { type = "ANIMAL"; priority = 70; }
-            else if (e instanceof Monster) { continue; } // Monsters spawn naturally
-            else { continue; }
+            else {
+                // Check for minecart/vehicle by class name (MC 26.3 renames)
+                String cn = e.getClass().getSimpleName().toLowerCase();
+                if (cn.contains("minecart") || cn.contains("boat")) { type = "VEHICLE"; priority = 80; }
+                else { continue; }
+            }
 
             long key = chunkKey(ecp.x(), ecp.z());
             chunkEntities.computeIfAbsent(key, k -> new ArrayList<>()).add(type);
