@@ -1,5 +1,6 @@
 package com.playermod.render;
 
+import com.playermod.tracker.BlockScanner;
 import com.playermod.tracker.ChunkMonitor;
 import com.playermod.tracker.PlayerTracker;
 import com.playermod.tracker.TrackedPlayer;
@@ -12,11 +13,17 @@ import net.minecraft.world.phys.Vec3;
 import java.util.*;
 
 /**
- * HUD renderer v3:
- * - Compact corner panel (title + status + base indicator)
+ * HUD renderer v5 — Sober-style block scanning + chunk loading fusion.
+ *
+ * Priority:
+ * 1. BlockScanner activity (most reliable — real player-placed blocks)
+ * 2. TrackedPlayer (chunk loading + live breathing confirmed)
+ * 3. Live chunks (chunk loading only)
+ *
+ * Shows:
+ * - Compact corner HUD with scan status
  * - BIG screen-edge arrows with triangular pointer
- * - Pulsing effect when close
- * - "BASE" label when player is stationary (high chance of base)
+ * - Activity categories when block-scanned (LIGHT+STORAGE+CRAFTING etc)
  */
 public class PlayerESP {
 
@@ -24,13 +31,17 @@ public class PlayerESP {
     private static final int BORDER = 0xFFFF6600;
     private static final int WHITE = 0xFFFFFFFF;
     private static final int GRAY = 0xFF999999;
-    private static final int DARK = 0xFF555555;
     private static final int ORANGE = 0xFFFF8800;
     private static final int GREEN = 0xFF55FF55;
     private static final int RED = 0xFFFF5555;
     private static final int YELLOW = 0xFFFFFF55;
     private static final int MAGENTA = 0xFFFF55FF;
     private static final int CYAN = 0xFF00FFCC;
+    private static final int LIME = 0xFF00FF00;
+
+    // Track notifications to avoid spam
+    private final Set<ChunkPos> notifiedChunks = new HashSet<>();
+    private long lastNotifyTick = 0;
 
     public void renderHud(GuiGraphicsExtractor gfx, PlayerTracker tracker) {
         Minecraft mc = Minecraft.getInstance();
@@ -42,43 +53,88 @@ public class PlayerESP {
         float yaw = mc.player.getYRot();
         ChunkPos playerChunk = mc.player.chunkPosition();
 
-        // === Find target ===
-        Vec3 targetPos = null;
-        int chunkDist = 0;
-        int chunkCount = 0;
-        boolean pinpointed = false;
-        boolean isStationary = false;
-        boolean isLive = false;
-        String timeStr = "";
-        double confidence = 0;
-
-        TrackedPlayer best = null;
-        for (TrackedPlayer tp : tracker.getTrackedPlayers()) {
-            if (best == null || tp.getConfidence() > best.getConfidence()) best = tp;
-        }
-
+        BlockScanner scanner = BlockScanner.getInstance();
         ChunkMonitor monitor = tracker.getChunkMonitor();
 
-        if (best != null && best.getEstimatedPos() != null) {
-            targetPos = best.getEstimatedPos();
-            // Use CHEBYSHEV distance (chunk distance), NOT Euclidean — fixes 13c bug
-            if (best.getEstimatedChunk() != null) {
+        // === PRIORITY 1: Block-scanned activity chunks ===
+        Vec3 targetPos = null;
+        int chunkDist = 0;
+        String label = "";
+        String categories = "";
+        int confidence = 0;
+        boolean isBlockScanned = false;
+        boolean isLive = false;
+        boolean isPinpointed = false;
+
+        // Get best block-scanned chunk
+        ChunkPos bestActivity = scanner.getBestActivityChunk(playerChunk);
+        if (bestActivity != null) {
+            BlockScanner.ChunkActivity act = scanner.getActivity(bestActivity);
+            if (act != null) {
+                int bx = bestActivity.x() * 16 + 8;
+                int bz = bestActivity.z() * 16 + 8;
+                targetPos = new Vec3(bx, 0, bz);
                 chunkDist = Math.max(
-                    Math.abs(best.getEstimatedChunk().x() - playerChunk.x()),
-                    Math.abs(best.getEstimatedChunk().z() - playerChunk.z())
+                    Math.abs(bestActivity.x() - playerChunk.x()),
+                    Math.abs(bestActivity.z() - playerChunk.z())
                 );
+                chunkDist = Math.min(chunkDist, 12);
+                categories = act.getCategorySummary();
+                confidence = Math.min(100, act.categoryCount * 25);
+                isBlockScanned = true;
+                isPinpointed = act.categoryCount >= 3;
+
+                // Also check if chunk loading confirms live player
+                isLive = monitor.isLiveNear(bestActivity, tick);
+
+                // Notification — once per chunk
+                if (!notifiedChunks.contains(bestActivity) && tick - lastNotifyTick > 200) {
+                    notifiedChunks.add(bestActivity);
+                    lastNotifyTick = tick;
+                    if (mc.player != null) {
+                        String msg = "\u00a7e[PlayerBypass] \u00a7a\u2713 BASE FOUND \u00a77" +
+                            (bestActivity.x() * 16) + ", " + (bestActivity.z() * 16) +
+                            " \u00a7f(" + act.categoryCount + " signs: " + categories + ")";
+                        mc.player.sendSystemMessage(
+                            net.minecraft.network.chat.Component.literal(msg)
+                        );
+                        try {
+                            mc.player.playSound(
+                                net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(),
+                                1.0f, 1.5f
+                            );
+                        } catch (Exception ignored) {}
+                    }
+                }
             }
-            chunkDist = Math.min(chunkDist, 12); // HARD CAP
-            chunkCount = best.getSuspiciousChunks().size();
-            pinpointed = best.isPinpointed();
-            timeStr = best.formatTime(tick);
-            confidence = best.getConfidence();
-            isStationary = best.isStationary();
-            if (best.getEstimatedChunk() != null) {
-                isLive = monitor.isLiveNear(best.getEstimatedChunk(), tick);
+        }
+
+        // === PRIORITY 2: TrackedPlayer (chunk loading confirmed) ===
+        if (targetPos == null) {
+            TrackedPlayer best = null;
+            for (TrackedPlayer tp : tracker.getTrackedPlayers()) {
+                if (best == null || tp.getConfidence() > best.getConfidence()) best = tp;
             }
-        } else {
-            // ONLY show LIVE chunks — don't show random suspicious chunks
+
+            if (best != null && best.getEstimatedPos() != null) {
+                targetPos = best.getEstimatedPos();
+                if (best.getEstimatedChunk() != null) {
+                    chunkDist = Math.max(
+                        Math.abs(best.getEstimatedChunk().x() - playerChunk.x()),
+                        Math.abs(best.getEstimatedChunk().z() - playerChunk.z())
+                    );
+                }
+                chunkDist = Math.min(chunkDist, 12);
+                confidence = (int) best.getConfidence();
+                isPinpointed = best.isPinpointed();
+                isLive = best.getEstimatedChunk() != null &&
+                         monitor.isLiveNear(best.getEstimatedChunk(), tick);
+                label = isLive ? "LIVE" : (best.isStationary() ? "BASE?" : "TRACK");
+            }
+        }
+
+        // === PRIORITY 3: Live chunks only ===
+        if (targetPos == null) {
             Set<ChunkPos> liveChunks = monitor.getLiveChunks(tick);
             if (!liveChunks.isEmpty()) {
                 ChunkPos bestChunk = null;
@@ -101,11 +157,9 @@ public class PlayerESP {
                         Math.abs(bestChunk.x() - playerChunk.x()),
                         Math.abs(bestChunk.z() - playerChunk.z())
                     );
-                    chunkDist = Math.min(chunkDist, 12); // HARD CAP
-                    chunkCount = 1;
-                    timeStr = (bestAge / 20) + "s";
-                    isStationary = bestAge >= 600;
-                    isLive = true; // It's from live chunks
+                    chunkDist = Math.min(chunkDist, 12);
+                    label = "LIVE";
+                    isLive = true;
                 }
             }
         }
@@ -113,24 +167,29 @@ public class PlayerESP {
         boolean hasTarget = targetPos != null;
 
         // === 1. COMPACT CORNER HUD ===
-        int x = 3, y = 3, w = 140;
-        int lines = 1;
+        int x = 3, y = 3, w = 150;
+        int lines = 2;
         if (hasTarget) lines += 1;
-        if (best != null || (hasTarget && isStationary)) lines += 1;
+        if (isBlockScanned) lines += 1;
         int totalH = lines * 10 + 6;
 
         gfx.fill(x, y, x + w, y + 2, BORDER);
         gfx.fill(x, y + 2, x + w, y + totalH, BG);
 
         int ty = y + 4;
+
+        // Title line
         gfx.text(font, "PlayerBypass", x + 3, ty, ORANGE, false);
         String status;
         int sCol;
-        if (pinpointed) {
-            status = isLive ? "\u2713 LIVE BASE" : (isStationary ? "\u2713 BASE" : "\u2713 PINPOINT");
-            sCol = isLive ? CYAN : MAGENTA;
+        if (isBlockScanned && isPinpointed) {
+            status = isLive ? "\u2713 LIVE BASE" : "\u2713 BASE";
+            sCol = isLive ? LIME : CYAN;
+        } else if (isBlockScanned) {
+            status = "ACTIVITY";
+            sCol = GREEN;
         } else if (hasTarget) {
-            status = isLive ? "LIVE" : (isStationary ? "base?" : "tracking");
+            status = isLive ? "LIVE" : "tracking";
             sCol = isLive ? CYAN : GREEN;
         } else {
             status = "scanning";
@@ -139,41 +198,53 @@ public class PlayerESP {
         gfx.text(font, status, x + w - font.width(status) - 3, ty, sCol, false);
         ty += 10;
 
+        // Scan info line
+        String scanInfo = "Scn:" + scanner.getScannedCount() +
+                          " Act:" + scanner.getActivityCount();
+        gfx.text(font, scanInfo, x + 3, ty, GRAY, false);
+        ty += 10;
+
+        // Target info
         if (hasTarget) {
             int col = distColor(chunkDist);
-            String info = chunkDist + "c \u00b7 " + chunkCount + "ch \u00b7 " + timeStr;
-            gfx.text(font, info, x + 3, ty, col, false);
+            String dist = chunkDist + "c";
+            if (isBlockScanned) {
+                dist += " \u00b7 " + categories;
+            }
+            gfx.text(font, dist, x + 3, ty, col, false);
             ty += 10;
         }
 
-        if (best != null && !pinpointed) {
-            // Confidence bar
-            int barW = 50, barH = 4, bx2 = x + 3, by2 = ty + 2;
-            gfx.fill(bx2, by2, bx2 + barW, by2 + barH, 0xFF222222);
-            int filled = (int)(barW * confidence / 100.0);
-            int barCol = confidence >= 70 ? GREEN : (confidence >= 40 ? YELLOW : RED);
-            gfx.fill(bx2, by2, bx2 + filled, by2 + barH, barCol);
-            gfx.text(font, String.format("%.0f%%", confidence), bx2 + barW + 3, ty, barCol, false);
-        } else if (pinpointed && targetPos != null) {
-            String pinText = "@ " + (int)targetPos.x + ", " + (int)targetPos.z;
-            gfx.text(font, pinText, x + 3, ty, CYAN, false);
-        } else if (isStationary && hasTarget) {
-            gfx.text(font, "\u26a0 Player at base", x + 3, ty, CYAN, false);
+        // Block categories detail
+        if (isBlockScanned && bestActivity != null) {
+            BlockScanner.ChunkActivity act = scanner.getActivity(bestActivity);
+            if (act != null) {
+                String coords = "@ " + (bestActivity.x() * 16) + ", " + (bestActivity.z() * 16);
+                gfx.text(font, coords, x + 3, ty, WHITE, false);
+            }
         }
 
         // === 2. BIG SCREEN-EDGE ARROW ===
         if (hasTarget) {
-            liveFlag = isLive;
-            renderBigArrow(gfx, font, mc, targetPos, pos, yaw, chunkDist, pinpointed, isStationary, tick);
+            String arrowLabel;
+            if (isBlockScanned) {
+                arrowLabel = (isPinpointed ? "BASE " : "ACT ") + chunkDist + "c";
+            } else if (isLive) {
+                arrowLabel = "LIVE " + chunkDist + "c";
+            } else {
+                arrowLabel = chunkDist + "c";
+            }
+            int col = isBlockScanned ? LIME : (isLive ? CYAN : distColor(chunkDist));
+            if (isPinpointed) col = MAGENTA;
+            renderBigArrow(gfx, font, mc, targetPos, pos, yaw, chunkDist,
+                          isPinpointed, isBlockScanned, col, arrowLabel, tick);
         }
     }
 
-    private boolean liveFlag = false;
-    public void setLiveFlag(boolean v) { liveFlag = v; }
-
     private void renderBigArrow(GuiGraphicsExtractor gfx, Font font, Minecraft mc,
                                  Vec3 target, Vec3 player, float yaw,
-                                 int chunkDist, boolean pinpointed, boolean isStationary, long tick) {
+                                 int chunkDist, boolean pinpointed, boolean blockScanned,
+                                 int col, String label, long tick) {
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
         int cx = sw / 2;
@@ -190,7 +261,6 @@ public class PlayerESP {
         double sdx = Math.sin(rad);
         double sdy = -Math.cos(rad);
 
-        // Find screen edge intersection
         int margin = 40;
         double halfW = cx - margin;
         double halfH = cy - margin;
@@ -206,11 +276,7 @@ public class PlayerESP {
         int arrowX = cx + (int)(sdx * t);
         int arrowY = cy + (int)(sdy * t);
 
-        // Color
-        int col = pinpointed ? MAGENTA : distColor(chunkDist);
-        if (isStationary && !pinpointed) col = CYAN;
-
-        // Pulsing alpha when close (< 4 chunks)
+        // Pulsing alpha when close
         int alpha = 0xDD;
         if (chunkDist <= 3) {
             double pulse = 0.7 + 0.3 * Math.sin(tick * 0.15);
@@ -218,56 +284,34 @@ public class PlayerESP {
         }
         int bgCol = (alpha << 24) | 0x000000;
 
-        // === BIGGER arrow panel ===
-        int pw = 60, ph = 28;
+        // Panel
+        int pw = 64, ph = 28;
         int px = arrowX - pw / 2;
         int py = arrowY - ph / 2;
-
-        // Clamp to screen
         px = Math.max(2, Math.min(sw - pw - 2, px));
         py = Math.max(2, Math.min(sh - ph - 2, py));
 
-        // Background
         gfx.fill(px, py, px + pw, py + ph, bgCol);
-        // Colored borders (all 4 sides)
-        gfx.fill(px, py, px + pw, py + 2, col);           // top
-        gfx.fill(px, py + ph - 2, px + pw, py + ph, col); // bottom
-        gfx.fill(px, py, px + 2, py + ph, col);            // left
-        gfx.fill(px + pw - 2, py, px + pw, py + ph, col);  // right
+        gfx.fill(px, py, px + pw, py + 2, col);
+        gfx.fill(px, py + ph - 2, px + pw, py + ph, col);
+        gfx.fill(px, py, px + 2, py + ph, col);
+        gfx.fill(px + pw - 2, py, px + pw, py + ph, col);
 
-        // Arrow character (big)
         String arrow = dirArrow(relAngle);
         int arrowCx = px + pw / 2;
-        int arrowCy = py + 4;
-        gfx.text(font, arrow, arrowCx - font.width(arrow) / 2, arrowCy, col, true);
-
-        // Distance + label
-        String label = chunkDist + "c";
-        if (liveFlag) label = "LIVE " + chunkDist + "c";
-        else if (isStationary) label = "BASE " + chunkDist + "c";
-        else if (pinpointed) label = "HERE " + chunkDist + "c";
+        gfx.text(font, arrow, arrowCx - font.width(arrow) / 2, py + 4, col, true);
         int textW = font.width(label);
-        gfx.text(font, label, arrowCx - textW / 2, arrowCy + 11, WHITE, true);
+        gfx.text(font, label, arrowCx - textW / 2, py + 15, WHITE, true);
 
-        // === Triangle pointer from arrow panel toward target ===
         drawTrianglePointer(gfx, px, py, pw, ph, sdx, sdy, col);
-
-        // === Draw guide line from crosshair toward arrow ===
         drawGuideLine(gfx, cx, cy, px + pw / 2, py + ph / 2, col);
     }
 
-    /**
-     * Draw a small filled triangle outside the arrow panel, pointing toward the target.
-     */
     private void drawTrianglePointer(GuiGraphicsExtractor gfx, int px, int py, int pw, int ph,
                                       double dirX, double dirY, int color) {
-        // Determine which edge the triangle should be on
         int triSize = 6;
-
         if (Math.abs(dirX) > Math.abs(dirY)) {
-            // Left or right edge
             if (dirX > 0) {
-                // Right: triangle pointing right
                 int tx = px + pw;
                 int tcy = py + ph / 2;
                 for (int i = 0; i < triSize; i++) {
@@ -275,7 +319,6 @@ public class PlayerESP {
                     gfx.fill(tx + i, tcy - halfH, tx + i + 1, tcy + halfH, color);
                 }
             } else {
-                // Left: triangle pointing left
                 int tx = px;
                 int tcy = py + ph / 2;
                 for (int i = 0; i < triSize; i++) {
@@ -284,9 +327,7 @@ public class PlayerESP {
                 }
             }
         } else {
-            // Top or bottom edge
             if (dirY > 0) {
-                // Bottom: triangle pointing down
                 int ty = py + ph;
                 int tcx = px + pw / 2;
                 for (int i = 0; i < triSize; i++) {
@@ -294,7 +335,6 @@ public class PlayerESP {
                     gfx.fill(tcx - halfW, ty + i, tcx + halfW, ty + i + 1, color);
                 }
             } else {
-                // Top: triangle pointing up
                 int ty = py;
                 int tcx = px + pw / 2;
                 for (int i = 0; i < triSize; i++) {
@@ -305,9 +345,6 @@ public class PlayerESP {
         }
     }
 
-    /**
-     * Dashed colored line from crosshair toward the arrow indicator.
-     */
     private void drawGuideLine(GuiGraphicsExtractor gfx, int cx, int cy,
                                 int targetX, int targetY, int color) {
         double dx = targetX - cx;
@@ -317,8 +354,6 @@ public class PlayerESP {
 
         double ndx = dx / len;
         double ndy = dy / len;
-
-        // Draw dashes from 40% to 80% of the way
         int segments = 8;
         int semiAlpha = (color & 0x00FFFFFF) | 0x88000000;
 
@@ -331,11 +366,8 @@ public class PlayerESP {
             int ex = cx + (int)(ndx * len * endT);
             int ey = cy + (int)(ndy * len * endT);
 
-            int minLx = Math.min(sx, ex);
-            int minLy = Math.min(sy, ey);
-            int maxLx = Math.max(sx, ex) + 2;
-            int maxLy = Math.max(sy, ey) + 2;
-            gfx.fill(minLx, minLy, maxLx, maxLy, semiAlpha);
+            gfx.fill(Math.min(sx, ex), Math.min(sy, ey),
+                     Math.max(sx, ex) + 2, Math.max(sy, ey) + 2, semiAlpha);
         }
     }
 

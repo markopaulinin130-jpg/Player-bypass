@@ -1,6 +1,7 @@
 package com.playermod;
 
 import com.playermod.tracker.PlayerTracker;
+import com.playermod.tracker.BlockScanner;
 import com.playermod.render.PlayerESP;
 import com.playermod.render.InWorldRenderer;
 import net.fabricmc.api.ClientModInitializer;
@@ -20,6 +21,7 @@ public class PlayerMod implements ClientModInitializer {
 
     public static boolean enabled = false;
     private static final PlayerTracker tracker = new PlayerTracker();
+    private static final BlockScanner blockScanner = BlockScanner.getInstance();
     private static final PlayerESP esp = new PlayerESP();
     private static final InWorldRenderer worldRenderer = new InWorldRenderer(tracker);
 
@@ -67,15 +69,17 @@ public class PlayerMod implements ClientModInitializer {
 
             if (clearKey.consumeClick()) {
                 tracker.clearAll();
+                blockScanner.reset();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all tracked players")
+                        Component.literal("\u00a7e[PlayerMod] \u00a7fCleared all data")
                     );
                 }
             }
 
             if (enabled && client.level != null && client.player != null) {
                 tracker.tick(client);
+                blockScanner.tick(client);
             }
         });
 
