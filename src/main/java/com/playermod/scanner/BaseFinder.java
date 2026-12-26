@@ -574,6 +574,17 @@ public class BaseFinder {
         return newChunks.contains(chunkKey(cx, cz));
     }
 
+    public Map<Long, Integer> getChunkScores() { return chunkScores; }
+    public Map<Long, Integer> getSpawnersByChunk() { return spawnersByChunk; }
+    public Map<Long, Integer> getLightChanges() { return lightChanges; }
+    public Set<Long> getNewChunksSet() { return newChunks; }
+    public Set<Long> getAllSeen() { return allSeen; }
+
+    /** Extract chunk X from key */
+    public static int keyToX(long key) { return (int)(key >> 32); }
+    /** Extract chunk Z from key */
+    public static int keyToZ(long key) { return (int)(key & 0xFFFFFFFFL); }
+
     // ==========================================
     // DIRECTION HELPERS
     // ==========================================

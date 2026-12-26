@@ -2,6 +2,7 @@ package com.playermod;
 
 import com.playermod.scanner.BaseFinder;
 import com.playermod.render.BaseFinderHUD;
+import com.playermod.render.ChunkOverlayRenderer;
 import com.playermod.anticheat.TranslationGuard;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -66,6 +67,9 @@ public class PlayerMod implements ClientModInitializer {
 
         // Initialize scanner (registers chunk load event)
         finder.init();
+
+        // Register in-world chunk overlay renderer
+        ChunkOverlayRenderer.register();
 
         // Tick handler
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
