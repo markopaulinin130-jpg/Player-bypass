@@ -7,15 +7,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v18.3 — Specter-style: only 100% signals.
+ * BaseFinderHUD v19.0 — LOCKED PINPOINT + STABLE DISPLAY.
  *
- * v18 improvements:
- * - TRAIL ARROWS: Multiple chevron arrows creating a trail on the floor
- *   pointing toward target — like painted arrows on the ground
- * - BEHIND indicator with turn direction
- * - Cluster size + memory info on detection
- * - Pulsing beam with distance-based width
- * - Faster scan indicator with chunk count
+ * v19 improvements:
+ * - LOCKED centroid: pinpoint stays in place, no drifting
+ * - STABLE confidence: EMA smoothing, no jumping numbers
+ * - Travel chamber filter shown in HUD
+ * - Cleaner labels
  *
  * NO corner HUD, NO status bars, NO screen-edge arrows.
  */

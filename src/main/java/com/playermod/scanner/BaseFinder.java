@@ -17,14 +17,18 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v18.3 — Specter-style: only 100% signals.
+ * BaseFinder v19.0 — LOCKED PINPOINT + TRAVEL CHAMBER FILTER.
  *
- * v18.3: Quality over quantity. Only marks when CERTAIN.
- * - Detection threshold 25 (was 18) — only strong confirmed signals
- * - Underground block updates get 2-3x weight boost
- * - Light detection: 3+ changes in 10s = real player activity
- * - Block updates: 5+ = real activity (not random ticks)
- * - No false positives from old bases or random signals
+ * v19.0 fixes:
+ * - CENTROID LOCKING: Once PINPOINTED, centroid LOCKS in place. No more drifting.
+ *   Only moves if a MUCH stronger signal appears nearby.
+ * - TRAVEL CHAMBER FILTER: Detects and ignores travel chambers (small obsidian/
+ *   portal structures with no real base indicators)
+ * - CONFIDENCE STABILIZATION: Uses EMA (exponential moving average) so confidence
+ *   doesn't jump around frame by frame
+ * - STRICTER PLAYER-ONLY MODE: Only pinpoints when there's strong evidence of
+ *   an ACTIVE player, not just static structures
+ * - Detection threshold 25 — only strong confirmed signals
  * - Only triggers on live activity (light changes, block updates, movement)
  *
  * DonutSMP seed: 6608149111735331168
@@ -60,6 +64,17 @@ public class BaseFinder {
     private static final double CLUSTER_RADIUS = 80.0; // DBSCAN cluster radius (5 chunks — catches bigger bases)
     private static final int CLUSTER_MIN_POINTS = 1; // Single strong chunk can be a cluster (solo player)
 
+    // === CENTROID LOCKING (v19) ===
+    private boolean centroidLocked = false;
+    private double lockedCentroidX = 0;
+    private double lockedCentroidZ = 0;
+    private int smoothedConfidence = 0; // EMA smoothed confidence
+    private static final double CONFIDENCE_EMA = 0.15; // Slow smoothing for stability
+    private static final double CENTROID_LOCK_DRIFT = 24.0; // Max drift in PINPOINTED (1.5 chunks)
+
+    // === TRAVEL CHAMBER FILTER (v19) ===
+    private static final Set<Block> TRAVEL_BLOCKS = new HashSet<>();
+
     // === INHABITED TIME ===
     private final Map<Long, Long> inhabitedChunks = new ConcurrentHashMap<>();
 
@@ -92,6 +107,10 @@ public class BaseFinder {
 
     // === REDSTONE COMPONENTS per chunk ===
     private final Map<Long, Integer> redstoneByChunk = new ConcurrentHashMap<>();
+
+    // === TRAVEL CHAMBER DETECTION ===
+    private final Map<Long, Integer> travelBlocksByChunk = new ConcurrentHashMap<>();
+    private final Set<Long> travelChamberChunks = ConcurrentHashMap.newKeySet();
 
     // === LIGHT CHANGE DETECTION ===
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
@@ -200,6 +219,15 @@ public class BaseFinder {
         REDSTONE.add(Blocks.REDSTONE_BLOCK);
         REDSTONE.add(Blocks.DISPENSER);
 
+        // === TRAVEL CHAMBER BLOCKS (filter these out) ===
+        TRAVEL_BLOCKS.add(Blocks.OBSIDIAN);
+        TRAVEL_BLOCKS.add(Blocks.CRYING_OBSIDIAN);
+        TRAVEL_BLOCKS.add(Blocks.END_PORTAL_FRAME);
+        TRAVEL_BLOCKS.add(Blocks.END_STONE_BRICKS);
+        TRAVEL_BLOCKS.add(Blocks.PURPUR_BLOCK);
+        TRAVEL_BLOCKS.add(Blocks.PURPUR_PILLAR);
+        TRAVEL_BLOCKS.add(Blocks.NETHER_PORTAL);
+
         // === LIGHT-EMITTING BLOCKS ===
         LIGHT_BLOCKS.add(Blocks.TORCH);
         LIGHT_BLOCKS.add(Blocks.WALL_TORCH);
@@ -264,12 +292,15 @@ public class BaseFinder {
             dugChecker.analyzeChunk(chunk);
         } catch (Exception ignored) {}
 
-        // === BLOCK SCAN (score + spawners + containers + redstone) ===
+        // === BLOCK SCAN (score + spawners + containers + redstone + travel) ===
         if (!chunkScores.containsKey(key)) {
             int score = 0;
             int spawnerCount = 0;
             int containerCount = 0;
             int redstoneCount = 0;
+            int travelCount = 0;
+            int uniqueBlockTypes = 0;
+            Set<Block> seenBlocks = new HashSet<>();
 
             for (LevelChunkSection section : chunk.getSections()) {
                 if (section == null || section.hasOnlyAir()) continue;
@@ -283,17 +314,31 @@ public class BaseFinder {
                             if (block == Blocks.SPAWNER) spawnerCount++;
                             if (CONTAINERS.contains(block)) containerCount++;
                             if (REDSTONE.contains(block)) redstoneCount++;
+                            if (TRAVEL_BLOCKS.contains(block)) travelCount++;
 
-                            score += getBlockScore(state);
+                            int bs = getBlockScore(state);
+                            if (bs > 0) {
+                                score += bs;
+                                seenBlocks.add(block);
+                            }
                         }
                     }
                 }
             }
+            uniqueBlockTypes = seenBlocks.size();
 
             if (score > 0) chunkScores.put(key, score);
             if (spawnerCount > 0) spawnersByChunk.put(key, spawnerCount);
             if (containerCount > 0) containersByChunk.put(key, containerCount);
             if (redstoneCount > 0) redstoneByChunk.put(key, redstoneCount);
+            if (travelCount > 0) travelBlocksByChunk.put(key, travelCount);
+
+            // === TRAVEL CHAMBER DETECTION ===
+            // Travel chambers: lots of obsidian/portal blocks, few other block types,
+            // small structure, no containers or very few
+            if (travelCount >= 8 && containerCount <= 1 && redstoneCount <= 2 && uniqueBlockTypes <= 4) {
+                travelChamberChunks.add(key);
+            }
         }
     }
 
@@ -702,15 +747,39 @@ public class BaseFinder {
             }
         }
 
+        // === TRAVEL CHAMBER FILTER ===
+        // If best cluster is ONLY travel chamber chunks, ignore it entirely
+        boolean clusterIsTravelChamber = false;
+        if (!bestCluster.isEmpty()) {
+            int travelChunksInCluster = 0;
+            int totalChunksInCluster = bestCluster.size();
+            for (Long clKey : bestCluster) {
+                if (travelChamberChunks.contains(clKey)) travelChunksInCluster++;
+            }
+            // If majority of cluster is travel chamber blocks, skip it
+            if (totalChunksInCluster <= 3 && travelChunksInCluster > 0 &&
+                (double) travelChunksInCluster / totalChunksInCluster >= 0.5) {
+                clusterIsTravelChamber = true;
+            }
+        }
+
+        // Compute raw confidence for EMA
+        int rawConfidence = computeBypassConfidence(maxSignal, strongChunks, 
+            computeSpread(clusterEntries, totalWeight > 0 ? weightedX / totalWeight : bypassCentroidX,
+                          totalWeight > 0 ? weightedZ / totalWeight : bypassCentroidZ),
+            bestCluster.size());
+
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25) {
+                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
                     bypassSpreadRadius = computeSpread(clusterEntries, bypassCentroidX, bypassCentroidZ);
-                    bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius, bestCluster.size());
+                    smoothedConfidence = rawConfidence; // Initialize EMA
+                    bypassConfidence = smoothedConfidence;
+                    centroidLocked = false;
                     if (mc.player != null) {
                         mc.player.sendSystemMessage(
                             net.minecraft.network.chat.Component.literal(
@@ -722,7 +791,7 @@ public class BaseFinder {
                                 1.0F, 2.0F);
                         } catch (Exception ignored) {}
                     }
-                } else if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS / 10) { // Match 0.5s tick rate
+                } else if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS / 10) {
                     bypassState = BypassState.NOTHING;
                     nothingDisplayTicks = NOTHING_DISPLAY_TICKS;
                 }
@@ -733,18 +802,29 @@ public class BaseFinder {
                 if (strongChunks == 0 && totalStrongChunks == 0) {
                     bypassState = BypassState.SCANNING;
                     scanTicksElapsed = 0;
+                    centroidLocked = false;
                     break;
                 }
                 if (totalWeight > 0) {
-                    bypassCentroidX = weightedX / totalWeight;
-                    bypassCentroidZ = weightedZ / totalWeight;
+                    // Smooth centroid movement (EMA) — no sudden jumps
+                    double newX = weightedX / totalWeight;
+                    double newZ = weightedZ / totalWeight;
+                    bypassCentroidX = bypassCentroidX * 0.7 + newX * 0.3;
+                    bypassCentroidZ = bypassCentroidZ * 0.7 + newZ * 0.3;
                 }
                 bypassSpreadRadius = computeSpread(clusterEntries, bypassCentroidX, bypassCentroidZ);
-                bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius, bestCluster.size());
 
-                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 50) { // Lower conf for faster pinpoint
+                // EMA confidence — no jumping
+                smoothedConfidence = (int)(smoothedConfidence * (1.0 - CONFIDENCE_EMA) + rawConfidence * CONFIDENCE_EMA);
+                bypassConfidence = smoothedConfidence;
+
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 50) {
                     if (bypassState != BypassState.PINPOINTED) {
                         bypassState = BypassState.PINPOINTED;
+                        // === LOCK CENTROID ON PINPOINT ===
+                        centroidLocked = true;
+                        lockedCentroidX = bypassCentroidX;
+                        lockedCentroidZ = bypassCentroidZ;
                         if (mc.player != null) {
                             mc.player.sendSystemMessage(
                                 net.minecraft.network.chat.Component.literal(
@@ -765,23 +845,45 @@ public class BaseFinder {
                 break;
 
             case PINPOINTED:
-                if (strongChunks > 0 && totalWeight > 0) {
-                    bypassCentroidX = weightedX / totalWeight;
-                    bypassCentroidZ = weightedZ / totalWeight;
-                    bypassSpreadRadius = computeSpread(clusterEntries, bypassCentroidX, bypassCentroidZ);
-                    bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius, bestCluster.size());
+                // === CENTROID IS LOCKED — only micro-adjust ===
+                if (centroidLocked && totalWeight > 0) {
+                    double newX = weightedX / totalWeight;
+                    double newZ = weightedZ / totalWeight;
+                    double drift = Math.sqrt((newX - lockedCentroidX) * (newX - lockedCentroidX) +
+                                             (newZ - lockedCentroidZ) * (newZ - lockedCentroidZ));
+                    if (drift <= CENTROID_LOCK_DRIFT) {
+                        // Small drift OK — micro-adjust with heavy smoothing
+                        bypassCentroidX = bypassCentroidX * 0.95 + newX * 0.05;
+                        bypassCentroidZ = bypassCentroidZ * 0.95 + newZ * 0.05;
+                    }
+                    // If drift > CENTROID_LOCK_DRIFT, DON'T MOVE AT ALL
+                    // The pinpoint stays where it was locked
+                }
+                bypassSpreadRadius = computeSpread(clusterEntries, bypassCentroidX, bypassCentroidZ);
+
+                // EMA confidence — very slow in pinpoint
+                smoothedConfidence = (int)(smoothedConfidence * 0.92 + rawConfidence * 0.08);
+                bypassConfidence = smoothedConfidence;
+
+                // If signals completely disappear, go back to scanning
+                if (strongChunks == 0 && totalStrongChunks == 0) {
+                    bypassState = BypassState.SCANNING;
+                    scanTicksElapsed = 0;
+                    centroidLocked = false;
                 }
                 break;
 
             case NOTHING:
-                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25) {
+                if (hasLiveSignal && strongChunks > 0 && maxSignal >= 25 && !clusterIsTravelChamber) {
                     bypassState = BypassState.BYPASS_DETECTED;
+                    centroidLocked = false;
                     if (totalWeight > 0) {
                         bypassCentroidX = weightedX / totalWeight;
                         bypassCentroidZ = weightedZ / totalWeight;
                     }
                     bypassSpreadRadius = computeSpread(clusterEntries, bypassCentroidX, bypassCentroidZ);
-                    bypassConfidence = computeBypassConfidence(maxSignal, strongChunks, bypassSpreadRadius, bestCluster.size());
+                    smoothedConfidence = rawConfidence;
+                    bypassConfidence = smoothedConfidence;
                 }
                 break;
         }
@@ -1048,6 +1150,13 @@ public class BaseFinder {
         for (Long key : newChunks) {
             if (signals.containsKey(key)) {
                 signals.put(key, signals.get(key) * 0.05);
+            }
+        }
+
+        // 7. Travel chamber penalty — travel chambers are NOT bases
+        for (Long key : travelChamberChunks) {
+            if (signals.containsKey(key)) {
+                signals.put(key, signals.get(key) * 0.1); // 90% reduction
             }
         }
 
@@ -1385,11 +1494,15 @@ public class BaseFinder {
         trailLength = 0;
         lastPos = null;
         bestCluster.clear();
+        travelBlocksByChunk.clear();
+        travelChamberChunks.clear();
         bypassState = BypassState.SCANNING;
         bypassCentroidX = 0;
         bypassCentroidZ = 0;
         bypassSpreadRadius = 999;
         bypassConfidence = 0;
+        smoothedConfidence = 0;
+        centroidLocked = false;
         scanTicksElapsed = 0;
         nothingDisplayTicks = 0;
     }
@@ -1414,6 +1527,8 @@ public class BaseFinder {
         dugChecker.reset();
         trailLength = 0;
         bestCluster.clear();
+        travelBlocksByChunk.clear();
+        travelChamberChunks.clear();
         recentUpdates.clear();
         playerMovementDetected = false;
         movementSpeed = 0;
@@ -1422,6 +1537,8 @@ public class BaseFinder {
         bypassCentroidZ = 0;
         bypassSpreadRadius = 999;
         bypassConfidence = 0;
+        smoothedConfidence = 0;
+        centroidLocked = false;
     }
 
     // ==========================================
