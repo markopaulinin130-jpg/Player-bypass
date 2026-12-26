@@ -1,7 +1,6 @@
 package com.playermod;
 
 import com.playermod.tracker.PlayerTracker;
-import com.playermod.tracker.BlockScanner;
 import com.playermod.tracker.DeepChunkScanner;
 import com.playermod.tracker.TickDetector;
 import com.playermod.render.PlayerESP;
@@ -23,7 +22,6 @@ public class PlayerMod implements ClientModInitializer {
 
     public static boolean enabled = false;
     private static final PlayerTracker tracker = new PlayerTracker();
-    private static final BlockScanner blockScanner = BlockScanner.getInstance();
     private static final DeepChunkScanner deepScanner = DeepChunkScanner.getInstance();
     private static final TickDetector tickDetector = TickDetector.getInstance();
     private static final PlayerESP esp = new PlayerESP();
@@ -74,7 +72,6 @@ public class PlayerMod implements ClientModInitializer {
 
             if (clearKey.consumeClick()) {
                 tracker.clearAll();
-                blockScanner.reset();
                 deepScanner.reset();
                 tickDetector.reset();
                 if (client.player != null) {
@@ -86,7 +83,6 @@ public class PlayerMod implements ClientModInitializer {
 
             if (enabled && client.level != null && client.player != null) {
                 tracker.tick(client);
-                blockScanner.tick(client);
                 deepScanner.tick(client);
                 tickDetector.tick(client);
             }

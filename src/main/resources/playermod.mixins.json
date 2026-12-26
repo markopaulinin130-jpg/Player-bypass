@@ -3,9 +3,7 @@
   "package": "com.playermod.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "ClientPacketListenerMixin",
-    "EntityPacketMixin",
-    "SoundPacketMixin"
+    "ClientPacketListenerMixin"
   ],
   "injectors": {
     "defaultRequire": 0
