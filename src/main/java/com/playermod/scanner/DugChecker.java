@@ -127,8 +127,8 @@ public class DugChecker {
         NATURAL_UNDERGROUND.add(Blocks.SOUL_SAND);
         NATURAL_UNDERGROUND.add(Blocks.SOUL_SOIL);
         NATURAL_UNDERGROUND.add(Blocks.CANDLE);
-        NATURAL_UNDERGROUND.add(Blocks.GRAY_WOOL);
-        NATURAL_UNDERGROUND.add(Blocks.LIGHT_BLUE_WOOL);
+        // Ancient city wool — use registry name check in analyzeChunk instead
+        // (wool constants renamed in MC 26.3)
 
         // Dungeon / mineshaft / stronghold
         NATURAL_UNDERGROUND.add(Blocks.SPAWNER);
@@ -256,7 +256,18 @@ public class DugChecker {
                         } else if (NATURAL_STONE.contains(block)) {
                             stoneCount++;
                         } else if (!NATURAL_UNDERGROUND.contains(block)) {
-                            placedCount++;
+                            // Check registry name for blocks with renamed constants
+                            try {
+                                String path = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block).getPath();
+                                if (path.contains("_wool") || path.contains("_carpet") ||
+                                    path.contains("_candle")) {
+                                    // Ancient city / natural decoration — skip
+                                } else {
+                                    placedCount++;
+                                }
+                            } catch (Exception e) {
+                                placedCount++;
+                            }
                         }
                     }
                 }
