@@ -56,7 +56,7 @@ public class BaseFinder {
     private int bypassConfidence = 0;
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
-    private static final int SCAN_TIMEOUT_TICKS = 400; // 20 seconds scan — more time for render bubble
+    private static final int SCAN_TIMEOUT_TICKS = 600; // 30 seconds scan — wait for grace + render bubble
     private static final int NOTHING_DISPLAY_TICKS = 20; // 1 sec display — fast RTP cycle
     private static final double PINPOINT_RADIUS = 36.0; // ~2 chunks = pinpointed (easier threshold)
     private static final double NARROW_RADIUS = 96.0;   // 6 chunks = narrowing (triggers earlier)
@@ -101,6 +101,11 @@ public class BaseFinder {
     // === v19.1: REAL PLAYER UPDATES (non-redstone, non-farm) ===
     // Farm updates (hoppers, observers, pistons, redstone) are NOT player signals
     private final Map<Long, Integer> playerBlockUpdates = new ConcurrentHashMap<>();
+
+    // === v19.7: RENDER BUBBLE ONLY counter ===
+    // ONLY counts blocks below y=0 in loaded chunks after grace period
+    // Separate from playerBlockUpdates to avoid false positives from light/block updates
+    private final Map<Long, Integer> renderBubbleHits = new ConcurrentHashMap<>();
 
     // === SPAWNER FINDER ===
     private final Set<Long> spawnerPositions = ConcurrentHashMap.newKeySet();
@@ -658,20 +663,11 @@ public class BaseFinder {
                     if (Math.abs(chunkX - pCX) <= 2 && Math.abs(chunkZ - pCZ) <= 2) {
                         // Too close — might be our own data
                     } else {
-                        // RENDER BUBBLE DETECTED — this is a player below y=0!
-                        // Add MASSIVE signal — this is basically 100% player
-                        playerBlockUpdates.merge(chunkKey, 10, Integer::sum); // 10x weight
+                        // RENDER BUBBLE DETECTED — block below y=0 in loaded chunk!
+                        // v19.7: Track in SEPARATE counter — not mixed with other signals
+                        renderBubbleHits.merge(chunkKey, 1, Integer::sum);
+                        playerBlockUpdates.merge(chunkKey, 10, Integer::sum); // Also add to signal
                         recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), now));
-
-                        // Also track as light change for live signal
-                        long[] stamps = lightChangeTimestamps.computeIfAbsent(chunkKey, k -> new long[8]);
-                        int oldestIdx = 0;
-                        long oldestTime = Long.MAX_VALUE;
-                        for (int i = 0; i < stamps.length; i++) {
-                            if (stamps[i] < oldestTime) { oldestTime = stamps[i]; oldestIdx = i; }
-                        }
-                        stamps[oldestIdx] = now;
-                        lightChanges.merge(chunkKey, 1, Integer::sum);
                     }
                 }
             }
@@ -729,7 +725,7 @@ public class BaseFinder {
     // We track which chunks we've already loaded to avoid false positives from initial chunk load.
     private final Set<Long> initiallyLoadedChunks = ConcurrentHashMap.newKeySet();
     private final Map<Long, Long> chunkLoadTime = new ConcurrentHashMap<>();
-    private static final long CHUNK_LOAD_GRACE_MS = 10000; // 10s grace — balance between speed and accuracy
+    private static final long CHUNK_LOAD_GRACE_MS = 20000; // 20s grace — chunks MUST be fully loaded
 
     public void onChunkLoaded(int cx, int cz) {
         long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
@@ -1194,19 +1190,18 @@ public class BaseFinder {
         // Render bubble = block data below y=0 in already-loaded chunk = player there
         // No live signal = old base/farm = SKIP
 
-        // Check for render bubble blocks in cluster
+        // v19.7: Check DEDICATED render bubble counter — not mixed with other signals
         boolean hasRenderBubble = false;
         for (Long clKey : bestCluster) {
-            Integer pbu = playerBlockUpdates.get(clKey);
-            // Render bubble adds 10 per block, so 10+ = at least 1 bubble block
-            if (pbu != null && pbu >= 10) {
+            Integer rbh = renderBubbleHits.get(clKey);
+            // Need at least 3 render bubble blocks to confirm (anti-ESP sends ~3 around player)
+            if (rbh != null && rbh >= 3) {
                 hasRenderBubble = true;
                 break;
             }
         }
 
-        // v19.6: RENDER BUBBLE ONLY — movement gives false positives on raided bases
-        // Only render bubble = REAL player (anti-ESP sends blocks around hidden player)
+        // v19.7: RENDER BUBBLE ONLY — separate counter, no false positives
         boolean isLivePlayer = hasRenderBubble;
 
         switch (bypassState) {
@@ -1913,6 +1908,7 @@ public class BaseFinder {
         chunkScores.clear();
         blockUpdates.clear();
         playerBlockUpdates.clear();
+        renderBubbleHits.clear();
         topResults.clear();
         spawnerPositions.clear();
         spawnersByChunk.clear();
@@ -1960,6 +1956,7 @@ public class BaseFinder {
         chunkScores.clear();
         blockUpdates.clear();
         playerBlockUpdates.clear();
+        renderBubbleHits.clear();
         topResults.clear();
         spawnerPositions.clear();
         spawnersByChunk.clear();
