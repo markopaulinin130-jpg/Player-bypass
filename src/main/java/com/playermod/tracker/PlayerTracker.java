@@ -56,18 +56,23 @@ public class PlayerTracker {
         // Promote pending detections that have persisted
         promotePending(client, tick);
 
-        // ONLY notify in chat when CONFIRMED player (not suschunks)
+        // ONLY notify when LIVE activity confirmed (player is there RIGHT NOW)
         for (TrackedPlayer tp : tracked.values()) {
             if (!tp.hasNotifiedNew()) {
-                tp.setNotifiedNew(true);
-                String posInfo = "";
-                if (tp.getEstimatedChunk() != null) {
-                    int bx = tp.getEstimatedChunk().x() * 16 + 8;
-                    int bz = tp.getEstimatedChunk().z() * 16 + 8;
-                    posInfo = " near " + bx + ", " + bz;
+                // Check if live before notifying
+                boolean live = tp.getEstimatedChunk() != null &&
+                               chunkMonitor.isLiveNear(tp.getEstimatedChunk(), tick);
+                if (live || tp.getSoundSignals() > 0) {
+                    tp.setNotifiedNew(true);
+                    String posInfo = "";
+                    if (tp.getEstimatedChunk() != null) {
+                        int bx = tp.getEstimatedChunk().x() * 16 + 8;
+                        int bz = tp.getEstimatedChunk().z() * 16 + 8;
+                        posInfo = " near " + bx + ", " + bz;
+                    }
+                    notify(client, "\u00a74\u00a7l[PlayerBypass] \u00a7b\u00a7lLIVE player underground!" + posInfo);
+                    playSound(client);
                 }
-                notify(client, "\u00a74\u00a7l[PlayerBypass] \u00a7cPlayer underground!" + posInfo);
-                playSound(client);
             }
             if (tp.isPinpointed() && !tp.hasNotifiedPinpoint()) {
                 tp.setNotifiedPinpoint(true);
@@ -90,12 +95,18 @@ public class PlayerTracker {
         ClientLevel level = client.level;
         if (level == null) return;
 
-        // Only use CONFIRMED suspicious chunks (passed persistence check)
-        Set<ChunkPos> suspicious = chunkMonitor.getSuspiciousChunks();
-
-        if (tick % 5 == 0) {
-            Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
-            suspicious.addAll(polled);
+        // PRIORITY: Use LIVE chunks (ongoing activity = real player there NOW)
+        // Fall back to all suspicious only if no live chunks found
+        Set<ChunkPos> liveChunks = chunkMonitor.getLiveChunks(tick);
+        Set<ChunkPos> suspicious;
+        if (!liveChunks.isEmpty()) {
+            suspicious = liveChunks; // BEST: only chunks with live activity
+        } else {
+            suspicious = chunkMonitor.getSuspiciousChunks();
+            if (tick % 5 == 0) {
+                Set<ChunkPos> polled = chunkMonitor.scanLoadedChunks(client);
+                suspicious.addAll(polled);
+            }
         }
 
         // FILTER OUT SELF — remove chunks within 2c of player (that's YOU, not a hidden player)
@@ -209,8 +220,9 @@ public class PlayerTracker {
             // Already have max tracked — skip
             if (tracked.size() >= MAX_TRACKED) continue;
 
-            // Verify chunks still exist right now
+            // Verify chunks still exist AND have live activity
             Set<ChunkPos> stillLoaded = new HashSet<>();
+            boolean hasLiveActivity = false;
             ChunkPos selfChunk = client.player != null ? client.player.chunkPosition() : null;
             for (ChunkPos cp : pd.chunks) {
                 // Skip self chunks
@@ -219,12 +231,24 @@ public class PlayerTracker {
                     Math.abs(cp.z() - selfChunk.z()) < SELF_IGNORE_RADIUS) continue;
                 if (chunkMonitor.getSuspiciousChunks().contains(cp)) {
                     stillLoaded.add(cp);
+                    // Check for live activity near this chunk
+                    if (chunkMonitor.isLiveNear(cp, tick)) {
+                        hasLiveActivity = true;
+                    }
                 }
             }
 
             if (stillLoaded.size() < MIN_CLUSTER_SIZE) {
-                // Not enough chunks still loaded — fake
                 if (age > MIN_PERSIST_BEFORE_TRACK * 5) it.remove();
+                continue;
+            }
+
+            // REQUIRE live activity OR sound correlations for promotion
+            // This ensures we only track areas with a CURRENT player
+            if (!hasLiveActivity && pd.soundCorrelations < 1) {
+                // No live activity yet — keep waiting, don't promote
+                // But if it's been way too long with no activity, it's dead
+                if (age > MIN_PERSIST_BEFORE_TRACK * 10) it.remove();
                 continue;
             }
 

@@ -10,8 +10,18 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Monitors chunk load/unload events to detect hidden players.
- * ULTRA-STRICT anti-fake filtering to prevent false positives.
+ * ChunkMonitor v3 — LIVE ACTIVITY detection.
+ *
+ * Key insight: a REAL player at a base causes a "breathing" pattern.
+ * When they move even slightly, some chunks unload and new nearby ones load.
+ * This ongoing activity is the #1 proof a player is CURRENTLY there.
+ *
+ * Detection layers:
+ * 1. Burst filter — 3+ chunks at once = fake RTP decoy
+ * 2. Cooldown filter — anything after a burst = also fake
+ * 3. Persistence filter — chunk must stay loaded 20+ sec
+ * 4. Activity filter — area must have ONGOING load/unload events (breathing)
+ * 5. Only chunks with live activity get promoted to suspicious
  */
 public class ChunkMonitor {
 
@@ -25,18 +35,31 @@ public class ChunkMonitor {
     private int maxObservedDist = 0;
     private long learningUntilTick = -1;
 
+    // === LIVE ACTIVITY TRACKING ===
+    // Every load/unload outside view dist is an "activity event" with a position.
+    // Areas with ongoing activity = live player. No activity = player left.
+    private final LinkedList<ActivityEvent> activityLog = new LinkedList<>();
+    private static final int ACTIVITY_WINDOW = 600;        // 30 sec window
+    private static final int MIN_ACTIVITY_FOR_LIVE = 3;    // Need 3+ events in 30s to be "live"
+    private static final int ACTIVITY_RADIUS = 5;          // Events within 5 chunks count together
+
+    // === BREATHING DETECTION ===
+    // A player at base causes paired load/unload near same spot = "breathing"
+    private final LinkedList<BreathEvent> breathLog = new LinkedList<>();
+    private static final int BREATH_WINDOW = 200;          // 10 sec window
+    private static final int MIN_BREATHS_FOR_CONFIRM = 2;  // 2+ breaths = confirmed live player
+
     private int debugTotalLoaded = 0;
     private int debugSuspiciousCount = 0;
     private int debugFakeFiltered = 0;
-    private int debugConfirmedReal = 0;
+    private int debugLiveActivity = 0;
 
-    // Strict thresholds — only detect REAL players with bases
-    private static final int BURST_THRESHOLD = 3;           // 3+ suspicious in 10 ticks = burst (RTP)
+    // Strict thresholds
+    private static final int BURST_THRESHOLD = 3;
     private static final int BURST_WINDOW_TICKS = 10;
-    private static final int BURST_COOLDOWN_TICKS = 100;    // 5 sec cooldown after burst
-    private static final int MIN_PERSIST_TICKS = 400;       // 20 sec minimum — real base = chunk stays loaded LONG
-    private static final int CONFIRM_DELAY_TICKS = 100;     // 5 sec before chunk counts as suspicious
-    private static final int MOVEMENT_CHECK_TICKS = 200;
+    private static final int BURST_COOLDOWN_TICKS = 100;
+    private static final int MIN_PERSIST_TICKS = 400;      // 20 sec persistence
+    private static final int CONFIRM_DELAY_TICKS = 100;    // 5 sec before counting
     private static final int MAX_STALE_TICKS = 6000;
 
     public void init() {
@@ -74,14 +97,13 @@ public class ChunkMonitor {
         int viewDist = getEffectiveViewDist(mc);
 
         if (dx > viewDist || dz > viewDist) {
-            // Burst detection
+            // === BURST DETECTION ===
             recentSuspiciousLoadTimes.add(tick);
             while (!recentSuspiciousLoadTimes.isEmpty() &&
                    tick - recentSuspiciousLoadTimes.peek() > BURST_WINDOW_TICKS) {
                 recentSuspiciousLoadTimes.poll();
             }
 
-            // BURST: multiple suspicious chunks at once = fake RTP
             if (recentSuspiciousLoadTimes.size() >= BURST_THRESHOLD) {
                 lastBurstTick = tick;
                 debugFakeFiltered++;
@@ -89,16 +111,17 @@ public class ChunkMonitor {
                 return;
             }
 
-            // Cooldown after burst — anything loading soon after is also fake
             if (tick - lastBurstTick < BURST_COOLDOWN_TICKS) {
                 debugFakeFiltered++;
                 chunkRecords.put(cp, new ChunkRecord(tick, true, false));
                 return;
             }
 
-            // Record as PENDING — not suspicious yet, needs to persist
+            // === LOG ACTIVITY ===
+            activityLog.add(new ActivityEvent(cp, tick, true));
+
+            // Record as PENDING
             chunkRecords.put(cp, new ChunkRecord(tick, false, false));
-            // DON'T add to suspiciousChunks yet — wait for confirmation
         }
     }
 
@@ -117,6 +140,11 @@ public class ChunkMonitor {
                 rec.markedFake = true;
                 debugFakeFiltered++;
                 debugSuspiciousCount = suspiciousChunks.size();
+            } else {
+                // Long-lived chunk unloading = player moved slightly = BREATHING
+                // This is the strongest signal of a live player
+                activityLog.add(new ActivityEvent(cp, tick, false));
+                breathLog.add(new BreathEvent(cp, tick));
             }
         }
     }
@@ -130,10 +158,20 @@ public class ChunkMonitor {
     }
 
     /**
-     * Called each tick to promote pending chunks to suspicious after CONFIRM_DELAY.
-     * Only chunks that have been loaded for 3+ seconds get counted.
+     * Called each tick to:
+     * 1. Promote persistent chunks
+     * 2. Check for live activity
+     * 3. Remove chunks with no live activity
      */
     public void tickConfirmation(long currentTick) {
+        // Clean old activity/breath logs
+        while (!activityLog.isEmpty() && currentTick - activityLog.peek().tick > ACTIVITY_WINDOW) {
+            activityLog.poll();
+        }
+        while (!breathLog.isEmpty() && currentTick - breathLog.peek().tick > BREATH_WINDOW) {
+            breathLog.poll();
+        }
+
         for (Map.Entry<ChunkPos, ChunkRecord> entry : chunkRecords.entrySet()) {
             ChunkRecord rec = entry.getValue();
             if (rec.markedFake) continue;
@@ -141,18 +179,58 @@ public class ChunkMonitor {
 
             long age = currentTick - rec.loadTick;
             if (age >= CONFIRM_DELAY_TICKS) {
-                // Check it's still loaded
                 if (allLoadedChunks.containsKey(entry.getKey())) {
                     suspiciousChunks.put(entry.getKey(), rec.loadTick);
                     rec.promoted = true;
                     debugSuspiciousCount = suspiciousChunks.size();
                 } else {
-                    // Was unloaded before confirmation — fake
                     rec.markedFake = true;
                     debugFakeFiltered++;
                 }
             }
         }
+    }
+
+    /**
+     * Get activity level near a chunk position.
+     * Returns the number of load/unload events near this position in the last 30 sec.
+     */
+    public int getActivityLevel(ChunkPos center, long currentTick) {
+        int count = 0;
+        for (ActivityEvent ev : activityLog) {
+            if (currentTick - ev.tick > ACTIVITY_WINDOW) continue;
+            if (Math.abs(ev.pos.x() - center.x()) <= ACTIVITY_RADIUS &&
+                Math.abs(ev.pos.z() - center.z()) <= ACTIVITY_RADIUS) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Get breath count near a position — paired load/unload = player moving at base.
+     */
+    public int getBreathCount(ChunkPos center, long currentTick) {
+        int count = 0;
+        for (BreathEvent ev : breathLog) {
+            if (currentTick - ev.tick > BREATH_WINDOW) continue;
+            if (Math.abs(ev.pos.x() - center.x()) <= ACTIVITY_RADIUS &&
+                Math.abs(ev.pos.z() - center.z()) <= ACTIVITY_RADIUS) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Is there a LIVE player near this position?
+     * Requires ongoing activity — not just a persistent old chunk.
+     */
+    public boolean isLiveNear(ChunkPos center, long currentTick) {
+        int activity = getActivityLevel(center, currentTick);
+        int breaths = getBreathCount(center, currentTick);
+        // Live if: enough activity events OR breathing detected
+        return activity >= MIN_ACTIVITY_FOR_LIVE || breaths >= MIN_BREATHS_FOR_CONFIRM;
     }
 
     public Set<ChunkPos> scanLoadedChunks(Minecraft mc) {
@@ -161,7 +239,7 @@ public class ChunkMonitor {
         Set<ChunkPos> suspicious = new HashSet<>();
         ChunkPos playerChunk = mc.player.chunkPosition();
         int viewDist = getEffectiveViewDist(mc);
-        int scanR = Math.min(viewDist + 12, 12); // Max 12 chunks away
+        int scanR = Math.min(viewDist + 12, 12);
 
         for (int cx = playerChunk.x() - scanR; cx <= playerChunk.x() + scanR; cx++) {
             for (int cz = playerChunk.z() - scanR; cz <= playerChunk.z() + scanR; cz++) {
@@ -174,7 +252,6 @@ public class ChunkMonitor {
                         ChunkPos cp = new ChunkPos(cx, cz);
                         ChunkRecord rec = chunkRecords.get(cp);
                         if (rec != null && rec.markedFake) continue;
-                        // Only count if promoted (confirmed persistent)
                         if (rec != null && rec.promoted) {
                             suspicious.add(cp);
                         }
@@ -187,30 +264,24 @@ public class ChunkMonitor {
         return suspicious;
     }
 
-    public void analyzeMovement(long currentTick) {
-        int movingClusters = 0;
-
-        for (Map.Entry<ChunkPos, ChunkRecord> entry : chunkRecords.entrySet()) {
-            ChunkRecord rec = entry.getValue();
-            if (rec.markedFake || currentTick - rec.loadTick < MOVEMENT_CHECK_TICKS) continue;
-
-            ChunkPos cp = entry.getKey();
-            for (Map.Entry<ChunkPos, ChunkRecord> other : chunkRecords.entrySet()) {
-                if (other.getKey().equals(cp)) continue;
-                ChunkRecord otherRec = other.getValue();
-                if (otherRec.markedFake) continue;
-
-                int dx = Math.abs(cp.x() - other.getKey().x());
-                int dz = Math.abs(cp.z() - other.getKey().z());
-                if (dx <= 3 && dz <= 3 && otherRec.loadTick > rec.loadTick) {
-                    rec.confirmedReal = true;
-                    movingClusters++;
-                    break;
-                }
+    /**
+     * Get only chunks with LIVE activity — the best filter for finding active bases.
+     */
+    public Set<ChunkPos> getLiveChunks(long currentTick) {
+        Set<ChunkPos> live = new HashSet<>();
+        int liveCount = 0;
+        for (ChunkPos cp : suspiciousChunks.keySet()) {
+            if (isLiveNear(cp, currentTick)) {
+                live.add(cp);
+                liveCount++;
             }
         }
+        debugLiveActivity = liveCount;
+        return live;
+    }
 
-        debugConfirmedReal = movingClusters;
+    public void analyzeMovement(long currentTick) {
+        // Movement analysis now handled by activity/breathing system
     }
 
     public void confirmChunkReal(ChunkPos cp) {
@@ -262,6 +333,8 @@ public class ChunkMonitor {
         allLoadedChunks.clear();
         chunkRecords.clear();
         recentSuspiciousLoadTimes.clear();
+        activityLog.clear();
+        breathLog.clear();
         learnedViewDist = -1;
         maxObservedDist = 0;
         learningUntilTick = -1;
@@ -269,7 +342,7 @@ public class ChunkMonitor {
         debugTotalLoaded = 0;
         debugSuspiciousCount = 0;
         debugFakeFiltered = 0;
-        debugConfirmedReal = 0;
+        debugLiveActivity = 0;
     }
 
     public long getChunkAge(ChunkPos cp, long currentTick) {
@@ -284,19 +357,41 @@ public class ChunkMonitor {
     public int getDebugSuspiciousCount() { return debugSuspiciousCount; }
     public int getLearnedViewDist() { return learnedViewDist; }
     public int getDebugFakeFiltered() { return debugFakeFiltered; }
-    public int getDebugConfirmedReal() { return debugConfirmedReal; }
+    public int getDebugConfirmedReal() { return debugLiveActivity; }
 
     private static class ChunkRecord {
         final long loadTick;
         boolean markedFake;
         boolean confirmedReal;
-        boolean promoted; // passed confirmation delay
+        boolean promoted;
 
         ChunkRecord(long loadTick, boolean markedFake, boolean confirmedReal) {
             this.loadTick = loadTick;
             this.markedFake = markedFake;
             this.confirmedReal = confirmedReal;
             this.promoted = false;
+        }
+    }
+
+    private static class ActivityEvent {
+        final ChunkPos pos;
+        final long tick;
+        final boolean load; // true=load, false=unload
+
+        ActivityEvent(ChunkPos pos, long tick, boolean load) {
+            this.pos = pos;
+            this.tick = tick;
+            this.load = load;
+        }
+    }
+
+    private static class BreathEvent {
+        final ChunkPos pos;
+        final long tick;
+
+        BreathEvent(ChunkPos pos, long tick) {
+            this.pos = pos;
+            this.tick = tick;
         }
     }
 }

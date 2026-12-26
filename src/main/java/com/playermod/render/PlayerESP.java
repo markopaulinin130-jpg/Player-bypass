@@ -48,6 +48,7 @@ public class PlayerESP {
         int chunkCount = 0;
         boolean pinpointed = false;
         boolean isStationary = false;
+        boolean isLive = false;
         String timeStr = "";
         double confidence = 0;
 
@@ -55,6 +56,8 @@ public class PlayerESP {
         for (TrackedPlayer tp : tracker.getTrackedPlayers()) {
             if (best == null || tp.getConfidence() > best.getConfidence()) best = tp;
         }
+
+        ChunkMonitor monitor = tracker.getChunkMonitor();
 
         if (best != null && best.getEstimatedPos() != null) {
             targetPos = best.getEstimatedPos();
@@ -64,15 +67,20 @@ public class PlayerESP {
             timeStr = best.formatTime(tick);
             confidence = best.getConfidence();
             isStationary = best.isStationary();
+            // Check if there's live activity near the tracked player
+            if (best.getEstimatedChunk() != null) {
+                isLive = monitor.isLiveNear(best.getEstimatedChunk(), tick);
+            }
         } else {
-            ChunkMonitor monitor = tracker.getChunkMonitor();
-            Set<ChunkPos> susChunks = monitor.getSuspiciousChunks();
+            // Prefer LIVE chunks over just suspicious
+            Set<ChunkPos> liveChunks = monitor.getLiveChunks(tick);
+            Set<ChunkPos> susChunks = liveChunks.isEmpty() ? monitor.getSuspiciousChunks() : liveChunks;
             ChunkPos bestChunk = null;
             long bestAge = 0;
             for (ChunkPos cp : susChunks) {
-                int dx = Math.abs(cp.x() - playerChunk.x());
-                int dz = Math.abs(cp.z() - playerChunk.z());
-                int d = Math.max(dx, dz);
+                int dx2 = Math.abs(cp.x() - playerChunk.x());
+                int dz2 = Math.abs(cp.z() - playerChunk.z());
+                int d = Math.max(dx2, dz2);
                 if (d >= 2 && d <= 12) {
                     long age = monitor.getChunkAge(cp, tick);
                     if (age > bestAge) { bestAge = age; bestChunk = cp; }
@@ -82,13 +90,13 @@ public class PlayerESP {
                 int bx = bestChunk.x() * 16 + 8;
                 int bz = bestChunk.z() * 16 + 8;
                 targetPos = new Vec3(bx, 0, bz);
-                double dx2 = bx - pos.x;
-                double dz2 = bz - pos.z;
-                chunkDist = (int)(Math.sqrt(dx2 * dx2 + dz2 * dz2) / 16);
+                double ddx = bx - pos.x;
+                double ddz = bz - pos.z;
+                chunkDist = (int)(Math.sqrt(ddx * ddx + ddz * ddz) / 16);
                 chunkCount = 1;
                 timeStr = (bestAge / 20) + "s";
-                // If it's been there 30+ sec, it's stationary
                 isStationary = bestAge >= 600;
+                isLive = monitor.isLiveNear(bestChunk, tick);
             }
         }
 
@@ -109,11 +117,11 @@ public class PlayerESP {
         String status;
         int sCol;
         if (pinpointed) {
-            status = isStationary ? "\u2713 BASE" : "\u2713 PINPOINT";
-            sCol = isStationary ? CYAN : MAGENTA;
+            status = isLive ? "\u2713 LIVE BASE" : (isStationary ? "\u2713 BASE" : "\u2713 PINPOINT");
+            sCol = isLive ? CYAN : MAGENTA;
         } else if (hasTarget) {
-            status = isStationary ? "base?" : "tracking";
-            sCol = isStationary ? CYAN : GREEN;
+            status = isLive ? "LIVE" : (isStationary ? "base?" : "tracking");
+            sCol = isLive ? CYAN : GREEN;
         } else {
             status = "scanning";
             sCol = GRAY;
@@ -145,9 +153,13 @@ public class PlayerESP {
 
         // === 2. BIG SCREEN-EDGE ARROW ===
         if (hasTarget) {
+            liveFlag = isLive;
             renderBigArrow(gfx, font, mc, targetPos, pos, yaw, chunkDist, pinpointed, isStationary, tick);
         }
     }
+
+    private boolean liveFlag = false;
+    public void setLiveFlag(boolean v) { liveFlag = v; }
 
     private void renderBigArrow(GuiGraphicsExtractor gfx, Font font, Minecraft mc,
                                  Vec3 target, Vec3 player, float yaw,
@@ -221,7 +233,8 @@ public class PlayerESP {
 
         // Distance + label
         String label = chunkDist + "c";
-        if (isStationary) label = "BASE " + chunkDist + "c";
+        if (liveFlag) label = "LIVE " + chunkDist + "c";
+        else if (isStationary) label = "BASE " + chunkDist + "c";
         else if (pinpointed) label = "HERE " + chunkDist + "c";
         int textW = font.width(label);
         gfx.text(font, label, arrowCx - textW / 2, arrowCy + 11, WHITE, true);
