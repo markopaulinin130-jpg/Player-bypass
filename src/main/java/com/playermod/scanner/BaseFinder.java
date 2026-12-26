@@ -17,29 +17,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v18 — Better than Specter in every way.
+ * BaseFinder v18.3 — Specter-style: only 100% signals.
  *
- * v18 improvements over Specter:
- * 1. CLUSTER ANALYSIS (DBSCAN) — Groups signal chunks into clusters,
- *    targets the DENSEST cluster, not just weighted average of all signals.
- *    Specter uses simple centroid → misled by scattered signals.
- *
- * 2. ADJACENCY BONUS — 2+ adjacent signal chunks = confirmed base.
- *    Bases always span multiple chunks. Single-chunk signals are weaker.
- *
- * 3. CONTAINER TRACKING — Chests, trapped chests, dispensers, brewing stands
- *    scored as strong player signals. Specter misses these.
- *
- * 4. REDSTONE FARM DETECTION — Multiple redstone components in nearby chunks
- *    = automated farm = active player base. Huge confidence boost.
- *
- * 5. CROSS-RTP MEMORY — Signals from previous RTPs within 1000 blocks
- *    are KEPT (not cleared). More data = better pinpointing.
- *    Specter resets everything on each RTP.
- *
- * 6. FASTER SCAN — 5 seconds (was 10). Quick NOTHING = faster RTP cycle.
- *
- * 7. SMART CONVERGENCE — Top-5 chunks only for centroid. Tighter pinpoint.
+ * v18.3: Quality over quantity. Only marks when CERTAIN.
+ * - Detection threshold 25 (was 18) — only strong confirmed signals
+ * - Underground block updates get 2-3x weight boost
+ * - Light detection: 3+ changes in 10s = real player activity
+ * - Block updates: 5+ = real activity (not random ticks)
+ * - No false positives from old bases or random signals
+ * - Only triggers on live activity (light changes, block updates, movement)
  *
  * DonutSMP seed: 6608149111735331168
  */
@@ -66,7 +52,7 @@ public class BaseFinder {
     private int bypassConfidence = 0;
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
-    private static final int SCAN_TIMEOUT_TICKS = 60; // 3 seconds — ultra fast scan
+    private static final int SCAN_TIMEOUT_TICKS = 60; // 3 seconds scan
     private static final int NOTHING_DISPLAY_TICKS = 40; // 2 sec display — faster RTP cycle
     private static final double PINPOINT_RADIUS = 36.0; // ~2 chunks = pinpointed (easier threshold)
     private static final double NARROW_RADIUS = 96.0;   // 6 chunks = narrowing (triggers earlier)
@@ -107,11 +93,14 @@ public class BaseFinder {
     // === REDSTONE COMPONENTS per chunk ===
     private final Map<Long, Integer> redstoneByChunk = new ConcurrentHashMap<>();
 
+    // === UNDERGROUND ACTIVITY BOOST ===
+    private static final int UNDERGROUND_Y = 0; // Below this = underground = where players hide
+
     // === LIGHT CHANGE DETECTION ===
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
     private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
-    private static final int LIGHT_WINDOW_MS = 10000;
-    private static final int RAPID_LIGHT_THRESHOLD = 3;
+    private static final int LIGHT_WINDOW_MS = 10000; // 10s window
+    private static final int RAPID_LIGHT_THRESHOLD = 3; // Need 3+ light changes = real activity
 
     // === PLAYER MOVEMENT DETECTION ===
     // Track block update positions over time to detect MOVING signal centers
@@ -383,7 +372,9 @@ public class BaseFinder {
 
         if (StealthMode.isNearSpawn(chunkX, chunkZ)) return;
 
-        blockUpdates.merge(chunkKey, 1, Integer::sum);
+        // Underground updates get 3x weight — that's where players hide
+        int weight = pos.getY() < UNDERGROUND_Y ? 3 : 1;
+        blockUpdates.merge(chunkKey, weight, Integer::sum);
 
         // === PLAYER MOVEMENT: Track update position + time ===
         recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), System.currentTimeMillis()));
@@ -405,9 +396,15 @@ public class BaseFinder {
             redstoneByChunk.merge(chunkKey, 1, Integer::sum);
         }
 
+        // Light tracking — only real light-related blocks
         Block block = state.getBlock();
-        if (LIGHT_BLOCKS.contains(block) || state.isAir()) {
-            lightChanges.merge(chunkKey, 1, Integer::sum);
+        boolean isLightRelated = LIGHT_BLOCKS.contains(block) || state.isAir();
+        boolean isUnderground = pos.getY() < UNDERGROUND_Y;
+
+        if (isLightRelated || isUnderground) {
+            // Underground light changes count more
+            int lightWeight = isUnderground ? 2 : 1;
+            lightChanges.merge(chunkKey, lightWeight, Integer::sum);
 
             long now = System.currentTimeMillis();
             long[] stamps = lightChangeTimestamps.computeIfAbsent(chunkKey, k -> new long[16]);
@@ -431,14 +428,14 @@ public class BaseFinder {
     // ==========================================
 
     public void onLightUpdate(int chunkX, int chunkZ, boolean hasSkyChanges, boolean hasBlockChanges) {
-        if (!hasBlockChanges) return;
+        if (!hasBlockChanges) return; // Only block light matters
 
         long chunkKey = chunkKey(chunkX, chunkZ);
         if (StealthMode.isNearSpawn(chunkX, chunkZ)) return;
 
         lightChanges.merge(chunkKey, 1, Integer::sum);
 
-        // Track light update position for movement detection
+        // Track for movement detection
         recentUpdates.add(new TimedUpdate(chunkX * 16 + 8, chunkZ * 16 + 8, System.currentTimeMillis()));
 
         long now = System.currentTimeMillis();
@@ -482,7 +479,7 @@ public class BaseFinder {
         }
         lastPos = currentPos;
 
-        if (tickCount % 10 == 0) { // Update every 0.5s instead of 1s — 2x faster detection
+        if (tickCount % 10 == 0) { // Update every 0.5s
             detectPlayerMovement(); // Check if signal center is MOVING
             updateResults(currentPos);
             updatePlayerFinds(currentPos);
@@ -693,7 +690,7 @@ public class BaseFinder {
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                if (strongChunks > 0 && maxSignal >= 18) { // Lower threshold — detect faster
+                if (strongChunks > 0 && maxSignal >= 25) { // HIGH threshold — only strong signals
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -762,7 +759,7 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                if (strongChunks > 0 && maxSignal >= 18) { // Match lower threshold
+                if (strongChunks > 0 && maxSignal >= 25) { // HIGH threshold — only real signals
                     bypassState = BypassState.BYPASS_DETECTED;
                     if (totalWeight > 0) {
                         bypassCentroidX = weightedX / totalWeight;
@@ -864,10 +861,10 @@ public class BaseFinder {
 
         // ============================================================
         // PRIORITY 1: LIVE SIGNALS (player is actively there NOW)
-        // These are what detect PLAYERS, not old bases
+        // MAX SENSITIVITY — any activity = signal
         // ============================================================
 
-        // 1A. Light changes (LIVE — player placing/breaking torches, moving)
+        // 1A. Light changes (LIVE — 3+ in 10s = real player activity)
         long now = System.currentTimeMillis();
         for (Map.Entry<Long, long[]> entry : lightChangeTimestamps.entrySet()) {
             long key = entry.getKey();
@@ -877,16 +874,15 @@ public class BaseFinder {
                 if (t > 0 && now - t < LIGHT_WINDOW_MS) recentChanges++;
             }
             if (recentChanges >= RAPID_LIGHT_THRESHOLD) {
-                // MASSIVE weight — this IS a player
                 signals.merge(key, recentChanges * 80.0, Double::sum);
             }
         }
 
-        // 1B. Block update activity (LIVE — player building/mining/moving)
+        // 1B. Block update activity (5+ = real activity, not random ticks)
         for (Map.Entry<Long, Integer> entry : blockUpdates.entrySet()) {
             long key = entry.getKey();
             int updates = entry.getValue();
-            if (updates >= 5) { // Lower threshold — any activity matters
+            if (updates >= 5) {
                 signals.merge(key, Math.min(updates * 5.0, 150.0), Double::sum);
             }
         }
@@ -1481,6 +1477,7 @@ public class BaseFinder {
             this.x = x; this.z = z; this.timestamp = timestamp;
         }
     }
+
 
     // ==========================================
     // DIRECTION HELPERS

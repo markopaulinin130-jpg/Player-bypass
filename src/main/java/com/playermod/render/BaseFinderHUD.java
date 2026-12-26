@@ -7,7 +7,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v18 — Better than Specter display.
+ * BaseFinderHUD v18.3 — Specter-style: only 100% signals.
  *
  * v18 improvements:
  * - TRAIL ARROWS: Multiple chevron arrows creating a trail on the floor
@@ -133,10 +133,10 @@ public class BaseFinderHUD {
         int cluster = finder.getClusterSize();
 
         boolean moving = finder.isPlayerMovementDetected();
-        String label1 = moving ? "PLAYER MOVING!" : "Bypass chunk!";
+        String label1 = moving ? "PLAYER MOVING!" : "Player detected";
         String label2 = conf + "%  " + dist + "m";
         if (cluster > 1) label2 += "  [" + cluster + "]";
-        if (moving) label2 += "  \u279c"; // arrow indicating movement
+        if (moving) label2 += "  \u279c";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
