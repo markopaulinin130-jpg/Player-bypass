@@ -59,7 +59,7 @@ public class PlayerESP {
 
         // === CORNER HUD ===
         int x = 3, y = 3, w = 170;
-        int lines = hasTargets ? 4 : 3;
+        int lines = hasTargets ? 5 : 4;
         int totalH = lines * 10 + 8;
 
         int topCol = playerC > 0 ? 0xFF00FFFF : baseC > 0 ? 0xFFFF55FF :
@@ -91,6 +91,17 @@ public class PlayerESP {
         drawStat(gfx, font, "U:", sc.getUpdateCount(), 0xFFFFAA00, ox, ty);
         ox += font.width("U:" + sc.getUpdateCount()) + 3;
         drawStat(gfx, font, "E:", sc.getEntityLeakCount(), 0xFFFF5555, ox, ty);
+        ty += 10;
+
+        // Storage + NewChunk stats (second line)
+        int sx2 = x + 3;
+        drawStat(gfx, font, "\u2302:", sc.getStorageCount(), 0xFFFF55FF, sx2, ty);
+        sx2 += font.width("\u2302:" + sc.getStorageCount()) + 3;
+        drawStat(gfx, font, "Stash:", sc.getStorageHitCount(), 0xFFFFAA55, sx2, ty);
+        sx2 += font.width("Stash:" + sc.getStorageHitCount()) + 3;
+        drawStat(gfx, font, "New:", sc.getNewChunkCount(), 0xFF55FF55, sx2, ty);
+        sx2 += font.width("New:" + sc.getNewChunkCount()) + 3;
+        drawStat(gfx, font, "Old:", sc.getOldChunkCount(), 0xFFAAAAAA, sx2, ty);
         ty += 10;
 
         // Targets + tri

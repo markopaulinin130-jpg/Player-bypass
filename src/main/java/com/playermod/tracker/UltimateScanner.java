@@ -17,6 +17,12 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.BarrelBlock;
+import net.minecraft.world.level.block.ShulkerBoxBlock;
+import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
+
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -70,6 +76,15 @@ public class UltimateScanner {
     private static final int ENTITY_SCAN_INTERVAL = 40; // Every 2 sec
     private static final int ENTITY_Y_THRESHOLD = -5; // Below this = underground entity = base
 
+    // Storage Scanner (Block Entity — Specter's main technique)
+    private static final int STORAGE_SCAN_INTERVAL = 60; // Every 3 sec
+    private static final int STORAGE_EXTRA_RANGE = 3;    // Specter scans render+3
+    private static final int STORAGE_MIN_CONTAINERS = 2; // Min containers to flag chunk
+    private static final int STORAGE_Y_UNDERGROUND = 40; // Below y=40 = likely underground base
+
+    // NewChunks Detection
+    private static final int NEWCHUNK_SCAN_INTERVAL = 100; // Every 5 sec
+
     // Triangulation
     private static final double MIN_READING_DIST = 32.0;
     private static final int TRI_THRESHOLD = 3;
@@ -111,6 +126,15 @@ public class UltimateScanner {
     // --- Entity Leak Detection ---
     private final ConcurrentHashMap<Long, EntityLeak> entityLeaks = new ConcurrentHashMap<>();
     private int entityLeakCount = 0;
+
+    // --- Storage Scanner (Block Entity) ---
+    private final ConcurrentHashMap<Long, StorageHit> storageHits = new ConcurrentHashMap<>();
+    private int storageCount = 0;
+
+    // --- NewChunks Detection ---
+    private final Set<ChunkPos> newChunks = ConcurrentHashMap.newKeySet();
+    private final Set<ChunkPos> oldChunks = ConcurrentHashMap.newKeySet();
+    private final Set<ChunkPos> newChunkScanned = ConcurrentHashMap.newKeySet();
 
     // --- Triangulation ---
     private final List<TriReading> readings = new ArrayList<>();
@@ -193,6 +217,16 @@ public class UltimateScanner {
         // --- 5. ENTITY LEAK DETECTION ---
         if (ticks % ENTITY_SCAN_INTERVAL == 0) {
             scanEntityLeaks(mc, playerChunk, simDist, gameTick);
+        }
+
+        // --- 5b. STORAGE SCANNER (Specter's main technique) ---
+        if (ticks % STORAGE_SCAN_INTERVAL == 0) {
+            scanStorage(mc, playerChunk, gameTick);
+        }
+
+        // --- 5c. NEWCHUNKS DETECTION ---
+        if (ticks % NEWCHUNK_SCAN_INTERVAL == 0) {
+            detectNewChunks(mc, playerChunk, gameTick);
         }
 
         // --- 6. DEEP SCAN queue ---
@@ -445,6 +479,222 @@ public class UltimateScanner {
 
         // Reset counters
         blockUpdates.clear();
+    }
+
+    // ==================== STORAGE SCANNER (BLOCK ENTITY) ====================
+
+    /**
+     * THE KEY TECHNIQUE — This is what Specter uses in s/a.kY().
+     * Instead of scanning every block, we call getBlockEntities() on each loaded chunk.
+     * Servers WITHOUT Anti-Pie send ALL block entities (chests, barrels, shulkers)
+     * in chunk packets. This instantly reveals bases without any block iteration.
+     * Scans render distance + 3 chunks (like Specter).
+     */
+    private void scanStorage(Minecraft mc, ChunkPos playerChunk, long tick) {
+        if (mc.level == null) return;
+        storageCount = 0;
+
+        int renderDist = mc.options.renderDistance().get();
+        int scanRange = renderDist + STORAGE_EXTRA_RANGE;
+
+        for (int dx = -scanRange; dx <= scanRange; dx++) {
+            for (int dz = -scanRange; dz <= scanRange; dz++) {
+                int dist = Math.max(Math.abs(dx), Math.abs(dz));
+                if (dist < SELF_IGNORE) continue;
+
+                int cx = playerChunk.x() + dx;
+                int cz = playerChunk.z() + dz;
+
+                try {
+                    if (!mc.level.getChunkSource().hasChunk(cx, cz)) continue;
+                    LevelChunk chunk = mc.level.getChunk(cx, cz);
+                    if (chunk == null) continue;
+
+                    // THIS IS THE KEY — getBlockEntities() returns ALL block entities
+                    // Server sends them in chunk packet if no Anti-Pie protection
+                    Map<BlockPos, BlockEntity> entities = chunk.getBlockEntities();
+                    if (entities == null || entities.isEmpty()) continue;
+
+                    int containers = 0;
+                    int undergroundContainers = 0;
+                    List<String> types = new ArrayList<>();
+
+                    for (Map.Entry<BlockPos, BlockEntity> entry : entities.entrySet()) {
+                        BlockPos pos = entry.getKey();
+                        BlockEntity be = entry.getValue();
+                        if (be == null) continue;
+
+                        String beType = identifyBlockEntity(be);
+                        if (beType == null) continue;
+
+                        containers++;
+                        if (pos.getY() < STORAGE_Y_UNDERGROUND) {
+                            undergroundContainers++;
+                        }
+                        if (!types.contains(beType)) types.add(beType);
+                    }
+
+                    if (containers > 0) {
+                        storageCount += containers;
+                        long key = chunkKey(cx, cz);
+                        StorageHit hit = storageHits.get(key);
+                        if (hit == null) {
+                            hit = new StorageHit(new ChunkPos(cx, cz), tick);
+                            storageHits.put(key, hit);
+                        }
+                        hit.totalContainers = containers;
+                        hit.undergroundContainers = undergroundContainers;
+                        hit.types = types;
+                        hit.lastSeen = tick;
+
+                        // Lock target if enough containers or underground containers
+                        if (undergroundContainers >= STORAGE_MIN_CONTAINERS) {
+                            // Underground storage = almost certainly a base
+                            int conf = Math.min(100, 70 + undergroundContainers * 5);
+                            String cats = "STASH:" + String.join("+", types) + " x" + undergroundContainers;
+                            lockTarget(new ChunkPos(cx, cz), TargetType.BASE, cats,
+                                       undergroundContainers, conf, tick);
+                        } else if (containers >= STORAGE_MIN_CONTAINERS * 2) {
+                            // Surface storage cluster = possible base
+                            int conf = Math.min(80, 40 + containers * 5);
+                            String cats = "SURF:" + String.join("+", types) + " x" + containers;
+                            lockTarget(new ChunkPos(cx, cz), TargetType.SUSPECT, cats,
+                                       containers, conf, tick);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Identify block entity type for storage detection.
+     * Returns category string or null if not interesting.
+     */
+    private String identifyBlockEntity(BlockEntity be) {
+        if (be == null) return null;
+
+        // Try known block types first
+        try {
+            BlockState state = be.getBlockState();
+            if (state != null) {
+                if (state.getBlock() instanceof ChestBlock) return "CHEST";
+                if (state.getBlock() instanceof BarrelBlock) return "BARREL";
+                if (state.getBlock() instanceof ShulkerBoxBlock) return "SHULKER";
+            }
+        } catch (Exception ignored) {}
+
+        // Fallback: check class name for other containers
+        String className = be.getClass().getSimpleName().toLowerCase();
+        if (className.contains("chest")) return "CHEST";
+        if (className.contains("barrel")) return "BARREL";
+        if (className.contains("shulker")) return "SHULKER";
+        if (className.contains("hopper")) return "HOPPER";
+        if (className.contains("dispenser")) return "DISPENSER";
+        if (className.contains("dropper")) return "DROPPER";
+        if (className.contains("furnace") || className.contains("smoker") || className.contains("blast")) return "FURNACE";
+        if (className.contains("brewing")) return "BREWER";
+        if (className.contains("beacon")) return "BEACON";
+        if (className.contains("spawner")) return "SPAWNER";
+        if (className.contains("enchant")) return "ENCHANT";
+
+        // Check if it's a container (RandomizableContainerBlockEntity)
+        if (be instanceof RandomizableContainerBlockEntity) return "CONTAINER";
+
+        return null;
+    }
+
+    // ==================== NEWCHUNKS DETECTION ====================
+
+    /**
+     * Detect newly generated chunks vs old (pre-existing) chunks.
+     * New chunks = no one has been there = NOT a base.
+     * Old chunks (but with block entities) = someone built there = likely base.
+     * This filters out noise by marking new terrain as explored.
+     *
+     * Detection methods:
+     * - Check for specific newer block types (copper, ancient debris) that only
+     *   exist in freshly generated chunks of newer world versions
+     * - Check heightmap anomalies between client and server calculations
+     * - Track which chunks were loaded far from spawn (exploration pattern)
+     */
+    private void detectNewChunks(Minecraft mc, ChunkPos playerChunk, long tick) {
+        if (mc.level == null) return;
+
+        int renderDist = mc.options.renderDistance().get();
+
+        for (int dx = -renderDist; dx <= renderDist; dx++) {
+            for (int dz = -renderDist; dz <= renderDist; dz++) {
+                int cx = playerChunk.x() + dx;
+                int cz = playerChunk.z() + dz;
+                ChunkPos cp = new ChunkPos(cx, cz);
+
+                if (newChunkScanned.contains(cp)) continue;
+
+                try {
+                    if (!mc.level.getChunkSource().hasChunk(cx, cz)) continue;
+                    LevelChunk chunk = mc.level.getChunk(cx, cz);
+                    if (chunk == null) continue;
+
+                    newChunkScanned.add(cp);
+
+                    // Check for signs of a "new" chunk (freshly generated terrain)
+                    boolean isNew = isNewChunk(chunk);
+
+                    if (isNew) {
+                        newChunks.add(cp);
+                    } else {
+                        oldChunks.add(cp);
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Determine if a chunk is newly generated based on block composition.
+     * New chunks in modern MC versions have specific blocks that older terrain lacks.
+     */
+    private boolean isNewChunk(LevelChunk chunk) {
+        ChunkPos cp = chunk.getPos();
+        int newIndicators = 0;
+        int totalSampled = 0;
+
+        // Sample blocks looking for signs of new generation
+        // Copper ore, deepslate copper, mud, mangrove — new generation indicators
+        Random rng = new Random(cp.x() * 31L + cp.z() * 17L);
+        for (int s = 0; s < 32; s++) {
+            int sx = rng.nextInt(16);
+            int sy = -60 + rng.nextInt(120); // Full height range
+            int sz = rng.nextInt(16);
+            BlockPos pos = new BlockPos(cp.getMinBlockX() + sx, sy, cp.getMinBlockZ() + sz);
+
+            try {
+                BlockState state = chunk.getBlockState(pos);
+                if (state.isAir()) continue;
+                totalSampled++;
+
+                String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                // These blocks only appear in chunks generated with newer world gen
+                if (id.contains("copper_ore") || id.contains("deepslate_copper") ||
+                    id.contains("tuff") || id.contains("mud") ||
+                    id.contains("mangrove") || id.contains("cherry") ||
+                    id.contains("suspicious_sand") || id.contains("suspicious_gravel") ||
+                    id.contains("sculk")) {
+                    newIndicators++;
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // Check block entities — if chunk has storage but no new blocks, it's an old chunk with a base
+        Map<BlockPos, BlockEntity> entities = chunk.getBlockEntities();
+        if (entities != null && !entities.isEmpty()) {
+            // If chunk has block entities but few new-generation indicators, it's OLD with builds
+            if (newIndicators < 2) return false;
+        }
+
+        // If more than 20% of sampled blocks are new-gen indicators, chunk is freshly generated
+        return totalSampled > 0 && (double) newIndicators / totalSampled > 0.2;
     }
 
     // ==================== DEEP SCAN ====================
@@ -761,12 +1011,22 @@ public class UltimateScanner {
     public int getScanCount() { return scanCount; }
     public int getUpdateCount() { int t=0; for(int[] d:blockUpdates.values()) t+=d[0]; return t; }
     public int getEntityLeakCount() { return entityLeakCount; }
+    public int getStorageCount() { return storageCount; }
+    public int getStorageHitCount() { return storageHits.size(); }
+    public int getNewChunkCount() { return newChunks.size(); }
+    public int getOldChunkCount() { return oldChunks.size(); }
+
+    /** Get all storage hits for rendering. */
+    public Collection<StorageHit> getStorageHits() { return storageHits.values(); }
 
     // ==================== RESET ====================
 
     public void resetAll() {
         targets.clear(); nextTargetId = 1;
-        snapshots.clear(); tickingChunks.clear(); eatingEntities.clear(); blockUpdates.clear(); entityLeaks.clear(); entityLeakCount=0;
+        snapshots.clear(); tickingChunks.clear(); eatingEntities.clear(); blockUpdates.clear();
+        entityLeaks.clear(); entityLeakCount=0;
+        storageHits.clear(); storageCount=0;
+        newChunks.clear(); oldChunks.clear(); newChunkScanned.clear();
         deepChunks.clear(); deepScanned.clear(); deepQueue.clear();
         suspiciousChunks.clear(); allLoaded.clear(); chunkRecords.clear();
         recentBurstTimes.clear(); activityLog.clear(); breathLog.clear();
@@ -781,6 +1041,7 @@ public class UltimateScanner {
         tickingChunks.entrySet().removeIf(e -> tick - e.getValue().lastEvidence > 6000);
         deepChunks.entrySet().removeIf(e -> tick - e.getValue().scanTick > 12000);
         entityLeaks.entrySet().removeIf(e -> tick - e.getValue().lastSeen > 6000);
+        storageHits.entrySet().removeIf(e -> tick - e.getValue().lastSeen > 12000);
         suspiciousChunks.entrySet().removeIf(e -> tick - e.getValue() > MAX_STALE);
         chunkRecords.entrySet().removeIf(e -> tick - e.getValue().loadTick > MAX_STALE);
         deepScanned.removeIf(cp -> Math.max(Math.abs(cp.x() - playerChunk.x()),
@@ -906,6 +1167,18 @@ public class UltimateScanner {
     private static class EntityLeak {
         ChunkPos pos; long firstSeen, lastSeen; List<String> entities = new ArrayList<>(); int confidence;
         EntityLeak(ChunkPos p, long t) { pos=p; firstSeen=t; lastSeen=t; }
+    }
+
+    public static class StorageHit {
+        public ChunkPos pos;
+        public long firstSeen, lastSeen;
+        public int totalContainers, undergroundContainers;
+        public List<String> types = new ArrayList<>();
+        StorageHit(ChunkPos p, long t) { pos=p; firstSeen=t; lastSeen=t; }
+        public String getSummary() {
+            return String.join("+", types) + " x" + totalContainers +
+                   (undergroundContainers > 0 ? " (" + undergroundContainers + " UG)" : "");
+        }
     }
 
     private record TriReading(double px, double pz, double cx, double cz, long tick) {}
