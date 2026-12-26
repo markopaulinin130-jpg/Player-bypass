@@ -56,7 +56,7 @@ public class BaseFinder {
     private int bypassConfidence = 0;
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
-    private static final int SCAN_TIMEOUT_TICKS = 600; // 30 seconds scan — wait for grace + render bubble
+    private static final int SCAN_TIMEOUT_TICKS = 300; // 15 seconds scan
     private static final int NOTHING_DISPLAY_TICKS = 20; // 1 sec display — fast RTP cycle
     private static final double PINPOINT_RADIUS = 36.0; // ~2 chunks = pinpointed (easier threshold)
     private static final double NARROW_RADIUS = 96.0;   // 6 chunks = narrowing (triggers earlier)
@@ -721,7 +721,7 @@ public class BaseFinder {
     // We track which chunks we've already loaded to avoid false positives from initial chunk load.
     private final Set<Long> initiallyLoadedChunks = ConcurrentHashMap.newKeySet();
     private final Map<Long, Long> chunkLoadTime = new ConcurrentHashMap<>();
-    private static final long CHUNK_LOAD_GRACE_MS = 20000; // 20s grace — chunks MUST be fully loaded
+    private static final long CHUNK_LOAD_GRACE_MS = 5000; // 5s grace — fast detection
 
     public void onChunkLoaded(int cx, int cz) {
         long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
@@ -1190,8 +1190,8 @@ public class BaseFinder {
         boolean hasRenderBubble = false;
         for (Long clKey : bestCluster) {
             Integer rbh = renderBubbleHits.get(clKey);
-            // Need at least 3 render bubble blocks to confirm (anti-ESP sends ~3 around player)
-            if (rbh != null && rbh >= 3) {
+            // Even 1 render bubble block = player (block below y=0 in loaded chunk after 5s)
+            if (rbh != null && rbh >= 1) {
                 hasRenderBubble = true;
                 break;
             }
@@ -1203,8 +1203,8 @@ public class BaseFinder {
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                // v19.5: ONLY flag when we have LIVE player proof
-                if (isLivePlayer && strongChunks > 0 && maxSignal >= 20 && !clusterIsTravelChamber) {
+                // v19.7: Render bubble alone = player. No other requirements.
+                if (isLivePlayer) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -1309,8 +1309,8 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                // v19.5: re-detect requires live player proof
-                if (isLivePlayer && strongChunks > 0 && maxSignal >= 20 && !clusterIsTravelChamber) {
+                // v19.7: re-detect on render bubble
+                if (isLivePlayer) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     centroidLocked = false;
                     if (totalWeight > 0) {
