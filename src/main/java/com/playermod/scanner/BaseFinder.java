@@ -112,6 +112,10 @@ public class BaseFinder {
     private final Map<Long, Integer> travelBlocksByChunk = new ConcurrentHashMap<>();
     private final Set<Long> travelChamberChunks = ConcurrentHashMap.newKeySet();
 
+    // === GUARANTEED PLAYER BLOCK TRACKING (v19) ===
+    // Chunks that contain blocks that NEVER appear in structures (beacon, conduit, shulker etc)
+    private final Set<Long> guaranteedPlayerChunks = ConcurrentHashMap.newKeySet();
+
     // === LIGHT CHANGE DETECTION ===
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
     private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
@@ -334,10 +338,39 @@ public class BaseFinder {
             if (travelCount > 0) travelBlocksByChunk.put(key, travelCount);
 
             // === TRAVEL CHAMBER DETECTION ===
-            // Travel chambers: lots of obsidian/portal blocks, few other block types,
-            // small structure, no containers or very few
             if (travelCount >= 8 && containerCount <= 1 && redstoneCount <= 2 && uniqueBlockTypes <= 4) {
                 travelChamberChunks.add(key);
+            }
+
+            // === GUARANTEED PLAYER BLOCK TRACKING ===
+            // These blocks NEVER appear in structures — 100% player placed
+            for (LevelChunkSection section2 : chunk.getSections()) {
+                if (section2 == null || section2.hasOnlyAir()) continue;
+                boolean found = false;
+                for (int gx = 0; gx < 16 && !found; gx++) {
+                    for (int gz = 0; gz < 16 && !found; gz++) {
+                        for (int gy = 0; gy < 16 && !found; gy++) {
+                            Block gb = section2.getStates().get(gx, gy, gz).getBlock();
+                            if (gb == Blocks.BEACON || gb == Blocks.CONDUIT ||
+                                gb == Blocks.LODESTONE || gb == Blocks.RESPAWN_ANCHOR ||
+                                gb == Blocks.ENDER_CHEST || gb == Blocks.ENCHANTING_TABLE) {
+                                guaranteedPlayerChunks.add(key);
+                                found = true;
+                            }
+                            // Shulker box
+                            if (!found) {
+                                try {
+                                    String gpath = BuiltInRegistries.BLOCK.getKey(gb).getPath();
+                                    if (gpath.contains("shulker_box")) {
+                                        guaranteedPlayerChunks.add(key);
+                                        found = true;
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                }
+                if (found) break;
             }
         }
     }
@@ -818,7 +851,20 @@ public class BaseFinder {
                 smoothedConfidence = (int)(smoothedConfidence * (1.0 - CONFIDENCE_EMA) + rawConfidence * CONFIDENCE_EMA);
                 bypassConfidence = smoothedConfidence;
 
-                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 50) {
+                // === PINPOINT REQUIRES 100% PROOF ===
+                // Must have EITHER: live signals (player there NOW)
+                // OR guaranteed player blocks (beacon, shulker, ender chest = 100% unraided base)
+                boolean clusterHasGuaranteed = false;
+                boolean clusterHasLive = false;
+                for (Long clKey : bestCluster) {
+                    if (guaranteedPlayerChunks.contains(clKey)) clusterHasGuaranteed = true;
+                    Integer bu = blockUpdates.get(clKey);
+                    Integer lc = lightChanges.get(clKey);
+                    if ((bu != null && bu >= 5) || (lc != null && lc >= 3)) clusterHasLive = true;
+                }
+                boolean canPinpoint = clusterHasLive || clusterHasGuaranteed;
+
+                if (bypassSpreadRadius <= PINPOINT_RADIUS && bypassConfidence >= 50 && canPinpoint) {
                     if (bypassState != BypassState.PINPOINTED) {
                         bypassState = BypassState.PINPOINTED;
                         // === LOCK CENTROID ON PINPOINT ===
@@ -1496,6 +1542,7 @@ public class BaseFinder {
         bestCluster.clear();
         travelBlocksByChunk.clear();
         travelChamberChunks.clear();
+        guaranteedPlayerChunks.clear();
         bypassState = BypassState.SCANNING;
         bypassCentroidX = 0;
         bypassCentroidZ = 0;
@@ -1529,6 +1576,7 @@ public class BaseFinder {
         bestCluster.clear();
         travelBlocksByChunk.clear();
         travelChamberChunks.clear();
+        guaranteedPlayerChunks.clear();
         recentUpdates.clear();
         playerMovementDetected = false;
         movementSpeed = 0;
@@ -1566,6 +1614,13 @@ public class BaseFinder {
     public int getClusterSize() { return bestCluster.size(); }
     public int getMemorySize() { return persistentSignals.size(); }
     public boolean isPlayerMovementDetected() { return playerMovementDetected; }
+    public boolean isCentroidLocked() { return centroidLocked; }
+    public boolean hasGuaranteedBlocks() {
+        for (Long key : bestCluster) {
+            if (guaranteedPlayerChunks.contains(key)) return true;
+        }
+        return false;
+    }
     public double getMovementSpeed() { return movementSpeed; }
     public double getMovementAngle() { return movementAngle; }
 

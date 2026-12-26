@@ -187,9 +187,19 @@ public class BaseFinderHUD {
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
         boolean moving = finder.isPlayerMovementDetected();
-        String label1 = moving ? "PLAYER " + conf + "%" : "Player " + conf + "%";
+        boolean guaranteed = finder.hasGuaranteedBlocks();
+        String label1;
+        if (moving) {
+            label1 = "PLAYER " + conf + "%";
+        } else if (guaranteed) {
+            label1 = "BASE " + conf + "%";
+        } else {
+            label1 = "Player " + conf + "%";
+        }
         String label2 = dist + "m";
         if (moving) label2 += "  \u279c LIVE";
+        else if (guaranteed) label2 += "  \u279c UNRAIDED";
+        if (finder.isCentroidLocked()) label2 += "  \u25c9"; // locked indicator
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
