@@ -7,6 +7,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.sheep.Sheep;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.decoration.ItemFrame;
+import net.minecraft.world.entity.vehicle.AbstractMinecart;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
@@ -63,6 +68,10 @@ public class UltimateScanner {
     private static final double UPDATE_RATIO_THRESHOLD = 3.0; // 3x avg = suspicious
     private static final int MIN_UPDATES_TO_FLAG = 8; // Min updates to flag chunk
 
+    // Entity Leak Detection
+    private static final int ENTITY_SCAN_INTERVAL = 40; // Every 2 sec
+    private static final int ENTITY_Y_THRESHOLD = -5; // Below this = underground entity = base
+
     // Triangulation
     private static final double MIN_READING_DIST = 32.0;
     private static final int TRI_THRESHOLD = 3;
@@ -97,9 +106,13 @@ public class UltimateScanner {
     private long learningUntilTick = -1;
 
     // --- Block Update Counter ---
-    private final ConcurrentHashMap<Long, int[]> blockUpdates = new ConcurrentHashMap<>(); // [count, lastResetTick]
+    private final ConcurrentHashMap<Long, int[]> blockUpdates = new ConcurrentHashMap<>();
     private int totalUpdateChunks = 0;
     private long totalUpdateSum = 0;
+
+    // --- Entity Leak Detection ---
+    private final ConcurrentHashMap<Long, EntityLeak> entityLeaks = new ConcurrentHashMap<>();
+    private int entityLeakCount = 0;
 
     // --- Triangulation ---
     private final List<TriReading> readings = new ArrayList<>();
@@ -179,21 +192,26 @@ public class UltimateScanner {
             analyzeBlockUpdates(playerChunk, gameTick);
         }
 
-        // --- 5. DEEP SCAN queue ---
+        // --- 5. ENTITY LEAK DETECTION ---
+        if (ticks % ENTITY_SCAN_INTERVAL == 0) {
+            scanEntityLeaks(mc, playerChunk, simDist, gameTick);
+        }
+
+        // --- 6. DEEP SCAN queue ---
         if (gameTick % 40 == 0) {
             queueDeepScan(mc, playerChunk);
         }
         processDeepQueue(mc, gameTick);
 
-        // --- 6. CHUNK MONITOR confirmation ---
+        // --- 7. CHUNK MONITOR confirmation ---
         tickChunkMonitor(gameTick);
 
-        // --- 7. FEED TARGETS (every second) ---
+        // --- 8. FEED TARGETS (every second) ---
         if (ticks % 20 == 0) {
             feedTargets(playerChunk, gameTick);
         }
 
-        // --- 8. TRIANGULATION (every 3 sec) ---
+        // --- 9. TRIANGULATION (every 3 sec) ---
         if (gameTick - lastTriTick >= 60) {
             lastTriTick = gameTick;
             Set<ChunkPos> sus = getSuspiciousChunks(playerChunk);
@@ -202,7 +220,7 @@ public class UltimateScanner {
             }
         }
 
-        // --- 9. CLEANUP ---
+        // --- 10. CLEANUP ---
         if (ticks % 1200 == 0) {
             cleanup(gameTick, playerChunk);
         }
@@ -268,6 +286,69 @@ public class UltimateScanner {
         ev.events++;
         ev.lastEvidence = tick;
         ev.types.add(type);
+    }
+
+    // ==================== ENTITY LEAK DETECTION ====================
+
+    /**
+     * Scan for entities underground that the server "leaks" to the client.
+     * ArmorStands, ItemFrames, Minecarts, Animals below y=-5 = BASE confirmed.
+     * Server hides players but often forgets to hide their entities.
+     */
+    private void scanEntityLeaks(Minecraft mc, ChunkPos playerChunk, int simDist, long tick) {
+        if (mc.level == null) return;
+        entityLeakCount = 0;
+
+        Map<Long, List<String>> chunkEntities = new HashMap<>();
+
+        for (Entity e : mc.level.entitiesForRendering()) {
+            if (e == mc.player) continue;
+            if (e.getY() > ENTITY_Y_THRESHOLD) continue; // Only underground
+
+            ChunkPos ecp = e.chunkPosition();
+            int dist = Math.max(Math.abs(ecp.x() - playerChunk.x()),
+                                Math.abs(ecp.z() - playerChunk.z()));
+            if (dist < SELF_IGNORE || dist > MAX_RANGE) continue;
+
+            String type = null;
+            int priority = 0;
+
+            if (e instanceof ArmorStand) { type = "ARMOR_STAND"; priority = 95; }
+            else if (e instanceof ItemFrame) { type = "ITEM_FRAME"; priority = 90; }
+            else if (e instanceof AbstractMinecart) { type = "MINECART"; priority = 85; }
+            else if (e instanceof Animal && !(e instanceof Sheep)) { type = "ANIMAL"; priority = 70; }
+            else if (e instanceof Monster) { continue; } // Monsters spawn naturally
+            else { continue; }
+
+            long key = chunkKey(ecp.x(), ecp.z());
+            chunkEntities.computeIfAbsent(key, k -> new ArrayList<>()).add(type);
+            entityLeakCount++;
+
+            // Store leak data
+            EntityLeak leak = entityLeaks.get(key);
+            if (leak == null) {
+                leak = new EntityLeak(ecp, tick);
+                entityLeaks.put(key, leak);
+            }
+            leak.entities.add(type);
+            leak.lastSeen = tick;
+            leak.confidence = Math.max(leak.confidence, priority);
+        }
+
+        // Lock targets for entity leaks
+        for (Map.Entry<Long, EntityLeak> entry : entityLeaks.entrySet()) {
+            EntityLeak leak = entry.getValue();
+            if (tick - leak.lastSeen > 200) continue; // Still visible
+
+            Set<String> uniqueTypes = new HashSet<>(leak.entities);
+            String cats = String.join("+", uniqueTypes);
+            int conf = leak.confidence;
+
+            // Multiple entity types = higher confidence
+            if (uniqueTypes.size() >= 2) conf = Math.min(100, conf + 10);
+
+            lockTarget(leak.pos, TargetType.BASE, "ENTITY:" + cats, uniqueTypes.size(), conf, tick);
+        }
     }
 
     // ==================== BLOCK UPDATE COUNTER ====================
@@ -678,12 +759,13 @@ public class UltimateScanner {
     public int getReadingCount() { return readings.size(); }
     public int getScanCount() { return scanCount; }
     public int getUpdateCount() { int t=0; for(int[] d:blockUpdates.values()) t+=d[0]; return t; }
+    public int getEntityLeakCount() { return entityLeakCount; }
 
     // ==================== RESET ====================
 
     public void resetAll() {
         targets.clear(); nextTargetId = 1;
-        snapshots.clear(); tickingChunks.clear(); eatingEntities.clear(); blockUpdates.clear();
+        snapshots.clear(); tickingChunks.clear(); eatingEntities.clear(); blockUpdates.clear(); entityLeaks.clear(); entityLeakCount=0;
         deepChunks.clear(); deepScanned.clear(); deepQueue.clear();
         suspiciousChunks.clear(); allLoaded.clear(); chunkRecords.clear();
         recentBurstTimes.clear(); activityLog.clear(); breathLog.clear();
@@ -697,6 +779,7 @@ public class UltimateScanner {
     private void cleanup(long tick, ChunkPos playerChunk) {
         tickingChunks.entrySet().removeIf(e -> tick - e.getValue().lastEvidence > 6000);
         deepChunks.entrySet().removeIf(e -> tick - e.getValue().scanTick > 12000);
+        entityLeaks.entrySet().removeIf(e -> tick - e.getValue().lastSeen > 6000);
         suspiciousChunks.entrySet().removeIf(e -> tick - e.getValue() > MAX_STALE);
         chunkRecords.entrySet().removeIf(e -> tick - e.getValue().loadTick > MAX_STALE);
         deepScanned.removeIf(cp -> Math.max(Math.abs(cp.x() - playerChunk.x()),
@@ -819,5 +902,10 @@ public class UltimateScanner {
 
     private static class ActivityEvent { ChunkPos pos; long tick; ActivityEvent(ChunkPos p, long t) { pos=p; tick=t; } }
     private static class BreathEvent { ChunkPos pos; long tick; BreathEvent(ChunkPos p, long t) { pos=p; tick=t; } }
+    private static class EntityLeak {
+        ChunkPos pos; long firstSeen, lastSeen; List<String> entities = new ArrayList<>(); int confidence;
+        EntityLeak(ChunkPos p, long t) { pos=p; firstSeen=t; lastSeen=t; }
+    }
+
     private record TriReading(double px, double pz, double cx, double cz, long tick) {}
 }
