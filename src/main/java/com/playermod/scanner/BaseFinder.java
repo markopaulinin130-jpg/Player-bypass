@@ -93,9 +93,6 @@ public class BaseFinder {
     // === REDSTONE COMPONENTS per chunk ===
     private final Map<Long, Integer> redstoneByChunk = new ConcurrentHashMap<>();
 
-    // === UNDERGROUND ACTIVITY BOOST ===
-    private static final int UNDERGROUND_Y = 0; // Below this = underground = where players hide
-
     // === LIGHT CHANGE DETECTION ===
     private final Map<Long, Integer> lightChanges = new ConcurrentHashMap<>();
     private final Map<Long, long[]> lightChangeTimestamps = new ConcurrentHashMap<>();
@@ -372,9 +369,7 @@ public class BaseFinder {
 
         if (StealthMode.isNearSpawn(chunkX, chunkZ)) return;
 
-        // Underground updates get 3x weight — that's where players hide
-        int weight = pos.getY() < UNDERGROUND_Y ? 3 : 1;
-        blockUpdates.merge(chunkKey, weight, Integer::sum);
+        blockUpdates.merge(chunkKey, 1, Integer::sum);
 
         // === PLAYER MOVEMENT: Track update position + time ===
         recentUpdates.add(new TimedUpdate(pos.getX(), pos.getZ(), System.currentTimeMillis()));
@@ -396,15 +391,10 @@ public class BaseFinder {
             redstoneByChunk.merge(chunkKey, 1, Integer::sum);
         }
 
-        // Light tracking — only real light-related blocks
+        // Light tracking — only real light-related blocks (torches, lanterns etc)
         Block block = state.getBlock();
-        boolean isLightRelated = LIGHT_BLOCKS.contains(block) || state.isAir();
-        boolean isUnderground = pos.getY() < UNDERGROUND_Y;
-
-        if (isLightRelated || isUnderground) {
-            // Underground light changes count more
-            int lightWeight = isUnderground ? 2 : 1;
-            lightChanges.merge(chunkKey, lightWeight, Integer::sum);
+        if (LIGHT_BLOCKS.contains(block) || state.isAir()) {
+            lightChanges.merge(chunkKey, 1, Integer::sum);
 
             long now = System.currentTimeMillis();
             long[] stamps = lightChangeTimestamps.computeIfAbsent(chunkKey, k -> new long[16]);
