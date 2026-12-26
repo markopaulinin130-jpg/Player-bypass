@@ -64,7 +64,7 @@ public class BlockScanner {
             for (int dx = -SCAN_RANGE; dx <= SCAN_RANGE; dx++) {
                 for (int dz = -SCAN_RANGE; dz <= SCAN_RANGE; dz++) {
                     int dist = Math.max(Math.abs(dx), Math.abs(dz));
-                    if (dist < 2) continue; // Skip self
+                    if (dist < 3) continue; // Skip self (3 chunk radius)
                     ChunkPos cp = new ChunkPos(playerChunk.x() + dx, playerChunk.z() + dz);
                     if (!scannedChunks.contains(cp) && !scanQueue.contains(cp)) {
                         try {
@@ -254,7 +254,7 @@ public class BlockScanner {
             ChunkPos cp = e.getKey();
             int dist = Math.max(Math.abs(cp.x() - playerChunk.x()),
                                 Math.abs(cp.z() - playerChunk.z()));
-            if (dist < 2 || dist > SCAN_RANGE) continue;
+            if (dist < 3 || dist > SCAN_RANGE) continue;
             // Score = categories * 10 - distance (prefer more categories, closer)
             int score = e.getValue().categoryCount * 10 - dist;
             if (score > bestScore) {
