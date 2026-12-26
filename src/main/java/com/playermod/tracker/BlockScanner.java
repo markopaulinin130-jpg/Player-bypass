@@ -186,7 +186,7 @@ public class BlockScanner {
         if (block == Blocks.REDSTONE_WIRE ||
             block instanceof RepeaterBlock ||
             block instanceof ComparatorBlock ||
-            block instanceof PistonBaseBlock ||
+            block == Blocks.PISTON || block == Blocks.STICKY_PISTON ||
             block instanceof HopperBlock ||
             block instanceof DispenserBlock ||
             block instanceof DropperBlock ||
