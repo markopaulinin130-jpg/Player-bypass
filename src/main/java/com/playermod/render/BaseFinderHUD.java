@@ -128,9 +128,10 @@ public class BaseFinderHUD {
             gfx.text(font, line1, x, y, color);
             y += lineH;
 
-            // Line 2: score breakdown
-            String line2 = String.format("   Score:%.0f (Blocks:%d Act:%d%s)",
-                r.score, r.blockScore, r.updates,
+            // Line 2: score breakdown — confidence label
+            String conf = r.score >= 30 ? "\u00a7aBASE?" : r.score >= 15 ? "\u00a7ePLAYER" : "\u00a77maybe";
+            String line2 = String.format("   %s \u00a77Score:%.0f%s",
+                conf, r.score,
                 r.isNew ? " \u00a7cNEW" : "");
             gfx.text(font, line2, x, y, GRAY);
             y += lineH + 2;

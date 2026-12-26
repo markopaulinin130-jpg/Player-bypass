@@ -70,77 +70,67 @@ public class BaseFinder {
     private static final Map<Block, Integer> SCORES = new HashMap<>();
 
     static {
-        // === Highest value: advanced crafting & storage ===
-        SCORES.put(Blocks.BEACON, 25);
-        SCORES.put(Blocks.CONDUIT, 20);
-        SCORES.put(Blocks.ENCHANTING_TABLE, 15);
-        SCORES.put(Blocks.ENDER_CHEST, 12);
-        SCORES.put(Blocks.BREWING_STAND, 10);
+        // ============================================================
+        // ONLY blocks that NEVER generate naturally in vanilla MC.
+        // Mineshafts have torches/rails/chests — those are EXCLUDED.
+        // Villages have furnaces/crafting tables/beds — those are EXCLUDED.
+        // Dungeons have chests — EXCLUDED.
+        // Jungle temples have redstone — EXCLUDED.
+        //
+        // If a block appears in ANY generated structure, it scores 0.
+        // ============================================================
 
-        // === High value: storage ===
-        SCORES.put(Blocks.CHEST, 8);
-        SCORES.put(Blocks.TRAPPED_CHEST, 8);
-        SCORES.put(Blocks.BARREL, 7);
-        SCORES.put(Blocks.HOPPER, 6);
+        // === GUARANTEED PLAYER (never in any structure) ===
+        SCORES.put(Blocks.BEACON, 50);
+        SCORES.put(Blocks.CONDUIT, 40);
+        SCORES.put(Blocks.LODESTONE, 35);
+        SCORES.put(Blocks.RESPAWN_ANCHOR, 35);
+        SCORES.put(Blocks.ENDER_CHEST, 30);
+        SCORES.put(Blocks.ENCHANTING_TABLE, 25);
 
-        // === Medium value: crafting stations ===
-        SCORES.put(Blocks.ANVIL, 7);
-        SCORES.put(Blocks.CHIPPED_ANVIL, 7);
-        SCORES.put(Blocks.DAMAGED_ANVIL, 7);
-        SCORES.put(Blocks.CRAFTING_TABLE, 5);
-        SCORES.put(Blocks.SMITHING_TABLE, 5);
-        SCORES.put(Blocks.FURNACE, 4);
-        SCORES.put(Blocks.BLAST_FURNACE, 5);
-        SCORES.put(Blocks.SMOKER, 5);
+        // === VERY LIKELY PLAYER (extremely rare in structures) ===
+        SCORES.put(Blocks.ANVIL, 15);
+        SCORES.put(Blocks.CHIPPED_ANVIL, 15);
+        SCORES.put(Blocks.DAMAGED_ANVIL, 15);
+        SCORES.put(Blocks.DROPPER, 12);
+        SCORES.put(Blocks.OBSERVER, 12);
+        SCORES.put(Blocks.COMPARATOR, 10);
+        SCORES.put(Blocks.DAYLIGHT_DETECTOR, 10);
+        SCORES.put(Blocks.TARGET, 8);
+        SCORES.put(Blocks.JUKEBOX, 8);
+        SCORES.put(Blocks.NOTE_BLOCK, 5);
+        SCORES.put(Blocks.CAMPFIRE, 6);
+        SCORES.put(Blocks.SOUL_CAMPFIRE, 6);
+
+        // === MODERATE CONFIDENCE (appear in some structures but uncommon) ===
+        SCORES.put(Blocks.BARREL, 6);  // fisher villager
+        SCORES.put(Blocks.HOPPER, 5);
+        SCORES.put(Blocks.STICKY_PISTON, 5);
         SCORES.put(Blocks.STONECUTTER, 4);
         SCORES.put(Blocks.GRINDSTONE, 4);
         SCORES.put(Blocks.LOOM, 3);
         SCORES.put(Blocks.CARTOGRAPHY_TABLE, 3);
         SCORES.put(Blocks.FLETCHING_TABLE, 3);
-        SCORES.put(Blocks.COMPOSTER, 3);
-        SCORES.put(Blocks.LECTERN, 4);
-        SCORES.put(Blocks.BELL, 6);
+        SCORES.put(Blocks.LADDER, 1); // strongholds have them, but rare
+        SCORES.put(Blocks.FARMLAND, 2);
 
-        // === Low value: habitation indicators ===
-        SCORES.put(Blocks.TORCH, 2);
-        SCORES.put(Blocks.WALL_TORCH, 2);
-        SCORES.put(Blocks.SOUL_TORCH, 2);
-        SCORES.put(Blocks.SOUL_WALL_TORCH, 2);
-        SCORES.put(Blocks.LANTERN, 3);
-        SCORES.put(Blocks.SOUL_LANTERN, 3);
-        SCORES.put(Blocks.CAMPFIRE, 4);
-        SCORES.put(Blocks.SOUL_CAMPFIRE, 4);
-        SCORES.put(Blocks.LADDER, 2);
-        SCORES.put(Blocks.FARMLAND, 3);
-        SCORES.put(Blocks.OBSIDIAN, 4);
-        SCORES.put(Blocks.CRYING_OBSIDIAN, 5);
-        SCORES.put(Blocks.RESPAWN_ANCHOR, 8);
-        SCORES.put(Blocks.LODESTONE, 8);
-        SCORES.put(Blocks.END_PORTAL_FRAME, 10);
-        SCORES.put(Blocks.JUKEBOX, 5);
-        SCORES.put(Blocks.NOTE_BLOCK, 2);
-        SCORES.put(Blocks.TARGET, 3);
-        SCORES.put(Blocks.FLOWER_POT, 2);
-        // ARMOR_STAND and ITEM_FRAME are entities, not blocks — skipped
-
-        // === Redstone (indicates complex builds) ===
-        SCORES.put(Blocks.REDSTONE_WIRE, 1);
-        SCORES.put(Blocks.REPEATER, 3);
-        SCORES.put(Blocks.COMPARATOR, 4);
-        SCORES.put(Blocks.DISPENSER, 5);
-        SCORES.put(Blocks.DROPPER, 4);
-        SCORES.put(Blocks.OBSERVER, 4);
-        SCORES.put(Blocks.PISTON, 3);
-        SCORES.put(Blocks.STICKY_PISTON, 3);
-        SCORES.put(Blocks.DAYLIGHT_DETECTOR, 3);
-        SCORES.put(Blocks.TRIPWIRE_HOOK, 2);
-        SCORES.put(Blocks.LEVER, 2);
-
-        // === Rails (transport infrastructure) ===
-        SCORES.put(Blocks.RAIL, 2);
-        SCORES.put(Blocks.POWERED_RAIL, 3);
-        SCORES.put(Blocks.DETECTOR_RAIL, 3);
-        SCORES.put(Blocks.ACTIVATOR_RAIL, 3);
+        // === ZERO SCORE — these appear in generated structures ===
+        // Torch, Wall Torch, Soul Torch — mineshafts
+        // Rail, Powered Rail, Detector Rail, Activator Rail — mineshafts
+        // Chest, Trapped Chest — dungeons, temples, mineshafts
+        // Crafting Table, Furnace — villages, igloos
+        // Blast Furnace, Smoker, Smithing Table — villages
+        // Bed (all colors) — villages, igloos
+        // Lantern — villages, bastion remnants
+        // Obsidian, Crying Obsidian — ruined portals
+        // Brewing Stand — igloos, end ships
+        // Lectern — villages
+        // Bell — villages
+        // Composter — villages
+        // Lever, Tripwire Hook — jungle temples
+        // Dispenser, Piston — jungle temples
+        // Repeater, Redstone Wire — jungle temples
+        // Flower Pot — villages, woodland mansions
     }
 
     public static BaseFinder getInstance() {
@@ -263,24 +253,26 @@ public class BaseFinder {
             Integer bs = chunkScores.get(key);
             if (bs != null) score += bs;
 
-            // 2. Activity bonus (block updates beyond initial generation noise)
+            // 2. Activity bonus — ONLY if chunk also has player blocks
+            //    Natural caves produce thousands of block updates (water/lava flow)
+            //    So activity alone means nothing
             Integer updates = blockUpdates.get(key);
-            if (updates != null && updates > 3) {
-                score += Math.min(updates * 0.5, 15);
+            if (updates != null && updates > 50 && score > 0) {
+                score += Math.min(updates * 0.1, 10);
             }
 
-            // 3. Old chunk bonus — if NOT marked as new, someone loaded it before
-            if (!newChunks.contains(key)) {
+            // 3. Old chunk bonus — only matters if chunk has SOME player blocks
+            if (!newChunks.contains(key) && score > 0) {
                 score += 2;
             }
 
             // 4. PENALTY for new chunks — freshly generated, no player trail
             if (newChunks.contains(key)) {
-                score *= 0.05; // 95% reduction
+                score *= 0.05;
             }
 
-            // Only keep chunks with meaningful score
-            if (score >= 3) {
+            // Only keep chunks with real player block evidence
+            if (score >= 5) {
                 combined.put(key, score);
             }
         }
@@ -378,21 +370,16 @@ public class BaseFinder {
         Integer s = SCORES.get(block);
         if (s != null) return s;
 
-        // Check by registry name for variant blocks (shulker boxes, beds, signs, doors)
+        // Check by registry name for variant blocks
+        // ONLY guaranteed player-placed variants — no beds/signs/doors (villages)
         try {
             String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
-            if (path.contains("shulker_box")) return 15;
-            if (path.endsWith("_bed")) return 5;
-            if (path.contains("_sign")) return 3;
-            if (path.contains("_door") && !path.equals("iron_door")) return 2;
-            if (path.contains("_button")) return 1;
-            if (path.contains("_pressure_plate") && !path.contains("stone") && !path.contains("polished")) return 2;
-            if (path.contains("_trapdoor")) return 1;
-            if (path.contains("_fence_gate")) return 2;
-            if (path.contains("glazed_terracotta")) return 3;
-            if (path.contains("_carpet")) return 1;
-            if (path.contains("_banner")) return 4;
-            if (path.contains("_candle")) return 2;
+            if (path.contains("shulker_box")) return 40;  // NEVER generated naturally
+            if (path.contains("glazed_terracotta")) return 8; // never generated
+            if (path.contains("_banner")) return 5;  // rarely in structures
+            if (path.contains("_candle")) return 3;  // never generated
+            // Beds, signs, doors, buttons, pressure plates, trapdoors, fence gates,
+            // carpets → all appear in villages/structures → SCORE 0
         } catch (Exception ignored) {}
 
         return 0;
