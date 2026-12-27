@@ -16,19 +16,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v20.5 — TRIPLE DETECTION: Density + Spawn Rate + Entity ID.
+ * BaseFinder v21.0 — MAX DETECTION: Density + Spawn Rate + Combo + Entity ID.
  *
- * PRIMARY: ENTITY DENSITY (UNPATCHABLE)
- * After RTP landing, count entities per chunk. Chunks loaded by underground
- * player have MORE surface mobs. Statistical outlier detection.
- *
- * SECONDARY: SPAWN RATE TRACKING (BETTER THAN SPECTER, UNPATCHABLE)
- * After landing analysis, track NEW entity spawns over 15s. Chunks being
- * actively ticked (underground player nearby) spawn new mobs at higher rate.
- * Fresh/unloaded chunks spawn nothing. This is a time-based signal that
- * can't be patched without breaking mob spawning entirely.
- *
- * TERTIARY: ENTITY ID COUNTER (Specter-style, auto-disables if patched)
+ * 1. ENTITY DENSITY (UNPATCHABLE) — snapshot entity count per chunk at landing
+ * 2. SPAWN RATE (UNPATCHABLE) — track NEW spawns over 25s, rate-based analysis
+ *    with multi-pass (10s check + 25s final). Chunks actively ticked by
+ *    underground player spawn new mobs at measurable rate.
+ * 3. COMBO DETECTION — when density AND spawn rate flag same area →
+ *    near-certain player, +3 signs for instant pinpoint
+ * 4. ENTITY ID COUNTER (Specter-style, auto-disables if patched)
  */
 public class BaseFinder {
 
@@ -57,22 +53,32 @@ public class BaseFinder {
     private static final long RESCAN_INTERVAL_MS = 8000;
 
     // ======= SPAWN RATE TRACKING (BETTER THAN SPECTER) =======
-    // After landing snapshot, track NEW entities per chunk.
+    // After landing snapshot, track NEW entities per chunk over time.
     // Chunks being ticked (player nearby) spawn new mobs = rate > 0
-    // Unloaded chunks get no new spawns = rate = 0
+    // Fresh chunks get no new spawns = rate = 0. UNPATCHABLE.
     private final Map<Long, Integer> chunkSpawnAfterLanding = new ConcurrentHashMap<>();
+    private final Map<Long, List<long[]>> chunkSpawnTimestamps = new ConcurrentHashMap<>(); // per-chunk spawn times
     private boolean landingSnapshotTaken = false;
     private long spawnTrackStartTime = 0;
     private boolean spawnRateAnalyzed = false;
-    private static final long SPAWN_TRACK_MS = 15000; // track spawns for 15s after landing
+    private int spawnRatePassCount = 0;
+    private long lastSpawnRateAnalysis = 0;
+    private static final long SPAWN_TRACK_MS = 25000; // 25s spawn rate window (was 15)
+    private static final long SPAWN_RATE_RECHECK_MS = 10000; // reanalyze every 10s
     private static final int MIN_NEW_SPAWNS = 2; // chunk needs 2+ new mobs to flag
+    private static final double MIN_SPAWN_RATE = 0.08; // 1 mob per 12s = active chunk
+
+    // ======= COMBO DETECTION =======
+    // When density AND spawn rate both flag same area → instant high confidence
+    private final Set<Long> densityHotChunks = ConcurrentHashMap.newKeySet();
+    private final Set<Long> spawnRateHotChunks = ConcurrentHashMap.newKeySet();
 
     // Thresholds — balanced: catch players, skip random clusters
     private static final int MIN_ENTITY_EXCESS = 3;
     private static final double MIN_STDDEV_ABOVE = 1.8;
     private static final int MIN_ENTITIES_HOT_CHUNK = 4;
     private static final int MIN_HOT_CHUNKS = 1;
-    private static final int MIN_ENTITIES_SINGLE_CHUNK = 6;
+    private static final int MIN_ENTITIES_SINGLE_CHUNK = 5; // lowered from 6 — combo covers false flags
     private static final double MIN_RATIO_ABOVE_MEAN = 2.5;
     private static final double ANIMAL_WEIGHT = 1.5;
 
@@ -166,8 +172,11 @@ public class BaseFinder {
         if (isAnimal) chunkAnimalCount.merge(cKey, 1, Integer::sum);
 
         // === SPAWN RATE: track NEW entities after landing snapshot ===
-        if (landingSnapshotTaken && !spawnRateAnalyzed) {
+        if (landingSnapshotTaken) {
             chunkSpawnAfterLanding.merge(cKey, 1, Integer::sum);
+            // Record spawn timestamp for rate calculation
+            chunkSpawnTimestamps.computeIfAbsent(cKey, k -> new CopyOnWriteArrayList<>())
+                .add(new long[]{now, entityId});
         }
 
         // === SECONDARY: entity ID counter ===
@@ -252,6 +261,7 @@ public class BaseFinder {
 
             if ((excessOk && stddevOk && minOk) || (ratioOk && minOk)) {
                 hotChunks.add(new long[]{keyX(e.getKey()), keyZ(e.getKey()), raw});
+                densityHotChunks.add(e.getKey()); // track for combo detection
             }
         }
 
@@ -289,23 +299,55 @@ public class BaseFinder {
     // ==========================================
 
     private void analyzeSpawnRate() {
-        spawnRateAnalyzed = true;
-        landingSnapshotTaken = false;
-
         if (chunkSpawnAfterLanding.isEmpty()) return;
 
-        // Find chunks with significantly more new spawns
+        long elapsed = System.currentTimeMillis() - spawnTrackStartTime;
+        double elapsedSec = elapsed / 1000.0;
+        if (elapsedSec < 1.0) return;
+
+        // Calculate spawn RATE per chunk (spawns/second)
+        Map<Long, Double> chunkRates = new HashMap<>();
+        for (Map.Entry<Long, Integer> e : chunkSpawnAfterLanding.entrySet()) {
+            chunkRates.put(e.getKey(), e.getValue() / elapsedSec);
+        }
+
+        // Also check timestamp-based rate for chunks with enough data
+        for (Map.Entry<Long, List<long[]>> e : chunkSpawnTimestamps.entrySet()) {
+            List<long[]> stamps = e.getValue();
+            if (stamps.size() >= 2) {
+                long window = stamps.getLast()[0] - stamps.getFirst()[0];
+                if (window > 2000) { // at least 2 seconds of data
+                    double rate = (stamps.size() - 1) / (window / 1000.0);
+                    // Use higher of count-based and timestamp-based rate
+                    Double existing = chunkRates.get(e.getKey());
+                    if (existing != null) chunkRates.put(e.getKey(), Math.max(existing, rate));
+                }
+            }
+        }
+
+        // Find chunks with significantly more spawns
         double sum = 0;
         int count = 0;
-        for (int v : chunkSpawnAfterLanding.values()) { sum += v; count++; }
-        double meanSpawn = count > 0 ? sum / count : 0;
+        for (double v : chunkRates.values()) { sum += v; count++; }
+        double meanRate = count > 0 ? sum / count : 0;
 
+        spawnRateHotChunks.clear();
         List<long[]> hotSpawnChunks = new ArrayList<>();
-        for (Map.Entry<Long, Integer> e : chunkSpawnAfterLanding.entrySet()) {
-            int spawns = e.getValue();
-            // Chunk needs MIN_NEW_SPAWNS AND significantly above mean
-            if (spawns >= MIN_NEW_SPAWNS && (meanSpawn < 0.5 || spawns >= meanSpawn * 2.0)) {
-                hotSpawnChunks.add(new long[]{keyX(e.getKey()), keyZ(e.getKey()), spawns});
+        for (Map.Entry<Long, Double> e : chunkRates.entrySet()) {
+            double rate = e.getValue();
+            int rawCount = chunkSpawnAfterLanding.getOrDefault(e.getKey(), 0);
+
+            // THREE ways to flag:
+            // 1. Minimum rate threshold (active chunk spawns ~1 mob/12s)
+            boolean rateOk = rate >= MIN_SPAWN_RATE;
+            // 2. Minimum raw count
+            boolean countOk = rawCount >= MIN_NEW_SPAWNS;
+            // 3. Significantly above average rate
+            boolean ratioOk = meanRate > 0.01 && rate >= meanRate * 2.0;
+
+            if (countOk && (rateOk || ratioOk)) {
+                hotSpawnChunks.add(new long[]{keyX(e.getKey()), keyZ(e.getKey()), rawCount});
+                spawnRateHotChunks.add(e.getKey());
             }
         }
 
@@ -326,6 +368,34 @@ public class BaseFinder {
                 scanRecords.add(record);
                 totalSigns++;
                 updateFinds(record);
+            }
+        }
+    }
+
+    // COMBO: density + spawn rate flag same area → very high confidence
+    private void checkComboDetection() {
+        if (densityHotChunks.isEmpty() || spawnRateHotChunks.isEmpty()) return;
+
+        for (Long dKey : densityHotChunks) {
+            int dcx = keyX(dKey);
+            int dcz = keyZ(dKey);
+            // Check if spawn rate also flagged within 3 chunks
+            for (Long sKey : spawnRateHotChunks) {
+                int scx = keyX(sKey);
+                int scz = keyZ(sKey);
+                if (Math.abs(dcx - scx) <= 3 && Math.abs(dcz - scz) <= 3) {
+                    // COMBO HIT — both methods agree = very strong signal
+                    int midX = (dcx + scx) / 2;
+                    int midZ = (dcz + scz) / 2;
+                    ScanRecord combo = new ScanRecord(
+                        0, "combo", midX * 16 + 8, 64, midZ * 16 + 8,
+                        midX, midZ, 100, 100.0, true, System.currentTimeMillis()
+                    );
+                    scanRecords.add(combo);
+                    totalSigns += 3; // combo counts as 3 signs for fast pinpoint
+                    updateFinds(combo);
+                    return; // one combo is enough
+                }
             }
         }
     }
@@ -476,7 +546,10 @@ public class BaseFinder {
             landingSnapshotTaken = true;
             spawnTrackStartTime = now;
             spawnRateAnalyzed = false;
+            spawnRatePassCount = 0;
+            lastSpawnRateAnalysis = 0;
             chunkSpawnAfterLanding.clear();
+            chunkSpawnTimestamps.clear();
             if (entityIdUsable && lastPlayerChunkX != Integer.MIN_VALUE) {
                 for (int dx = -13; dx <= 13; dx++)
                     for (int dz = -13; dz <= 13; dz++)
@@ -484,9 +557,22 @@ public class BaseFinder {
             }
         }
 
-        // Analyze spawn rate after tracking window
-        if (landingSnapshotTaken && !spawnRateAnalyzed && now - spawnTrackStartTime >= SPAWN_TRACK_MS) {
-            analyzeSpawnRate();
+        // Multi-pass spawn rate analysis: check every 10s, final at 25s
+        if (landingSnapshotTaken) {
+            long elapsed = now - spawnTrackStartTime;
+            if (elapsed >= SPAWN_TRACK_MS) {
+                // Final analysis
+                analyzeSpawnRate();
+                landingSnapshotTaken = false;
+                spawnRateAnalyzed = true;
+                // Check for COMBO detection (density + spawn rate = same area)
+                checkComboDetection();
+            } else if (elapsed >= SPAWN_RATE_RECHECK_MS && now - lastSpawnRateAnalysis >= SPAWN_RATE_RECHECK_MS) {
+                // Intermediate pass — early detection if signal is strong
+                lastSpawnRateAnalysis = now;
+                spawnRatePassCount++;
+                analyzeSpawnRate();
+            }
         }
 
         if (!landingMode && entityIdUsable) {
@@ -641,15 +727,29 @@ public class BaseFinder {
         if (find.getSpread() <= PINPOINT_RADIUS) conf += 20;
         else if (find.getSpread() <= NARROW_RADIUS) conf += 10;
         if (dist > 500) conf *= 0.7;
-        // Spawn rate boost: if spawn rate confirmed this area, big confidence bump
-        if (spawnRateAnalyzed && !chunkSpawnAfterLanding.isEmpty()) {
-            long fKey = chunkKey(find.centerChunkX, find.centerChunkZ);
+        // Spawn rate boost: check if spawn rate flagged near this find
+        if (!chunkSpawnAfterLanding.isEmpty()) {
             int nearbySpawns = 0;
+            boolean hasSpawnRateHot = false;
             for (int dx = -3; dx <= 3; dx++)
-                for (int dz = -3; dz <= 3; dz++)
-                    nearbySpawns += chunkSpawnAfterLanding.getOrDefault(
-                        chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz), 0);
-            if (nearbySpawns >= MIN_NEW_SPAWNS) conf += 15; // spawn rate confirms = strong
+                for (int dz = -3; dz <= 3; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    nearbySpawns += chunkSpawnAfterLanding.getOrDefault(nk, 0);
+                    if (spawnRateHotChunks.contains(nk)) hasSpawnRateHot = true;
+                }
+            if (hasSpawnRateHot) conf += 20; // spawn rate hot chunk nearby = very strong
+            else if (nearbySpawns >= MIN_NEW_SPAWNS) conf += 10;
+        }
+        // COMBO bonus: density + spawn rate both flagged = almost certain
+        if (!densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty()) {
+            for (int dx = -3; dx <= 3; dx++)
+                for (int dz = -3; dz <= 3; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (densityHotChunks.contains(nk) && spawnRateHotChunks.contains(nk)) {
+                        conf += 15; // COMBO = near-certain player
+                        break;
+                    }
+                }
         }
         return Math.max(10, Math.min(99, (int) conf));
     }
@@ -660,12 +760,13 @@ public class BaseFinder {
 
     public void resetAll() {
         chunkVisitCounter.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
-        chunkSpawnAfterLanding.clear();
+        chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
+        densityHotChunks.clear(); spawnRateHotChunks.clear();
         seenEntityIds.clear(); scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
         rateHistory.clear();
         landingMode = false; densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
-        landingSnapshotTaken = false; spawnRateAnalyzed = false;
+        landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         entityIdCounter = 0; entityIdsPerSecond = 0; rateMeasured = false; idDecreaseCount = 0;
         lastPlayerChunkX = Integer.MIN_VALUE; lastPlayerChunkZ = Integer.MIN_VALUE;
         totalSigns = 0; bypassState = BypassState.SCANNING;
@@ -678,9 +779,10 @@ public class BaseFinder {
         scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
         seenEntityIds.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
-        chunkSpawnAfterLanding.clear();
+        chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
+        densityHotChunks.clear(); spawnRateHotChunks.clear();
         densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
-        landingSnapshotTaken = false; spawnRateAnalyzed = false;
+        landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         totalSigns = 0;
         bypassCentroidX = 0; bypassCentroidZ = 0; bypassSpreadRadius = 999;
         bypassConfidence = 0; smoothedConfidence = 0; centroidLocked = false;
@@ -723,9 +825,9 @@ public class BaseFinder {
         return sum;
     }
     public List<FindRecord> getFinds() { return finds; }
-    public boolean isSpawnRateTracking() { return landingSnapshotTaken && !spawnRateAnalyzed; }
+    public boolean isSpawnRateTracking() { return landingSnapshotTaken; }
     public int getSpawnTrackSecsLeft() {
-        if (!landingSnapshotTaken || spawnRateAnalyzed) return 0;
+        if (!landingSnapshotTaken) return 0;
         long elapsed = System.currentTimeMillis() - spawnTrackStartTime;
         return Math.max(0, (int)((SPAWN_TRACK_MS - elapsed) / 1000));
     }
@@ -734,6 +836,8 @@ public class BaseFinder {
         for (int v : chunkSpawnAfterLanding.values()) sum += v;
         return sum;
     }
+    public int getSpawnRatePassCount() { return spawnRatePassCount; }
+    public boolean hasComboDetection() { return !densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty(); }
     public boolean isAutoRtpEnabled() { return autoRtpEnabled; }
     public void toggleAutoRtp() { autoRtpEnabled = !autoRtpEnabled; autoRtpCount = 0; }
     public int getAutoRtpCount() { return autoRtpCount; }
