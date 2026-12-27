@@ -52,13 +52,13 @@ public class BaseFinder {
     private long lastRescanTime = 0;
     private static final long RESCAN_INTERVAL_MS = 8000; // rescan density every 8s while tracking
 
-    // Thresholds tuned for DonutSMP (low mob counts)
-    private static final int MIN_ENTITY_EXCESS = 2;        // chunk needs 2+ above average
-    private static final double MIN_STDDEV_ABOVE = 1.5;    // 1.5 standard deviations
-    private static final int MIN_ENTITIES_HOT_CHUNK = 3;   // at least 3 entities in chunk
+    // Thresholds — balanced: catch players, skip random clusters
+    private static final int MIN_ENTITY_EXCESS = 3;        // chunk needs 3+ above average
+    private static final double MIN_STDDEV_ABOVE = 1.8;
+    private static final int MIN_ENTITIES_HOT_CHUNK = 4;   // at least 4 entities in chunk
     private static final int MIN_HOT_CHUNKS = 1;
-    private static final int MIN_ENTITIES_SINGLE_CHUNK = 5; // single hot chunk needs 5+
-    private static final double MIN_RATIO_ABOVE_MEAN = 2.0; // OR 2x the average = hot
+    private static final int MIN_ENTITIES_SINGLE_CHUNK = 6; // single hot chunk needs 6+
+    private static final double MIN_RATIO_ABOVE_MEAN = 2.5; // OR 2.5x the average = hot
     private static final double ANIMAL_WEIGHT = 1.5;
 
     // ======= ENTITY ID COUNTER (SECONDARY) =======
@@ -76,7 +76,7 @@ public class BaseFinder {
     // ======= LANDING MODE =======
     private boolean landingMode = false;
     private long landingStartTime = 0;
-    private static final long LANDING_COLLECT_MS = 5000;
+    private static final long LANDING_COLLECT_MS = 7000; // 7 seconds to collect entities
 
     // ======= CLUE QUEUE + RECORDS =======
     private final ArrayDeque<EntityClue> clueQueue = new ArrayDeque<>();
@@ -599,6 +599,11 @@ public class BaseFinder {
     // ==========================================
 
     public BypassState getBypassState() { return bypassState; }
+    public int getLandingSecsLeft() {
+        if (!landingMode) return 0;
+        long elapsed = System.currentTimeMillis() - landingStartTime;
+        return Math.max(0, (int)((LANDING_COLLECT_MS - elapsed) / 1000));
+    }
     public double getBypassCentroidX() { return bypassCentroidX; }
     public double getBypassCentroidZ() { return bypassCentroidZ; }
     public double getBypassSpreadRadius() { return bypassSpreadRadius; }

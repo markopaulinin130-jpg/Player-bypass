@@ -96,41 +96,38 @@ public class BaseFinderHUD {
 
     // ===== SCANNING =====
     private void renderScanningIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
-        int signs = finder.getTotalSigns();
         boolean landing = finder.isLandingMode();
 
-        String msg;
         if (landing) {
-            msg = "Landing...";
-        } else {
-            msg = "Scanning...  " + signs + " signs";
+            // Show countdown during landing
+            int secsLeft = finder.getLandingSecsLeft();
+            String msg = secsLeft + "s";
+            int w = font.width(msg);
+            int x = screenW / 2 - w / 2;
+            gfx.fill(x - 4, 22, x + w + 4, 34, BG);
+            gfx.text(font, msg, x, 24, GRAY);
         }
+        // After landing: show nothing while scanning — clean HUD
 
-        int w = font.width(msg);
-        int x = screenW / 2 - w / 2;
-        gfx.fill(x - 4, 20, x + w + 4, 34, BG);
-        gfx.text(font, msg, x, 22, GRAY);
-
-        // Auto-RTP indicator
+        // Auto-RTP counter only
         if (finder.isAutoRtpEnabled()) {
-            String artp = "AutoRTP #" + finder.getAutoRtpCount();
+            String artp = "#" + finder.getAutoRtpCount();
             int aw = font.width(artp);
-            int ax = screenW / 2 - aw / 2;
-            int ay = 36;
-            gfx.fill(ax - 4, ay, ax + aw + 4, ay + 12, BG);
-            gfx.text(font, artp, ax, ay + 2, GREEN);
+            gfx.fill(screenW / 2 - aw / 2 - 3, 22, screenW / 2 + aw / 2 + 3, 34, BG);
+            gfx.text(font, artp, screenW / 2 - aw / 2, 24, GREEN);
         }
     }
 
     // ===== NOTHING =====
     private void renderNothingIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
-        String msg = finder.isAutoRtpEnabled()
-            ? "No player #" + finder.getAutoRtpCount() + " \u2014 auto RTP..."
-            : "No player \u2014 RTP";
-        int w = font.width(msg);
-        int x = screenW / 2 - w / 2;
-        gfx.fill(x - 4, 20, x + w + 4, 34, BG);
-        gfx.text(font, msg, x, 22, finder.isAutoRtpEnabled() ? CYAN : ORANGE);
+        if (finder.isAutoRtpEnabled()) {
+            // Auto-RTP: just show count, no text clutter
+            String artp = "#" + finder.getAutoRtpCount();
+            int aw = font.width(artp);
+            gfx.fill(screenW / 2 - aw / 2 - 3, 22, screenW / 2 + aw / 2 + 3, 34, BG);
+            gfx.text(font, artp, screenW / 2 - aw / 2, 24, CYAN);
+        }
+        // No auto-RTP: show nothing, just RTP manually
     }
 
     // ===== BYPASS DETECTED =====
