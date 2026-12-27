@@ -2,18 +2,22 @@ package com.playermod.render;
 
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BaseFinder.BypassState;
+import com.playermod.scanner.SusChunkFinder;
+import com.playermod.scanner.SusChunkFinder.SusLocation;
+import com.playermod.scanner.SusChunkFinder.SusType;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v20.0 — Specter-style entity ID detection display.
+ * BaseFinderHUD v24.0 — Dual mode: Player Bypass + SusChunk Finder
  *
- * Shows:
- * - Scanning status with entity counter + rate
- * - Detection with sign count and age
- * - Direction arrows to find location
- * - Pinpoint with DIG DOWN
+ * M key toggles between PLAYER mode and SUSCHUNK mode.
+ * SUSCHUNK mode shows:
+ * - Scan progress
+ * - Best unraided base candidate with arrows
+ * - Confidence % and block types found
+ * - UNRAIDED / RAIDED / STRUCTURE labels
  */
 public class BaseFinderHUD {
 
@@ -24,13 +28,23 @@ public class BaseFinderHUD {
     private static final int ORANGE   = 0xFFFFAA00;
     private static final int RED      = 0xFFFF5555;
     private static final int CYAN     = 0xFF55FFFF;
+    private static final int PURPLE   = 0xFFFF55FF;
     private static final int BG       = 0x88000000;
     private static final int BEAM_WEAK   = 0x44AACCFF;
     private static final int BEAM_STRONG = 0x77AAFFCC;
     private static final int BEAM_PIN    = 0x9955FF55;
+    private static final int BEAM_SUS    = 0x77FFAA00;
+    private static final int BEAM_UNRAID = 0x9900FF88;
 
     private final BaseFinder finder = BaseFinder.getInstance();
+    private final SusChunkFinder susFinder = SusChunkFinder.getInstance();
     private long frameCount = 0;
+
+    // Mode toggle
+    private boolean susMode = false;
+    public boolean isSusMode() { return susMode; }
+    public void toggleSusMode() { susMode = !susMode; }
+    public void setSusMode(boolean v) { susMode = v; }
 
     public void render(GuiGraphicsExtractor gfx) {
         Minecraft mc = Minecraft.getInstance();
@@ -51,6 +65,161 @@ public class BaseFinderHUD {
         double playerX = mc.player.getX();
         double playerZ = mc.player.getZ();
 
+        if (susMode) {
+            renderSusMode(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                playerX, playerZ, screenW, screenH);
+        } else {
+            renderPlayerMode(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                playerX, playerZ, screenW, screenH);
+        }
+
+        // Mode indicator — top right
+        String mode = susMode ? "SUS" : "PLR";
+        int modeColor = susMode ? ORANGE : CYAN;
+        int mw = font.width(mode);
+        gfx.fill(screenW - mw - 8, 2, screenW - 2, 14, BG);
+        gfx.text(font, mode, screenW - mw - 5, 4, modeColor);
+
+        // RTP timer — bottom left
+        int rtpSecs = finder.getRtpElapsedSecs();
+        if (rtpSecs > 0) {
+            int mins = rtpSecs / 60;
+            int secs = rtpSecs % 60;
+            String timer = mins > 0 ? mins + "m" + String.format("%02d", secs) + "s" : rtpSecs + "s";
+            int tw = font.width(timer);
+            gfx.fill(2, screenH - 14, tw + 8, screenH - 2, BG);
+            gfx.text(font, timer, 5, screenH - 12, GRAY);
+        }
+    }
+
+    // ==========================================
+    // SUS CHUNK MODE
+    // ==========================================
+
+    private void renderSusMode(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                Minecraft mc, Camera camera,
+                                double camX, double camY, double camZ,
+                                float yaw, float pitch,
+                                double playerX, double playerZ,
+                                int screenW, int screenH) {
+
+        susFinder.tick(); // Drive scan processing
+
+        if (susFinder.isScanning()) {
+            // Scan in progress
+            int pct = susFinder.getScanPercent();
+            String msg = "SCANNING " + pct + "%";
+            int w = font.width(msg);
+            int x = screenW / 2 - w / 2;
+            gfx.fill(x - 4, 20, x + w + 4, 32, BG);
+            gfx.text(font, msg, x, 22, ORANGE);
+
+            // Progress bar
+            int barW = 80;
+            int barX = screenW / 2 - barW / 2;
+            gfx.fill(barX, 34, barX + barW, 38, 0x44FFFFFF);
+            int filled = (int) (barW * pct / 100.0);
+            gfx.fill(barX, 34, barX + filled, 38, 0xAAFFAA00);
+
+        } else if (susFinder.isScanComplete()) {
+            // Show results
+            SusLocation best = susFinder.getBestUnraided();
+
+            if (best == null) {
+                // Nothing found
+                String msg = "CLEAN — no bases";
+                int w = font.width(msg);
+                gfx.fill(screenW / 2 - w / 2 - 4, 20, screenW / 2 + w / 2 + 4, 32, BG);
+                gfx.text(font, msg, screenW / 2 - w / 2, 22, GRAY);
+            } else {
+                // Show best candidate
+                double dist = susFinder.getDistanceTo(playerX, playerZ, best);
+                int conf = best.unraidedConfidence;
+
+                // Type label & color
+                String typeLabel;
+                int labelColor;
+                switch (best.type) {
+                    case UNRAIDED_BASE:
+                        typeLabel = "UNRAIDED";
+                        labelColor = GREEN;
+                        break;
+                    case POSSIBLE_BASE:
+                        typeLabel = "BASE?";
+                        labelColor = YELLOW;
+                        break;
+                    case LIKELY_RAIDED:
+                        typeLabel = "RAIDED";
+                        labelColor = RED;
+                        break;
+                    case ENTRANCE:
+                        typeLabel = "ENTRANCE";
+                        labelColor = CYAN;
+                        break;
+                    default:
+                        typeLabel = "STRUCTURE";
+                        labelColor = GRAY;
+                }
+
+                // Top info line
+                String info1 = typeLabel + " " + conf + "%";
+                if (best.hasShulker) info1 += " \u2606SHULKER";
+                if (best.hasBed) info1 += " \u263A";
+
+                String info2 = (int) dist + "m  " + best.playerOnlyBlocks + " blocks  " + best.chunkCount + "ch";
+
+                // Projected label toward target
+                int beamC = best.type == SusType.UNRAIDED_BASE ? BEAM_UNRAID : BEAM_SUS;
+                renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                    best.centerX, 64, best.centerZ, screenW, screenH,
+                    info1, info2, labelColor, beamC);
+
+                // Floor arrows
+                renderSusFloorArrows(gfx, mc, playerX, playerZ, yaw, screenW, screenH,
+                    best, labelColor);
+
+                // Bottom status
+                String bottomInfo = best.blockTypes.size() + " types";
+                if (best.oldChunkCount > 0) bottomInfo += "  OLD:" + best.oldChunkCount;
+                if (best.newChunkCount > 0) bottomInfo += "  NEW:" + best.newChunkCount;
+                if (best.hasWaterColumn) bottomInfo += "  \u2193WATER";
+                if (best.hasSmallHole) bottomInfo += "  HOLE";
+                int bw = font.width(bottomInfo);
+                gfx.fill(screenW / 2 - bw / 2 - 4, screenH - 30, screenW / 2 + bw / 2 + 4, screenH - 16, BG);
+                gfx.text(font, bottomInfo, screenW / 2 - bw / 2, screenH - 28, GRAY);
+
+                // If close, show DIG DOWN
+                if (dist < 32) {
+                    double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.1);
+                    int bgAlpha = (int)(0xAA * pulse);
+                    String dig = "\u2193\u2193\u2193 DIG DOWN \u2193\u2193\u2193";
+                    int dw = font.width(dig);
+                    gfx.fill(screenW / 2 - dw / 2 - 6, screenH - 48, screenW / 2 + dw / 2 + 6, screenH - 32,
+                        (bgAlpha << 24) | 0x004400);
+                    gfx.text(font, dig, screenW / 2 - dw / 2, screenH - 44, GREEN);
+                }
+            }
+
+            // Show total results count — top left
+            int total = susFinder.getSusLocations().size();
+            if (total > 0) {
+                String count = total + " spots";
+                gfx.fill(2, 2, font.width(count) + 8, 14, BG);
+                gfx.text(font, count, 5, 4, YELLOW);
+            }
+        }
+    }
+
+    // ==========================================
+    // PLAYER MODE (unchanged from v23)
+    // ==========================================
+
+    private void renderPlayerMode(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                   Minecraft mc, Camera camera,
+                                   double camX, double camY, double camZ,
+                                   float yaw, float pitch,
+                                   double playerX, double playerZ,
+                                   int screenW, int screenH) {
         BypassState state = finder.getBypassState();
 
         switch (state) {
@@ -83,17 +252,6 @@ public class BaseFinderHUD {
                 break;
         }
 
-        // RTP timer — bottom left, always visible after RTP
-        int rtpSecs = finder.getRtpElapsedSecs();
-        if (rtpSecs > 0) {
-            int mins = rtpSecs / 60;
-            int secs = rtpSecs % 60;
-            String timer = mins > 0 ? mins + "m" + String.format("%02d", secs) + "s" : rtpSecs + "s";
-            int tw = font.width(timer);
-            gfx.fill(2, screenH - 14, tw + 8, screenH - 2, BG);
-            gfx.text(font, timer, 5, screenH - 12, GRAY);
-        }
-
         // "fly lower" indicator
         if (state == BypassState.BYPASS_DETECTED || state == BypassState.NARROWING || state == BypassState.PINPOINTED) {
             if (mc.player.getY() > 90) {
@@ -111,7 +269,6 @@ public class BaseFinderHUD {
         boolean spawnTracking = finder.isSpawnRateTracking();
 
         if (landing) {
-            // Show countdown during landing
             int secsLeft = finder.getLandingSecsLeft();
             String msg = secsLeft + "s";
             int w = font.width(msg);
@@ -119,7 +276,6 @@ public class BaseFinderHUD {
             gfx.fill(x - 4, 22, x + w + 4, 34, BG);
             gfx.text(font, msg, x, 24, GRAY);
         } else if (spawnTracking) {
-            // Show spawn rate tracking countdown — small indicator
             int secsLeft = finder.getSpawnTrackSecsLeft();
             int newSpawns = finder.getNewSpawnsTotal();
             String msg = secsLeft + "s +" + newSpawns;
@@ -129,7 +285,6 @@ public class BaseFinderHUD {
             gfx.text(font, msg, x, 24, CYAN);
         }
 
-        // Auto-RTP counter only
         if (finder.isAutoRtpEnabled()) {
             String artp = "#" + finder.getAutoRtpCount();
             int aw = font.width(artp);
@@ -142,13 +297,11 @@ public class BaseFinderHUD {
     // ===== NOTHING =====
     private void renderNothingIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
         if (finder.isAutoRtpEnabled()) {
-            // Auto-RTP: just show count, no text clutter
             String artp = "#" + finder.getAutoRtpCount();
             int aw = font.width(artp);
             gfx.fill(screenW / 2 - aw / 2 - 3, 22, screenW / 2 + aw / 2 + 3, 34, BG);
             gfx.text(font, artp, screenW / 2 - aw / 2, 24, CYAN);
         }
-        // No auto-RTP: show nothing, just RTP manually
     }
 
     // ===== BYPASS DETECTED =====
@@ -163,7 +316,6 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        // Get best find info
         String ageStr = "";
         int signCount = 0;
         for (BaseFinder.FindRecord find : finder.getFinds()) {
@@ -177,18 +329,16 @@ public class BaseFinderHUD {
             }
         }
 
-        // Show PLAYER (moving/memory) or just confidence
         String typeLabel = "PLAYER";
         int labelColor = YELLOW;
         if (finder.isPlayerMoving()) {
             typeLabel = "PLAYER MOVING";
             labelColor = GREEN;
         } else if (finder.isRtpMemoryMatch()) {
-            typeLabel = "PLAYER";
             labelColor = GREEN;
         }
         int methods = finder.getMethodsTriggered();
-        String methodStr = methods > 1 ? " [" + methods + " methods]" : "";
+        String methodStr = methods > 1 ? " [" + methods + "M]" : "";
         String label1 = typeLabel + " " + conf + "%" + methodStr;
         String label2 = dist + "m  " + signCount + " signs" + ageStr;
 
@@ -196,9 +346,8 @@ public class BaseFinderHUD {
             targetX, 64, targetZ, screenW, screenH,
             label1, label2, labelColor, BEAM_WEAK);
 
-        // Bottom info
         String extra = "";
-        if (finder.isRtpMemoryMatch()) extra = " [SEEN BEFORE x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
+        if (finder.isRtpMemoryMatch()) extra = " [SEEN x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
         if (finder.hasChunkTimingHit()) extra += " \u26a1FAST";
         String spread = "Fly toward arrows  (" + (int) finder.getBypassSpreadRadius() + "m spread)" + extra;
         int sw = font.width(spread);
@@ -218,8 +367,7 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        String typeLabel = finder.isPlayerMoving() ? "PLAYER MOVING" :
-                           finder.isRtpMemoryMatch() ? "PLAYER" : "PLAYER";
+        String typeLabel = finder.isPlayerMoving() ? "PLAYER MOVING" : "PLAYER";
         int lc = finder.isPlayerMoving() ? GREEN : CYAN;
         int methods = finder.getMethodsTriggered();
         String methodStr = methods > 1 ? " [" + methods + "M]" : "";
@@ -263,7 +411,6 @@ public class BaseFinderHUD {
             targetX, 64, targetZ, screenW, screenH,
             label1, label2, GREEN, BEAM_PIN);
 
-        // Pulsing "BELOW" indicator with extra info
         double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.1);
         int bgAlpha = (int)(0xAA * pulse);
         String below = "\u2193\u2193\u2193 DIG DOWN \u2193\u2193\u2193";
@@ -274,7 +421,66 @@ public class BaseFinderHUD {
         gfx.text(font, below, screenW / 2 - bw / 2, screenH - 28, GREEN);
     }
 
-    // ===== FLOOR ARROWS (TRAIL) =====
+    // ===== SUS FLOOR ARROWS =====
+    private void renderSusFloorArrows(GuiGraphicsExtractor gfx, Minecraft mc,
+                                       double playerX, double playerZ,
+                                       float playerYaw, int screenW, int screenH,
+                                       SusLocation target, int color) {
+        double dist = susFinder.getDistanceTo(playerX, playerZ, target);
+        if (dist < 5) return;
+
+        double dx = target.centerX - playerX;
+        double dz = target.centerZ - playerZ;
+
+        double worldAngle = Math.toDegrees(Math.atan2(-dx, dz));
+        double relativeAngle = worldAngle - playerYaw;
+        while (relativeAngle > 180) relativeAngle -= 360;
+        while (relativeAngle < -180) relativeAngle += 360;
+
+        double animPhase = (frameCount % 40) / 40.0;
+        int floorY = screenH - 52;
+        int centerX = screenW / 2;
+
+        var font = mc.font;
+
+        if (Math.abs(relativeAngle) <= 100) {
+            double screenOffset = (relativeAngle / 90.0) * (screenW / 3.0);
+            int arrowX = centerX + (int) screenOffset;
+            arrowX = Math.max(30, Math.min(arrowX, screenW - 30));
+
+            for (int i = 0; i < 5; i++) {
+                double t = (i + animPhase) / 5.0;
+                int chevY = floorY - (int)(t * 28);
+                double fade = 1.0 - (i * 0.18);
+                int alpha = (int)(200 * fade);
+                if (alpha < 40) alpha = 40;
+                int chevColor = (alpha << 24) | (color & 0x00FFFFFF);
+                int halfW = 8 - i;
+                if (halfW < 3) halfW = 3;
+
+                gfx.fill(arrowX - halfW, chevY + 3, arrowX - 1, chevY + 5, chevColor);
+                gfx.fill(arrowX + 1, chevY + 3, arrowX + halfW, chevY + 5, chevColor);
+                gfx.fill(arrowX - 1, chevY, arrowX + 1, chevY + 3, chevColor);
+            }
+
+            String distTxt = (int) dist + "m";
+            int tw = font.width(distTxt);
+            gfx.text(font, distTxt, arrowX - tw / 2, floorY + 4, (0xCC << 24) | (color & 0x00FFFFFF));
+
+        } else {
+            String turnMsg;
+            if (relativeAngle > 0) {
+                turnMsg = "\u00ab\u00ab TURN LEFT  " + (int) dist + "m";
+            } else {
+                turnMsg = "TURN RIGHT \u00bb\u00bb  " + (int) dist + "m";
+            }
+            int tw = font.width(turnMsg);
+            gfx.fill(centerX - tw / 2 - 4, floorY - 2, centerX + tw / 2 + 4, floorY + 12, BG);
+            gfx.text(font, turnMsg, centerX - tw / 2, floorY, ORANGE);
+        }
+    }
+
+    // ===== PLAYER MODE FLOOR ARROWS =====
     private void renderFloorArrows(GuiGraphicsExtractor gfx, Minecraft mc,
                                     double playerX, double playerZ,
                                     float playerYaw, int screenW, int screenH,
@@ -291,7 +497,6 @@ public class BaseFinderHUD {
         while (relativeAngle < -180) relativeAngle += 360;
 
         double animPhase = (frameCount % 40) / 40.0;
-
         int floorY = screenH - 52;
         int centerX = screenW / 2;
 
@@ -378,9 +583,10 @@ public class BaseFinderHUD {
                 int beamAlpha = (int)(((beamColor >> 24) & 0xFF) * pulse);
                 int pulsedBeam = (beamAlpha << 24) | (beamColor & 0x00FFFFFF);
 
-                double bDist = finder.getDistanceTo(
-                    mc.player != null ? mc.player.getX() : camX,
-                    mc.player != null ? mc.player.getZ() : camZ);
+                double pX = mc.player != null ? mc.player.getX() : camX;
+                double pZ = mc.player != null ? mc.player.getZ() : camZ;
+                double bDx = worldX - pX, bDz = worldZ - pZ;
+                double bDist = Math.sqrt(bDx * bDx + bDz * bDz);
                 int beamW = bDist < 32 ? 3 : bDist < 64 ? 2 : 1;
 
                 gfx.fill(sx - beamW, 0, sx + beamW, screenH, pulsedBeam);

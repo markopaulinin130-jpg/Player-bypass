@@ -1,6 +1,7 @@
 package com.playermod;
 
 import com.playermod.scanner.BaseFinder;
+import com.playermod.scanner.SusChunkFinder;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -19,17 +20,25 @@ import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
 
 /**
- * PlayerFinder v16 — Specter-style bypass chunk detection.
+ * PlayerMod v24.0 — Dual mode: Player Bypass + SusChunk Finder
  *
- * Workflow: RTP → Scan → Bypass Detected → Narrow → Pinpoint → 100% base
+ * Controls:
+ *   Right Shift = toggle ON/OFF
+ *   J = auto-RTP (player mode)
+ *   M = toggle SUS/PLAYER mode
+ *   K = clear all data
  *
- * Controls: Right Shift = toggle, K = clear
+ * SUS mode: After RTP, scans all chunks for surface blocks, entrances,
+ * NewChunks analysis. Finds unraided bases by block detection.
+ *
+ * PLAYER mode: Entity-based player detection (density, spawn rate, etc.)
  */
 public class PlayerMod implements ClientModInitializer {
 
     public static boolean enabled = false;
 
     private static final BaseFinder finder = BaseFinder.getInstance();
+    private static final SusChunkFinder susFinder = SusChunkFinder.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
     private static final KeyMapping.Category PLAYERMOD_CATEGORY =
@@ -38,6 +47,12 @@ public class PlayerMod implements ClientModInitializer {
     private KeyMapping toggleKey;
     private KeyMapping clearKey;
     private KeyMapping autoRtpKey;
+    private KeyMapping susModeKey;
+
+    // Track last position for RTP detection in sus mode
+    private double lastX, lastZ;
+    private boolean susRtpPending = false;
+    private int susScanDelay = 0;
 
     @Override
     public void onInitializeClient() {
@@ -63,10 +78,17 @@ public class PlayerMod implements ClientModInitializer {
             PLAYERMOD_CATEGORY
         ));
 
+        susModeKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+            "key.playermod.susmode",
+            InputConstants.Type.KEYBOARD,
+            InputConstants.KEY_M,
+            PLAYERMOD_CATEGORY
+        ));
+
         // Initialize scanner
         finder.init();
 
-        // Chunk load timing — tracks which chunks load fast after RTP
+        // Chunk load timing
         ClientChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
             if (enabled) {
                 finder.onChunkLoaded(chunk.getPos().x(), chunk.getPos().z());
@@ -78,27 +100,51 @@ public class PlayerMod implements ClientModInitializer {
             // Anti-cheat bypass always active
             TranslationGuard.tick();
 
-            // Toggle
+            // Toggle ON/OFF
             if (toggleKey.consumeClick()) {
                 enabled = !enabled;
                 if (client.player != null) {
+                    String mode = hud.isSusMode() ? "SusChunk" : "PlayerFinder";
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerFinder] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
+                        Component.literal("\u00a7d[" + mode + "] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
                     );
-                    if (enabled) {
+                    if (enabled && hud.isSusMode()) {
                         client.player.sendSystemMessage(
-                            Component.literal("\u00a77Bypass detection active — RTP to scan")
+                            Component.literal("\u00a76SusChunk mode — RTP to scan for bases")
+                        );
+                    } else if (enabled) {
+                        client.player.sendSystemMessage(
+                            Component.literal("\u00a77PlayerFinder — RTP to scan for players")
                         );
                     }
                 }
             }
 
-            // Auto-RTP toggle
+            // Sus mode toggle
+            if (susModeKey.consumeClick()) {
+                hud.toggleSusMode();
+                if (client.player != null) {
+                    if (hud.isSusMode()) {
+                        client.player.sendSystemMessage(
+                            Component.literal("\u00a76[SusChunk] \u00a7fMode: \u00a76UNRAIDED BASE FINDER")
+                        );
+                        client.player.sendSystemMessage(
+                            Component.literal("\u00a77RTP → auto-scans surface blocks → shows unraided bases")
+                        );
+                    } else {
+                        client.player.sendSystemMessage(
+                            Component.literal("\u00a7d[PlayerFinder] \u00a7fMode: \u00a7dPLAYER DETECTION")
+                        );
+                    }
+                }
+            }
+
+            // Auto-RTP toggle (works in both modes)
             if (autoRtpKey.consumeClick()) {
                 finder.toggleAutoRtp();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerFinder] \u00a7fAuto-RTP: " +
+                        Component.literal("\u00a7d[PlayerMod] \u00a7fAuto-RTP: " +
                             (finder.isAutoRtpEnabled() ? "\u00a7aON" : "\u00a7cOFF"))
                     );
                 }
@@ -107,16 +153,43 @@ public class PlayerMod implements ClientModInitializer {
             // Clear
             if (clearKey.consumeClick()) {
                 finder.resetAll();
+                susFinder.resetAll();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerFinder] \u00a7fCleared all data")
+                        Component.literal("\u00a7d[PlayerMod] \u00a7fCleared all data")
                     );
                 }
             }
 
-            // Tick the scanner
+            // Tick
             if (enabled && client.level != null && client.player != null) {
+                // Always tick player finder (for RTP detection)
                 finder.tick(client);
+
+                // Sus mode: detect RTP and start chunk scan
+                if (hud.isSusMode()) {
+                    double px = client.player.getX();
+                    double pz = client.player.getZ();
+                    double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
+
+                    if (moved > 128) {
+                        // Teleported! Start scan after delay
+                        susRtpPending = true;
+                        susScanDelay = 60; // 3 seconds to let chunks load
+                        susFinder.resetForRtp();
+                    }
+
+                    lastX = px;
+                    lastZ = pz;
+
+                    if (susRtpPending) {
+                        susScanDelay--;
+                        if (susScanDelay <= 0) {
+                            susRtpPending = false;
+                            susFinder.startScan();
+                        }
+                    }
+                }
             }
         });
 
