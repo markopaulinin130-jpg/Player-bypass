@@ -16,15 +16,19 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v20.1 — DUAL DETECTION: Entity Density + Entity ID Counter.
+ * BaseFinder v20.5 — TRIPLE DETECTION: Density + Spawn Rate + Entity ID.
  *
  * PRIMARY: ENTITY DENSITY (UNPATCHABLE)
- * After RTP, count entities per chunk. Chunks loaded by underground player
- * have MORE surface mobs (they've been spawning longer). Statistical outlier
- * detection finds the hot zone. High threshold = most RTPs clean, but when
- * it flags → 100% player/base.
+ * After RTP landing, count entities per chunk. Chunks loaded by underground
+ * player have MORE surface mobs. Statistical outlier detection.
  *
- * SECONDARY: ENTITY ID COUNTER (Specter-style, auto-disables if patched)
+ * SECONDARY: SPAWN RATE TRACKING (BETTER THAN SPECTER, UNPATCHABLE)
+ * After landing analysis, track NEW entity spawns over 15s. Chunks being
+ * actively ticked (underground player nearby) spawn new mobs at higher rate.
+ * Fresh/unloaded chunks spawn nothing. This is a time-based signal that
+ * can't be patched without breaking mob spawning entirely.
+ *
+ * TERTIARY: ENTITY ID COUNTER (Specter-style, auto-disables if patched)
  */
 public class BaseFinder {
 
@@ -38,7 +42,7 @@ public class BaseFinder {
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
 
-    private static final int SCAN_TIMEOUT_TICKS = 300; // 15 seconds to allow signs to come in
+    private static final int SCAN_TIMEOUT_TICKS = 500; // 25s = 7s landing + 15s spawn rate + buffer
     private static final int NOTHING_DISPLAY_TICKS = 20;
     private static final double PINPOINT_RADIUS = 32.0;  // tighter pinpoint
     private static final double NARROW_RADIUS = 96.0;
@@ -50,15 +54,26 @@ public class BaseFinder {
     private double densityStdDev = 0;
     private boolean densityAnalyzed = false;
     private long lastRescanTime = 0;
-    private static final long RESCAN_INTERVAL_MS = 8000; // rescan density every 8s while tracking
+    private static final long RESCAN_INTERVAL_MS = 8000;
+
+    // ======= SPAWN RATE TRACKING (BETTER THAN SPECTER) =======
+    // After landing snapshot, track NEW entities per chunk.
+    // Chunks being ticked (player nearby) spawn new mobs = rate > 0
+    // Unloaded chunks get no new spawns = rate = 0
+    private final Map<Long, Integer> chunkSpawnAfterLanding = new ConcurrentHashMap<>();
+    private boolean landingSnapshotTaken = false;
+    private long spawnTrackStartTime = 0;
+    private boolean spawnRateAnalyzed = false;
+    private static final long SPAWN_TRACK_MS = 15000; // track spawns for 15s after landing
+    private static final int MIN_NEW_SPAWNS = 2; // chunk needs 2+ new mobs to flag
 
     // Thresholds — balanced: catch players, skip random clusters
-    private static final int MIN_ENTITY_EXCESS = 3;        // chunk needs 3+ above average
+    private static final int MIN_ENTITY_EXCESS = 3;
     private static final double MIN_STDDEV_ABOVE = 1.8;
-    private static final int MIN_ENTITIES_HOT_CHUNK = 4;   // at least 4 entities in chunk
+    private static final int MIN_ENTITIES_HOT_CHUNK = 4;
     private static final int MIN_HOT_CHUNKS = 1;
-    private static final int MIN_ENTITIES_SINGLE_CHUNK = 6; // single hot chunk needs 6+
-    private static final double MIN_RATIO_ABOVE_MEAN = 2.5; // OR 2.5x the average = hot
+    private static final int MIN_ENTITIES_SINGLE_CHUNK = 6;
+    private static final double MIN_RATIO_ABOVE_MEAN = 2.5;
     private static final double ANIMAL_WEIGHT = 1.5;
 
     // ======= ENTITY ID COUNTER (SECONDARY) =======
@@ -149,6 +164,11 @@ public class BaseFinder {
         long cKey = chunkKey(chunkX, chunkZ);
         chunkEntityCount.merge(cKey, 1, Integer::sum);
         if (isAnimal) chunkAnimalCount.merge(cKey, 1, Integer::sum);
+
+        // === SPAWN RATE: track NEW entities after landing snapshot ===
+        if (landingSnapshotTaken && !spawnRateAnalyzed) {
+            chunkSpawnAfterLanding.merge(cKey, 1, Integer::sum);
+        }
 
         // === SECONDARY: entity ID counter ===
         if (entityIdUsable) {
@@ -260,6 +280,54 @@ public class BaseFinder {
             }
         }
         densityAnalyzed = true;
+    }
+
+    // ==========================================
+    // SPAWN RATE ANALYSIS (BETTER THAN SPECTER)
+    // Chunks being ticked by underground player spawn
+    // new mobs over time — unpatchable signal
+    // ==========================================
+
+    private void analyzeSpawnRate() {
+        spawnRateAnalyzed = true;
+        landingSnapshotTaken = false;
+
+        if (chunkSpawnAfterLanding.isEmpty()) return;
+
+        // Find chunks with significantly more new spawns
+        double sum = 0;
+        int count = 0;
+        for (int v : chunkSpawnAfterLanding.values()) { sum += v; count++; }
+        double meanSpawn = count > 0 ? sum / count : 0;
+
+        List<long[]> hotSpawnChunks = new ArrayList<>();
+        for (Map.Entry<Long, Integer> e : chunkSpawnAfterLanding.entrySet()) {
+            int spawns = e.getValue();
+            // Chunk needs MIN_NEW_SPAWNS AND significantly above mean
+            if (spawns >= MIN_NEW_SPAWNS && (meanSpawn < 0.5 || spawns >= meanSpawn * 2.0)) {
+                hotSpawnChunks.add(new long[]{keyX(e.getKey()), keyZ(e.getKey()), spawns});
+            }
+        }
+
+        // Cluster hot spawn chunks
+        List<List<long[]>> clusters = findClusters(hotSpawnChunks, 3);
+        for (List<long[]> cluster : clusters) {
+            if (cluster.isEmpty()) continue;
+
+            for (long[] hc : cluster) {
+                int cx2 = (int) hc[0];
+                int cz2 = (int) hc[1];
+                int spawns = (int) hc[2];
+
+                ScanRecord record = new ScanRecord(
+                    0, "spawnrate", cx2 * 16 + 8, 64, cz2 * 16 + 8,
+                    cx2, cz2, (long) spawns, spawns, true, System.currentTimeMillis()
+                );
+                scanRecords.add(record);
+                totalSigns++;
+                updateFinds(record);
+            }
+        }
     }
 
     private List<List<long[]>> findClusters(List<long[]> chunks, int maxDist) {
@@ -404,11 +472,21 @@ public class BaseFinder {
         if (landingMode && now - landingStartTime >= LANDING_COLLECT_MS) {
             analyzeDensity();
             landingMode = false;
+            // Take spawn rate snapshot — track NEW entities from this point
+            landingSnapshotTaken = true;
+            spawnTrackStartTime = now;
+            spawnRateAnalyzed = false;
+            chunkSpawnAfterLanding.clear();
             if (entityIdUsable && lastPlayerChunkX != Integer.MIN_VALUE) {
                 for (int dx = -13; dx <= 13; dx++)
                     for (int dz = -13; dz <= 13; dz++)
                         chunkVisitCounter.put(chunkKey(lastPlayerChunkX + dx, lastPlayerChunkZ + dz), entityIdCounter);
             }
+        }
+
+        // Analyze spawn rate after tracking window
+        if (landingSnapshotTaken && !spawnRateAnalyzed && now - spawnTrackStartTime >= SPAWN_TRACK_MS) {
+            analyzeSpawnRate();
         }
 
         if (!landingMode && entityIdUsable) {
@@ -563,6 +641,16 @@ public class BaseFinder {
         if (find.getSpread() <= PINPOINT_RADIUS) conf += 20;
         else if (find.getSpread() <= NARROW_RADIUS) conf += 10;
         if (dist > 500) conf *= 0.7;
+        // Spawn rate boost: if spawn rate confirmed this area, big confidence bump
+        if (spawnRateAnalyzed && !chunkSpawnAfterLanding.isEmpty()) {
+            long fKey = chunkKey(find.centerChunkX, find.centerChunkZ);
+            int nearbySpawns = 0;
+            for (int dx = -3; dx <= 3; dx++)
+                for (int dz = -3; dz <= 3; dz++)
+                    nearbySpawns += chunkSpawnAfterLanding.getOrDefault(
+                        chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz), 0);
+            if (nearbySpawns >= MIN_NEW_SPAWNS) conf += 15; // spawn rate confirms = strong
+        }
         return Math.max(10, Math.min(99, (int) conf));
     }
 
@@ -572,10 +660,12 @@ public class BaseFinder {
 
     public void resetAll() {
         chunkVisitCounter.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
+        chunkSpawnAfterLanding.clear();
         seenEntityIds.clear(); scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
         rateHistory.clear();
         landingMode = false; densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
+        landingSnapshotTaken = false; spawnRateAnalyzed = false;
         entityIdCounter = 0; entityIdsPerSecond = 0; rateMeasured = false; idDecreaseCount = 0;
         lastPlayerChunkX = Integer.MIN_VALUE; lastPlayerChunkZ = Integer.MIN_VALUE;
         totalSigns = 0; bypassState = BypassState.SCANNING;
@@ -588,7 +678,9 @@ public class BaseFinder {
         scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
         seenEntityIds.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
+        chunkSpawnAfterLanding.clear();
         densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
+        landingSnapshotTaken = false; spawnRateAnalyzed = false;
         totalSigns = 0;
         bypassCentroidX = 0; bypassCentroidZ = 0; bypassSpreadRadius = 999;
         bypassConfidence = 0; smoothedConfidence = 0; centroidLocked = false;
@@ -631,6 +723,17 @@ public class BaseFinder {
         return sum;
     }
     public List<FindRecord> getFinds() { return finds; }
+    public boolean isSpawnRateTracking() { return landingSnapshotTaken && !spawnRateAnalyzed; }
+    public int getSpawnTrackSecsLeft() {
+        if (!landingSnapshotTaken || spawnRateAnalyzed) return 0;
+        long elapsed = System.currentTimeMillis() - spawnTrackStartTime;
+        return Math.max(0, (int)((SPAWN_TRACK_MS - elapsed) / 1000));
+    }
+    public int getNewSpawnsTotal() {
+        int sum = 0;
+        for (int v : chunkSpawnAfterLanding.values()) sum += v;
+        return sum;
+    }
     public boolean isAutoRtpEnabled() { return autoRtpEnabled; }
     public void toggleAutoRtp() { autoRtpEnabled = !autoRtpEnabled; autoRtpCount = 0; }
     public int getAutoRtpCount() { return autoRtpCount; }

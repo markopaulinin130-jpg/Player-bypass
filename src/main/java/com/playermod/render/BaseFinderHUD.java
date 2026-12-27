@@ -97,6 +97,7 @@ public class BaseFinderHUD {
     // ===== SCANNING =====
     private void renderScanningIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
         boolean landing = finder.isLandingMode();
+        boolean spawnTracking = finder.isSpawnRateTracking();
 
         if (landing) {
             // Show countdown during landing
@@ -106,15 +107,24 @@ public class BaseFinderHUD {
             int x = screenW / 2 - w / 2;
             gfx.fill(x - 4, 22, x + w + 4, 34, BG);
             gfx.text(font, msg, x, 24, GRAY);
+        } else if (spawnTracking) {
+            // Show spawn rate tracking countdown — small indicator
+            int secsLeft = finder.getSpawnTrackSecsLeft();
+            int newSpawns = finder.getNewSpawnsTotal();
+            String msg = secsLeft + "s +" + newSpawns;
+            int w = font.width(msg);
+            int x = screenW / 2 - w / 2;
+            gfx.fill(x - 4, 22, x + w + 4, 34, BG);
+            gfx.text(font, msg, x, 24, CYAN);
         }
-        // After landing: show nothing while scanning — clean HUD
 
         // Auto-RTP counter only
         if (finder.isAutoRtpEnabled()) {
             String artp = "#" + finder.getAutoRtpCount();
             int aw = font.width(artp);
-            gfx.fill(screenW / 2 - aw / 2 - 3, 22, screenW / 2 + aw / 2 + 3, 34, BG);
-            gfx.text(font, artp, screenW / 2 - aw / 2, 24, GREEN);
+            int yOff = (landing || spawnTracking) ? 36 : 22;
+            gfx.fill(screenW / 2 - aw / 2 - 3, yOff, screenW / 2 + aw / 2 + 3, yOff + 12, BG);
+            gfx.text(font, artp, screenW / 2 - aw / 2, yOff + 2, GREEN);
         }
     }
 
