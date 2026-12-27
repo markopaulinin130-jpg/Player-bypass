@@ -76,22 +76,22 @@ public class BaseFinder {
     private long lastSpawnRateAnalysis = 0;
     private static final long SPAWN_TRACK_MS = 30000; // 30s spawn rate window — more data
     private static final long SPAWN_RATE_RECHECK_MS = 8000; // reanalyze every 8s — faster
-    private static final int MIN_NEW_SPAWNS = 1; // was 2 — even 1 new mob = signal
-    private static final double MIN_SPAWN_RATE = 0.05; // was 0.08 — lower threshold
+    private static final int MIN_NEW_SPAWNS = 3; // need 3+ new spawns to flag
+    private static final double MIN_SPAWN_RATE = 0.15; // need clear spawn rate difference
 
     // ======= COMBO DETECTION =======
     // When density AND spawn rate both flag same area → instant high confidence
     private final Set<Long> densityHotChunks = ConcurrentHashMap.newKeySet();
     private final Set<Long> spawnRateHotChunks = ConcurrentHashMap.newKeySet();
 
-    // Thresholds — AGGRESSIVE: catch everything, combo filters false flags
-    private static final int MIN_ENTITY_EXCESS = 2;        // was 3
-    private static final double MIN_STDDEV_ABOVE = 1.3;    // was 1.8
-    private static final int MIN_ENTITIES_HOT_CHUNK = 3;   // was 4
-    private static final int MIN_HOT_CHUNKS = 1;
-    private static final int MIN_ENTITIES_SINGLE_CHUNK = 4; // was 5
-    private static final double MIN_RATIO_ABOVE_MEAN = 2.0; // was 2.5
-    private static final double ANIMAL_WEIGHT = 2.0;        // was 1.5 — animals stronger signal
+    // Thresholds — STRICT: only flag real players, not random variation
+    private static final int MIN_ENTITY_EXCESS = 5;        // need 5+ above average
+    private static final double MIN_STDDEV_ABOVE = 2.5;    // need 2.5 stddev above mean
+    private static final int MIN_ENTITIES_HOT_CHUNK = 6;   // need 6+ entities in chunk
+    private static final int MIN_HOT_CHUNKS = 2;           // need 2+ hot chunks clustered
+    private static final int MIN_ENTITIES_SINGLE_CHUNK = 8; // need 8+ for single-chunk flag
+    private static final double MIN_RATIO_ABOVE_MEAN = 3.0; // need 3x above mean
+    private static final double ANIMAL_WEIGHT = 1.5;
 
     // ======= ENTITY ID COUNTER (SECONDARY) =======
     private long entityIdCounter = 0;
@@ -175,7 +175,7 @@ public class BaseFinder {
 
     private final List<ScanRecord> scanRecords = new CopyOnWriteArrayList<>();
     private final List<FindRecord> finds = new CopyOnWriteArrayList<>();
-    private static final int MIN_SIGNS_FOR_FIND = 1; // Even 1 old entity = player signal
+    private static final int MIN_SIGNS_FOR_FIND = 3; // Need 3+ hot chunks to flag player
     private static final long FIND_MEMORY_MS = 300000;
     private static final int FORGET_DISTANCE_CHUNKS = 50;
 
@@ -1509,6 +1509,17 @@ public class BaseFinder {
             // Check RTP memory — same area flagged before?
             checkRtpMemory(tX, tZ, rawConf);
 
+            // ANTI-FALSE-FLAG: need minimum confidence AND multiple signs to flag
+            // Mining/sound detections bypass this (they're guaranteed player)
+            boolean hasMiningOrSound = !miningHotChunks.isEmpty() || !soundHotChunks.isEmpty();
+            if (rawConf < 50 && !hasMiningOrSound && best.signCount < 4) {
+                // Not confident enough — treat as nothing found
+                if (bypassState == BypassState.SCANNING) {
+                    scanTicksElapsed++;
+                }
+                return;
+            }
+
             switch (bypassState) {
                 case SCANNING:
                 case NOTHING:
@@ -1596,13 +1607,15 @@ public class BaseFinder {
     }
 
     private int computeConfidence(FindRecord find, double dist) {
-        double conf = Math.min(find.signCount * 8, 40);
-        if (find.maxAgeSeconds > 10) conf += 25;
-        else if (find.maxAgeSeconds > 5) conf += 15;
-        else conf += 5;
-        if (entityIdUsable && rateMeasured) conf += 10;
-        if (find.getSpread() <= PINPOINT_RADIUS) conf += 20;
-        else if (find.getSpread() <= NARROW_RADIUS) conf += 10;
+        // Base: signCount is number of hot chunks. Need cluster, not random noise.
+        double conf = Math.min(find.signCount * 5, 30); // was *8 max 40
+        if (find.maxAgeSeconds > 60) conf += 20;  // entities alive 60s+ = strong
+        else if (find.maxAgeSeconds > 20) conf += 10;
+        else if (find.maxAgeSeconds > 5) conf += 5;
+        // Entity ID counter is PATCHED on DonutSMP — no bonus
+        // if (entityIdUsable && rateMeasured) conf += 10;
+        if (find.getSpread() <= PINPOINT_RADIUS) conf += 15;
+        else if (find.getSpread() <= NARROW_RADIUS) conf += 8;
         if (dist > 500) conf *= 0.7;
         // Spawn rate boost: check if spawn rate flagged near this find
         if (!chunkSpawnAfterLanding.isEmpty()) {
@@ -1614,16 +1627,16 @@ public class BaseFinder {
                     nearbySpawns += chunkSpawnAfterLanding.getOrDefault(nk, 0);
                     if (spawnRateHotChunks.contains(nk)) hasSpawnRateHot = true;
                 }
-            if (hasSpawnRateHot) conf += 20; // spawn rate hot chunk nearby = very strong
-            else if (nearbySpawns >= MIN_NEW_SPAWNS) conf += 10;
+            if (hasSpawnRateHot) conf += 12; // spawn rate hot chunk nearby
+            else if (nearbySpawns >= MIN_NEW_SPAWNS) conf += 5;
         }
-        // COMBO bonus: density + spawn rate both flagged = almost certain
+        // COMBO bonus: density + spawn rate both flagged same chunk
         if (!densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty()) {
             for (int dx = -3; dx <= 3; dx++)
                 for (int dz = -3; dz <= 3; dz++) {
                     long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
                     if (densityHotChunks.contains(nk) && spawnRateHotChunks.contains(nk)) {
-                        conf += 15; // COMBO = near-certain player
+                        conf += 10;
                         break;
                     }
                 }
@@ -1652,18 +1665,17 @@ public class BaseFinder {
         }
         // TRIPLE COMBO: density + spawn rate + chunk timing all agree
         if (!densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty() && !chunkTimingHotChunks.isEmpty()) {
-            conf += 15; // three independent methods agree = almost guaranteed player
+            conf += 10;
         }
-        // PLAYER MOVEMENT bonus: hot zone shifted = moving player, not static base
-        if (playerMoving) conf += 10;
-        if (hotZoneShiftCount >= 2) conf += 10; // multiple shifts = definitely player
-        // Entity changes between scans = active area (player moving around)
-        if (entityChangeCount >= 5) conf += 5;
+        // PLAYER MOVEMENT bonus: hot zone shifted = moving player
+        if (playerMoving) conf += 8;
+        if (hotZoneShiftCount >= 3) conf += 8; // need 3+ shifts (was 2)
+        if (entityChangeCount >= 8) conf += 5; // need 8+ changes (was 5)
 
-        // MULTI-RTP MEMORY: same area flagged in previous RTP = very likely player
+        // MULTI-RTP MEMORY: same area flagged in previous RTP
         if (rtpMemoryMatch) {
-            conf += 20; // flagged before = strong player signal
-            if (rtpMemoryMatchCount >= 2) conf += 10; // 3+ RTPs flagged same area = certain
+            conf += 15;
+            if (rtpMemoryMatchCount >= 3) conf += 10; // 4+ RTPs same area = strong
         }
         // MOB CAP PRESSURE: mob desert near find = underground player eating mob cap
         if (!mobDesertChunks.isEmpty()) {
