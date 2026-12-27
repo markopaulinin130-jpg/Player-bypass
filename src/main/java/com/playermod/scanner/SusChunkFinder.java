@@ -686,19 +686,10 @@ public class SusChunkFinder {
         avgInhabitedTime = inhabitedCount > 0 ? (double) totalInhabited / inhabitedCount : 0;
         ChunkResult.avgInhabitedGlobal = avgInhabitedTime;
 
-        // Find sus chunks — STRICT: only chunks with real evidence
+        // Find sus chunks — balanced: need score >= 8 to filter noise
         List<ChunkResult> susChunks = new ArrayList<>();
         for (ChunkResult r : chunkResults.values()) {
-            // Need REAL evidence: player blocks, significant inhabited time, or strong light leaks
-            boolean hasPlayerBlocks = r.playerOnlyBlocks >= 1;
-            boolean hasHighInhabited = r.inhabitedTime > 0 && avgInhabitedTime > 0
-                && r.inhabitedTime > avgInhabitedTime * 8;
-            boolean hasStrongLightLeak = r.blockLightLeaks >= 3;
-            boolean hasManyBelowZero = r.belowZeroNonEmpty > 8;
-            boolean hasShulker = r.shulkerCount > 0;
-
-            if (hasPlayerBlocks || hasHighInhabited || hasStrongLightLeak
-                || hasManyBelowZero || hasShulker) {
+            if (r.totalSusScore >= 8) {
                 susChunks.add(r);
             }
         }
@@ -953,10 +944,10 @@ public class SusChunkFinder {
         loc.unraidedConfidence = Math.max(1, Math.min(99, (int)(score - raidPenalty)));
         loc.methodsTriggered = methodsTriggered;
 
-        if (score < 15) return null; // Too weak — need real evidence
+        if (score < 10) return null; // Filter weak signals
 
-        // Classification — threshold 50 to avoid false raid flags
-        if (loc.raidProbability >= 50) {
+        // Classification — threshold 45 to avoid false raid flags
+        if (loc.raidProbability >= 45) {
             loc.type = SusType.LIKELY_RAIDED;
         } else if (anyStructure && totalPlayerOnly == 0) {
             loc.type = SusType.STRUCTURE;
@@ -1071,19 +1062,16 @@ public class SusChunkFinder {
         public ChunkResult(int cx, int cz) { this.cx = cx; this.cz = cz; }
 
         public void calculate() {
-            // Only count REAL player-only blocks, not structure-or-player
-            totalSusScore = playerOnlyBlocks * 4 + shulkerCount * 15
-                + (hasBed ? 8 : 0)
-                + (blockLightLeaks >= 3 ? blockLightLeaks * 5 : 0)
-                + (belowZeroNonEmpty > 8 ? 15 : 0);
-            // structureOrPlayerBlocks only count if we also have playerOnly
-            if (playerOnlyBlocks > 0) {
-                totalSusScore += structureOrPlayerBlocks;
+            // Player-only blocks are strongest signal (3 pts each)
+            // Structure-or-player blocks worth less (1 pt each)
+            totalSusScore = playerOnlyBlocks * 3 + structureOrPlayerBlocks
+                + shulkerCount * 10 + (hasBed ? 5 : 0)
+                + (blockLightLeaks * 4)
+                + (belowZeroNonEmpty > 6 ? 10 : 0);
+            if (inhabitedTime > 0 && avgInhabitedGlobal > 0 && inhabitedTime > avgInhabitedGlobal * 5) {
+                totalSusScore += 12;
             }
-            if (inhabitedTime > 0 && avgInhabitedGlobal > 0 && inhabitedTime > avgInhabitedGlobal * 8) {
-                totalSusScore += 15;
-            }
-            if (isLikelyStructure) totalSusScore = (int)(totalSusScore * 0.3);
+            if (isLikelyStructure) totalSusScore = (int)(totalSusScore * 0.4);
             if (hasLargeDamage) totalSusScore = Math.max(1, totalSusScore);
         }
 
