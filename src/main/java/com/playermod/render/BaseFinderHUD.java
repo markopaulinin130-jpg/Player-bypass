@@ -101,7 +101,8 @@ public class BaseFinderHUD {
 
         String msg;
         if (landing) {
-            msg = "Landing...  " + finder.getChunkCount() + " chunks";
+            msg = "Landing...  " + finder.getTotalEntitiesSeen() + " ents  " +
+                  finder.getChunkCount() + "ch  max:" + finder.getMaxChunkEntities();
         } else {
             msg = "Scanning...  " + signs + " signs";
             if (!finder.isEntityIdUsable()) {
@@ -115,15 +116,38 @@ public class BaseFinderHUD {
         int x = screenW / 2 - w / 2;
         gfx.fill(x - 4, 20, x + w + 4, 34, BG);
         gfx.text(font, msg, x, 22, GRAY);
+
+        // Debug line 2: density stats after analysis
+        if (!landing && finder.getDensityMean() > 0) {
+            String dbg = "avg:" + String.format("%.1f", finder.getDensityMean()) +
+                         "  max:" + finder.getMaxChunkEntities() +
+                         "  " + finder.getChunkCount() + "ch";
+            int dw = font.width(dbg);
+            int dx = screenW / 2 - dw / 2;
+            gfx.fill(dx - 4, 36, dx + dw + 4, 48, BG);
+            gfx.text(font, dbg, dx, 38, 0xFF888888);
+        }
+
+        // Auto-RTP indicator
+        if (finder.isAutoRtpEnabled()) {
+            String artp = "AutoRTP #" + finder.getAutoRtpCount();
+            int aw = font.width(artp);
+            int ax = screenW / 2 - aw / 2;
+            int ay = (finder.getDensityMean() > 0 && !landing) ? 50 : 36;
+            gfx.fill(ax - 4, ay, ax + aw + 4, ay + 12, BG);
+            gfx.text(font, artp, ax, ay + 2, GREEN);
+        }
     }
 
     // ===== NOTHING =====
     private void renderNothingIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
-        String msg = "No old entities \u2014 RTP";
+        String msg = finder.isAutoRtpEnabled()
+            ? "Clean #" + finder.getAutoRtpCount() + " \u2014 auto RTP..."
+            : "No detection \u2014 RTP";
         int w = font.width(msg);
         int x = screenW / 2 - w / 2;
         gfx.fill(x - 4, 20, x + w + 4, 34, BG);
-        gfx.text(font, msg, x, 22, ORANGE);
+        gfx.text(font, msg, x, 22, finder.isAutoRtpEnabled() ? CYAN : ORANGE);
     }
 
     // ===== BYPASS DETECTED =====

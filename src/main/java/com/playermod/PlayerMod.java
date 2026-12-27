@@ -36,6 +36,7 @@ public class PlayerMod implements ClientModInitializer {
 
     private KeyMapping toggleKey;
     private KeyMapping clearKey;
+    private KeyMapping autoRtpKey;
 
     @Override
     public void onInitializeClient() {
@@ -51,6 +52,13 @@ public class PlayerMod implements ClientModInitializer {
             "key.playermod.clear",
             InputConstants.Type.KEYBOARD,
             InputConstants.KEY_K,
+            PLAYERMOD_CATEGORY
+        ));
+
+        autoRtpKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+            "key.playermod.autortp",
+            InputConstants.Type.KEYBOARD,
+            InputConstants.KEY_J,
             PLAYERMOD_CATEGORY
         ));
 
@@ -74,6 +82,17 @@ public class PlayerMod implements ClientModInitializer {
                             Component.literal("\u00a77Bypass detection active — RTP to scan")
                         );
                     }
+                }
+            }
+
+            // Auto-RTP toggle
+            if (autoRtpKey.consumeClick()) {
+                finder.toggleAutoRtp();
+                if (client.player != null) {
+                    client.player.sendSystemMessage(
+                        Component.literal("\u00a7d[PlayerFinder] \u00a7fAuto-RTP: " +
+                            (finder.isAutoRtpEnabled() ? "\u00a7aON" : "\u00a7cOFF"))
+                    );
                 }
             }
 

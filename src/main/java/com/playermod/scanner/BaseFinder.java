@@ -51,10 +51,11 @@ public class BaseFinder {
     private boolean densityAnalyzed = false;
 
     // STRICT thresholds — no false flags
-    private static final int MIN_ENTITY_EXCESS = 4;
-    private static final double MIN_STDDEV_ABOVE = 2.0;
-    private static final int MIN_ENTITIES_HOT_CHUNK = 5;
-    private static final int MIN_HOT_CHUNKS = 2;
+    private static final int MIN_ENTITY_EXCESS = 3;
+    private static final double MIN_STDDEV_ABOVE = 1.8;
+    private static final int MIN_ENTITIES_HOT_CHUNK = 4;
+    private static final int MIN_HOT_CHUNKS = 1; // Single hot chunk enough if count is high
+    private static final int MIN_ENTITIES_SINGLE_CHUNK = 7; // But single chunk needs 7+ entities
     private static final double ANIMAL_WEIGHT = 1.5;
 
     // ======= ENTITY ID COUNTER (SECONDARY) =======
@@ -86,6 +87,12 @@ public class BaseFinder {
     private static final int MIN_SIGNS_FOR_FIND = 2;
     private static final long FIND_MEMORY_MS = 300000;
     private static final int FORGET_DISTANCE_CHUNKS = 50;
+
+    // ======= AUTO-RTP =======
+    private boolean autoRtpEnabled = false;
+    private int autoRtpCount = 0;
+    private long lastAutoRtpTime = 0;
+    private static final long AUTO_RTP_COOLDOWN_MS = 2000;
 
     // ======= POSITION TRACKING =======
     private int lastPlayerChunkX = Integer.MIN_VALUE;
@@ -229,6 +236,8 @@ public class BaseFinder {
 
         for (List<long[]> cluster : clusters) {
             if (cluster.size() < MIN_HOT_CHUNKS) continue;
+            // Single hot chunk needs higher entity count to avoid false flags
+            if (cluster.size() == 1 && cluster.getFirst()[2] < MIN_ENTITIES_SINGLE_CHUNK) continue;
 
             // REAL detection!
             for (long[] hc : cluster) {
@@ -508,6 +517,15 @@ public class BaseFinder {
                     if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS) {
                         bypassState = BypassState.NOTHING;
                         nothingDisplayTicks = NOTHING_DISPLAY_TICKS;
+                        // AUTO-RTP: send /rtp if enabled
+                        if (autoRtpEnabled && mc.player != null) {
+                            long now2 = System.currentTimeMillis();
+                            if (now2 - lastAutoRtpTime >= AUTO_RTP_COOLDOWN_MS) {
+                                lastAutoRtpTime = now2;
+                                autoRtpCount++;
+                                mc.player.connection.sendCommand("rtp");
+                            }
+                        }
                     }
                     break;
                 case BYPASS_DETECTED: case NARROWING: case PINPOINTED:
@@ -583,7 +601,20 @@ public class BaseFinder {
     public boolean isEntityIdUsable() { return entityIdUsable; }
     public double getDensityMean() { return densityMean; }
     public int getChunkCount() { return chunkEntityCount.size(); }
+    public int getMaxChunkEntities() {
+        int max = 0;
+        for (int v : chunkEntityCount.values()) if (v > max) max = v;
+        return max;
+    }
+    public int getTotalEntitiesSeen() {
+        int sum = 0;
+        for (int v : chunkEntityCount.values()) sum += v;
+        return sum;
+    }
     public List<FindRecord> getFinds() { return finds; }
+    public boolean isAutoRtpEnabled() { return autoRtpEnabled; }
+    public void toggleAutoRtp() { autoRtpEnabled = !autoRtpEnabled; autoRtpCount = 0; }
+    public int getAutoRtpCount() { return autoRtpCount; }
 
     public double getDirectionAngle(double pX, double pZ) {
         return Math.toDegrees(Math.atan2(-(bypassCentroidX - pX), bypassCentroidZ - pZ));
