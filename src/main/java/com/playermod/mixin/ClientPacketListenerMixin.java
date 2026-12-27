@@ -10,10 +10,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * v26.0 — CHUNK PACKET ANALYSIS (UNPATCHABLE METHOD #13)
+ * v26.1 — CHUNK PACKET ANALYSIS (UNPATCHABLE METHOD #13)
  *
- * Intercepts ClientboundLevelChunkWithLightPacket BEFORE processing.
- * Records arrival time (nanoTime) and estimates data size via reflection.
+ * Uses FULL REFLECTION for MC 26.3 compatibility — no direct method calls.
+ * Intercepts chunk packets, records timing + data size + block entities.
  *
  * UNPATCHABLE: server MUST send chunk data, timing leaks player presence.
  */
@@ -24,44 +24,50 @@ public class ClientPacketListenerMixin {
     @Inject(method = "handleLevelChunkWithLight", at = @At("HEAD"), require = 0)
     private void playermod$onChunkPacket(ClientboundLevelChunkWithLightPacket packet, CallbackInfo ci) {
         try {
-            int chunkX = packet.getX();
-            int chunkZ = packet.getZ();
             long arrivalNano = System.nanoTime();
 
-            // Try to extract data size and block entity count via reflection
-            // These fields exist in all MC versions with this packet
+            // ALL access via reflection — MC 26.3 may rename/remove accessors
+            int chunkX = 0;
+            int chunkZ = 0;
             int dataSize = 0;
             int blockEntityCount = 0;
 
+            // Extract chunkX — try methods first, then fields
+            chunkX = extractInt(packet, "getX", "x");
+            chunkZ = extractInt(packet, "getZ", "z");
+
+            // Try to get chunk data object for size + block entities
             try {
-                ClientboundLevelChunkPacketData chunkData = packet.getChunkData();
+                Object chunkData = extractObject(packet, "getChunkData", "chunkData");
                 if (chunkData != null) {
-                    // Try getBuffer() — returns byte[] of chunk section data
+                    // Extract buffer size
                     try {
-                        java.lang.reflect.Method getBuffer = chunkData.getClass().getMethod("getBuffer");
-                        byte[] buf = (byte[]) getBuffer.invoke(chunkData);
-                        if (buf != null) dataSize = buf.length;
+                        Object buf = extractObject(chunkData, "getBuffer", null);
+                        if (buf instanceof byte[] b) {
+                            dataSize = b.length;
+                        }
                     } catch (Exception e1) {
-                        // Try direct field access
+                        // Try finding any byte[] field
                         try {
                             for (java.lang.reflect.Field f : chunkData.getClass().getDeclaredFields()) {
                                 if (f.getType() == byte[].class) {
                                     f.setAccessible(true);
-                                    byte[] buf = (byte[]) f.get(chunkData);
-                                    if (buf != null) dataSize = buf.length;
+                                    byte[] b = (byte[]) f.get(chunkData);
+                                    if (b != null) dataSize = b.length;
                                     break;
                                 }
                             }
                         } catch (Exception ignored) {}
                     }
 
-                    // Try to get block entity count
+                    // Extract block entity count
                     try {
-                        java.lang.reflect.Method getBE = chunkData.getClass().getMethod("getBlockEntitiesData");
-                        Object list = getBE.invoke(chunkData);
-                        if (list instanceof java.util.List<?> l) blockEntityCount = l.size();
+                        Object list = extractObject(chunkData, "getBlockEntitiesData", "blockEntitiesData");
+                        if (list instanceof java.util.List<?> l) {
+                            blockEntityCount = l.size();
+                        }
                     } catch (Exception e2) {
-                        // Try blockEntitiesData field
+                        // Try finding any List field
                         try {
                             for (java.lang.reflect.Field f : chunkData.getClass().getDeclaredFields()) {
                                 if (java.util.List.class.isAssignableFrom(f.getType())) {
@@ -76,17 +82,87 @@ public class ClientPacketListenerMixin {
                         } catch (Exception ignored) {}
                     }
                 }
-            } catch (Exception ignored) {
-                // getChunkData() may not exist in some versions
-            }
+            } catch (Exception ignored) {}
 
-            // Report to BaseFinder — timing is always available even if size extraction fails
+            // Report to BaseFinder — timing is ALWAYS available
             BaseFinder.getInstance().onChunkPacketReceived(
                 chunkX, chunkZ, dataSize, blockEntityCount, arrivalNano
             );
         } catch (Exception ignored) {
             // Safety — never crash from analysis
         }
+    }
+
+    /**
+     * Extract int value: try named method, then try named field, then try all int fields
+     */
+    private static int extractInt(Object obj, String methodName, String fieldName) {
+        // Try method
+        try {
+            java.lang.reflect.Method m = obj.getClass().getMethod(methodName);
+            return (int) m.invoke(obj);
+        } catch (Exception ignored) {}
+
+        // Try getDeclaredMethod (private/protected)
+        try {
+            java.lang.reflect.Method m = obj.getClass().getDeclaredMethod(methodName);
+            m.setAccessible(true);
+            return (int) m.invoke(obj);
+        } catch (Exception ignored) {}
+
+        // Try field by name
+        if (fieldName != null) {
+            try {
+                java.lang.reflect.Field f = obj.getClass().getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.getInt(obj);
+            } catch (Exception ignored) {}
+        }
+
+        // Try record accessor (MC 26.3 uses records)
+        if (fieldName != null) {
+            try {
+                java.lang.reflect.Method m = obj.getClass().getMethod(fieldName);
+                return (int) m.invoke(obj);
+            } catch (Exception ignored) {}
+        }
+
+        return 0;
+    }
+
+    /**
+     * Extract object: try named method, then named field, then scan fields by type
+     */
+    private static Object extractObject(Object obj, String methodName, String fieldName) {
+        // Try method
+        try {
+            java.lang.reflect.Method m = obj.getClass().getMethod(methodName);
+            return m.invoke(obj);
+        } catch (Exception ignored) {}
+
+        // Try getDeclaredMethod
+        try {
+            java.lang.reflect.Method m = obj.getClass().getDeclaredMethod(methodName);
+            m.setAccessible(true);
+            return m.invoke(obj);
+        } catch (Exception ignored) {}
+
+        // Try field by name
+        if (fieldName != null) {
+            try {
+                java.lang.reflect.Field f = obj.getClass().getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.get(obj);
+            } catch (Exception ignored) {}
+
+            // Try record accessor
+            try {
+                java.lang.reflect.Method m = obj.getClass().getMethod(fieldName);
+                return m.invoke(obj);
+            } catch (Exception ignored) {}
+        }
+
+        return null;
     }
 
     // Block update hooks kept for anti-cheat stealth
