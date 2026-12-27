@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,6 +27,29 @@ jobs:
 
       - name: Build with Gradle
         run: gradle build
+
+      - name: Find JAR
+        id: find_jar
+        run: |
+          JAR_PATH=$(find build/libs -name "*.jar" ! -name "*-sources.jar" ! -name "*-dev.jar" | head -1)
+          JAR_NAME=$(basename "$JAR_PATH")
+          echo "jar_path=$JAR_PATH" >> "$GITHUB_OUTPUT"
+          echo "jar_name=$JAR_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Delete old release
+        run: gh release delete latest --yes --cleanup-tag || true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create Release
+        run: |
+          gh release create latest \
+            "${{ steps.find_jar.outputs.jar_path }}" \
+            --title "PlayerBypass Latest" \
+            --notes "PlayerBypass v22.0 - Ultimate Player Finder" \
+            --latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload JAR
         uses: actions/upload-artifact@v4
