@@ -16,15 +16,21 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v21.0 — MAX DETECTION: Density + Spawn Rate + Combo + Entity ID.
+ * BaseFinder v22.0 — ULTIMATE PLAYER FINDER
  *
- * 1. ENTITY DENSITY (UNPATCHABLE) — snapshot entity count per chunk at landing
- * 2. SPAWN RATE (UNPATCHABLE) — track NEW spawns over 25s, rate-based analysis
- *    with multi-pass (10s check + 25s final). Chunks actively ticked by
- *    underground player spawn new mobs at measurable rate.
- * 3. COMBO DETECTION — when density AND spawn rate flag same area →
- *    near-certain player, +3 signs for instant pinpoint
- * 4. ENTITY ID COUNTER (Specter-style, auto-disables if patched)
+ * DETECTION:
+ * 1. Entity Density — snapshot count per chunk at landing
+ * 2. Spawn Rate — track NEW spawns over 25s with rate-based analysis
+ * 3. Combo — density + spawn rate same area = near-certain
+ * 4. Entity ID Counter — Specter-style, auto-disables if patched
+ *
+ * PLAYER vs BASE:
+ * 5. Movement Detection — hot zone shifts between rescans = moving player
+ * 6. Entity Change Tracking — entities appearing/disappearing = active area
+ * 7. Multi-RTP Memory — same area flagged across RTPs = player (10min memory)
+ *
+ * HUD shows PLAYER MOVING (green) when movement detected,
+ * [SEEN BEFORE xN] when RTP memory matches.
  */
 public class BaseFinder {
 
@@ -119,7 +125,25 @@ public class BaseFinder {
     private static final long AUTO_RTP_COOLDOWN_MS = 2000;
 
     // ======= RTP TIMER =======
-    private long rtpStartTime = 0; // when last RTP happened
+    private long rtpStartTime = 0;
+
+    // ======= PLAYER MOVEMENT DETECTION =======
+    // Track entity changes between rescans — if hot zone SHIFTS = moving player
+    // If hot zone stays same = AFK player or base
+    private final Map<Long, Integer> prevScanCounts = new ConcurrentHashMap<>();
+    private double lastHotZoneX = 0, lastHotZoneZ = 0;
+    private int hotZoneShiftCount = 0; // how many times the hot zone moved
+    private int entityChangeCount = 0; // entities appearing/disappearing between scans
+    private boolean playerMoving = false;
+
+    // ======= MULTI-RTP MEMORY =======
+    // Remember flagged locations across RTPs — same area twice = almost certain player
+    private static final List<long[]> rtpMemory = new CopyOnWriteArrayList<>(); // [x, z, time, confidence]
+    private static final int MAX_RTP_MEMORY = 50;
+    private static final long RTP_MEMORY_EXPIRE_MS = 600000; // 10 min memory
+    private static final double RTP_MEMORY_MATCH_DIST = 256.0; // blocks
+    private boolean rtpMemoryMatch = false;
+    private int rtpMemoryMatchCount = 0;
 
     // ======= POSITION TRACKING =======
     private int lastPlayerChunkX = Integer.MIN_VALUE;
@@ -403,6 +427,79 @@ public class BaseFinder {
         }
     }
 
+    // ==========================================
+    // PLAYER MOVEMENT DETECTION
+    // ==========================================
+
+    private void detectEntityChanges() {
+        if (prevScanCounts.isEmpty()) return;
+        int changes = 0;
+        // Check chunks that had entities before — did count change?
+        for (Map.Entry<Long, Integer> e : prevScanCounts.entrySet()) {
+            int prev = e.getValue();
+            int now = chunkEntityCount.getOrDefault(e.getKey(), 0);
+            changes += Math.abs(now - prev);
+        }
+        // Check new chunks
+        for (Map.Entry<Long, Integer> e : chunkEntityCount.entrySet()) {
+            if (!prevScanCounts.containsKey(e.getKey())) {
+                changes += e.getValue();
+            }
+        }
+        entityChangeCount = changes;
+    }
+
+    private void detectHotZoneShift() {
+        if (densityHotChunks.isEmpty()) return;
+        // Calculate current hot zone center
+        double sumX = 0, sumZ = 0;
+        int count = 0;
+        for (Long key : densityHotChunks) {
+            sumX += keyX(key) * 16 + 8;
+            sumZ += keyZ(key) * 16 + 8;
+            count++;
+        }
+        if (count == 0) return;
+        double newX = sumX / count;
+        double newZ = sumZ / count;
+
+        if (lastHotZoneX != 0 || lastHotZoneZ != 0) {
+            double shift = Math.sqrt(Math.pow(newX - lastHotZoneX, 2) + Math.pow(newZ - lastHotZoneZ, 2));
+            if (shift > 16) { // hot zone moved more than 1 chunk = player moving
+                hotZoneShiftCount++;
+                playerMoving = true;
+            }
+        }
+        lastHotZoneX = newX;
+        lastHotZoneZ = newZ;
+    }
+
+    // ==========================================
+    // MULTI-RTP MEMORY
+    // ==========================================
+
+    private void checkRtpMemory(double x, double z, int confidence) {
+        long now = System.currentTimeMillis();
+        // Clean expired entries
+        rtpMemory.removeIf(m -> now - m[2] > RTP_MEMORY_EXPIRE_MS);
+
+        rtpMemoryMatch = false;
+        rtpMemoryMatchCount = 0;
+
+        // Check if this location was flagged in a previous RTP
+        for (long[] mem : rtpMemory) {
+            double dist = Math.sqrt(Math.pow(x - mem[0], 2) + Math.pow(z - mem[1], 2));
+            if (dist < RTP_MEMORY_MATCH_DIST) {
+                rtpMemoryMatch = true;
+                rtpMemoryMatchCount++;
+            }
+        }
+
+        // Store this detection
+        if (rtpMemory.size() >= MAX_RTP_MEMORY) rtpMemory.removeFirst();
+        rtpMemory.add(new long[]{(long) x, (long) z, now, confidence});
+    }
+
     private List<List<long[]>> findClusters(List<long[]> chunks, int maxDist) {
         List<List<long[]>> clusters = new ArrayList<>();
         boolean[] visited = new boolean[chunks.size()];
@@ -591,13 +688,21 @@ public class BaseFinder {
             }
         }
 
-        // Continuous density rescan while tracking (refines pinpoint)
+        // Continuous density rescan while tracking (refines pinpoint + movement detection)
         if (!landingMode && densityAnalyzed &&
-            (bypassState == BypassState.BYPASS_DETECTED || bypassState == BypassState.NARROWING)) {
+            (bypassState == BypassState.BYPASS_DETECTED || bypassState == BypassState.NARROWING ||
+             bypassState == BypassState.PINPOINTED)) {
             if (now - lastRescanTime >= RESCAN_INTERVAL_MS) {
                 lastRescanTime = now;
+                // Track entity changes between scans (movement detection)
+                detectEntityChanges();
+                // Save current counts, rescan
+                prevScanCounts.clear();
+                prevScanCounts.putAll(chunkEntityCount);
                 densityAnalyzed = false;
                 analyzeDensity();
+                // Check if hot zone shifted (= player moving)
+                detectHotZoneShift();
             }
         }
 
@@ -637,6 +742,9 @@ public class BaseFinder {
             int rawConf = computeConfidence(best, dist);
             double spread = best.getSpread();
 
+            // Check RTP memory — same area flagged before?
+            checkRtpMemory(tX, tZ, rawConf);
+
             switch (bypassState) {
                 case SCANNING:
                 case NOTHING:
@@ -648,8 +756,9 @@ public class BaseFinder {
                     bypassConfidence = smoothedConfidence;
                     centroidLocked = false;
                     if (mc.player != null) {
+                        String label = rtpMemoryMatch ? "PLAYER" : "player nearby";
                         mc.player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
-                            "\u00a7a[Bypass] \u00a7f" + best.signCount + " hot chunks — player nearby!"));
+                            "\u00a7a[Bypass] \u00a7f" + best.signCount + " hot chunks — " + label + "!"));
                         try { mc.player.playSound(net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(), 1.0F, 2.0F); } catch (Exception ignored) {}
                     }
                     break;
@@ -755,6 +864,17 @@ public class BaseFinder {
                     }
                 }
         }
+        // PLAYER MOVEMENT bonus: hot zone shifted = moving player, not static base
+        if (playerMoving) conf += 10;
+        if (hotZoneShiftCount >= 2) conf += 10; // multiple shifts = definitely player
+        // Entity changes between scans = active area (player moving around)
+        if (entityChangeCount >= 5) conf += 5;
+
+        // MULTI-RTP MEMORY: same area flagged in previous RTP = very likely player
+        if (rtpMemoryMatch) {
+            conf += 20; // flagged before = strong player signal
+            if (rtpMemoryMatchCount >= 2) conf += 10; // 3+ RTPs flagged same area = certain
+        }
         return Math.max(10, Math.min(99, (int) conf));
     }
 
@@ -766,9 +886,10 @@ public class BaseFinder {
         chunkVisitCounter.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
         chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
         densityHotChunks.clear(); spawnRateHotChunks.clear();
+        prevScanCounts.clear();
         seenEntityIds.clear(); scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
-        rateHistory.clear();
+        rateHistory.clear(); rtpMemory.clear();
         landingMode = false; densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
         landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         entityIdCounter = 0; entityIdsPerSecond = 0; rateMeasured = false; idDecreaseCount = 0;
@@ -778,6 +899,9 @@ public class BaseFinder {
         bypassConfidence = 0; smoothedConfidence = 0; centroidLocked = false;
         scanTicksElapsed = 0; nothingDisplayTicks = 0; lastPos = null;
         rtpStartTime = 0;
+        playerMoving = false; hotZoneShiftCount = 0; entityChangeCount = 0;
+        lastHotZoneX = 0; lastHotZoneZ = 0;
+        rtpMemoryMatch = false; rtpMemoryMatchCount = 0;
     }
 
     private void resetForRtp() {
@@ -786,11 +910,17 @@ public class BaseFinder {
         seenEntityIds.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
         chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
         densityHotChunks.clear(); spawnRateHotChunks.clear();
+        prevScanCounts.clear();
         densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
         landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         totalSigns = 0;
         bypassCentroidX = 0; bypassCentroidZ = 0; bypassSpreadRadius = 999;
         bypassConfidence = 0; smoothedConfidence = 0; centroidLocked = false;
+        // Movement resets per RTP
+        playerMoving = false; hotZoneShiftCount = 0; entityChangeCount = 0;
+        lastHotZoneX = 0; lastHotZoneZ = 0;
+        rtpMemoryMatch = false; rtpMemoryMatchCount = 0;
+        // NOTE: rtpMemory does NOT clear — persists across RTPs!
     }
 
     // ==========================================
@@ -843,6 +973,10 @@ public class BaseFinder {
     }
     public int getSpawnRatePassCount() { return spawnRatePassCount; }
     public boolean hasComboDetection() { return !densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty(); }
+    public boolean isPlayerMoving() { return playerMoving; }
+    public int getHotZoneShiftCount() { return hotZoneShiftCount; }
+    public boolean isRtpMemoryMatch() { return rtpMemoryMatch; }
+    public int getRtpMemoryMatchCount() { return rtpMemoryMatchCount; }
     public int getRtpElapsedSecs() {
         if (rtpStartTime == 0) return 0;
         return (int)((System.currentTimeMillis() - rtpStartTime) / 1000);

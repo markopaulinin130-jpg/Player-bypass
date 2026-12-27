@@ -177,17 +177,30 @@ public class BaseFinderHUD {
             }
         }
 
-        String label1 = "PLAYER " + conf + "%";
+        // Show PLAYER (moving/memory) or just confidence
+        String typeLabel = "PLAYER";
+        int labelColor = YELLOW;
+        if (finder.isPlayerMoving()) {
+            typeLabel = "PLAYER MOVING";
+            labelColor = GREEN;
+        } else if (finder.isRtpMemoryMatch()) {
+            typeLabel = "PLAYER";
+            labelColor = GREEN;
+        }
+        String label1 = typeLabel + " " + conf + "%";
         String label2 = dist + "m  " + signCount + " signs" + ageStr;
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
-            label1, label2, YELLOW, BEAM_WEAK);
+            label1, label2, labelColor, BEAM_WEAK);
 
-        String spread = "Fly toward arrows  (" + (int) finder.getBypassSpreadRadius() + "m spread)";
+        // Bottom info
+        String extra = "";
+        if (finder.isRtpMemoryMatch()) extra = " [SEEN BEFORE x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
+        String spread = "Fly toward arrows  (" + (int) finder.getBypassSpreadRadius() + "m spread)" + extra;
         int sw = font.width(spread);
         gfx.fill(screenW / 2 - sw / 2 - 4, screenH - 30, screenW / 2 + sw / 2 + 4, screenH - 16, BG);
-        gfx.text(font, spread, screenW / 2 - sw / 2, screenH - 28, GRAY);
+        gfx.text(font, spread, screenW / 2 - sw / 2, screenH - 28, finder.isRtpMemoryMatch() ? GREEN : GRAY);
     }
 
     // ===== NARROWING =====
@@ -202,18 +215,24 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        String label1 = "PLAYER " + conf + "%";
+        String typeLabel = finder.isPlayerMoving() ? "PLAYER MOVING" :
+                           finder.isRtpMemoryMatch() ? "PLAYER" : "PLAYER";
+        int lc = finder.isPlayerMoving() ? GREEN : CYAN;
+        String label1 = typeLabel + " " + conf + "%";
         String label2 = dist + "m  narrowing";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
-            label1, label2, CYAN, BEAM_STRONG);
+            label1, label2, lc, BEAM_STRONG);
 
         int spreadVal = (int) finder.getBypassSpreadRadius();
-        String info = "Narrowing...  " + spreadVal + "m spread";
+        String extra2 = "";
+        if (finder.isRtpMemoryMatch()) extra2 = " [SEEN x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
+        if (finder.isPlayerMoving()) extra2 += " MOVING";
+        String info = "Narrowing...  " + spreadVal + "m spread" + extra2;
         int iw = font.width(info);
         gfx.fill(screenW / 2 - iw / 2 - 4, screenH - 30, screenW / 2 + iw / 2 + 4, screenH - 16, BG);
-        gfx.text(font, info, screenW / 2 - iw / 2, screenH - 28, YELLOW);
+        gfx.text(font, info, screenW / 2 - iw / 2, screenH - 28, finder.isPlayerMoving() ? GREEN : YELLOW);
     }
 
     // ===== PINPOINTED =====
@@ -228,7 +247,8 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        String label1 = "PLAYER " + conf + "%";
+        String typeLabel = finder.isPlayerMoving() ? "PLAYER MOVING" : "PLAYER";
+        String label1 = typeLabel + " " + conf + "%";
         String label2 = dist + "m  \u279c DIG DOWN";
         if (finder.isCentroidLocked()) label2 += "  \u25c9";
 
@@ -236,10 +256,11 @@ public class BaseFinderHUD {
             targetX, 64, targetZ, screenW, screenH,
             label1, label2, GREEN, BEAM_PIN);
 
-        // Pulsing "BELOW" indicator
+        // Pulsing "BELOW" indicator with extra info
         double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.1);
         int bgAlpha = (int)(0xAA * pulse);
-        String below = "\u2193\u2193\u2193 BELOW \u2193\u2193\u2193";
+        String below = "\u2193\u2193\u2193 DIG DOWN \u2193\u2193\u2193";
+        if (finder.isRtpMemoryMatch()) below = "\u2193\u2193\u2193 PLAYER BELOW x" + (finder.getRtpMemoryMatchCount() + 1) + " \u2193\u2193\u2193";
         int bw = font.width(below);
         gfx.fill(screenW / 2 - bw / 2 - 6, screenH - 32, screenW / 2 + bw / 2 + 6, screenH - 14,
             (bgAlpha << 24) | 0x004400);
