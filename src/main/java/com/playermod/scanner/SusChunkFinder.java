@@ -5,7 +5,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -696,27 +695,24 @@ public class SusChunkFinder {
         double playerZ = mc.player.getZ();
 
         for (Entity entity : mc.level.entitiesForRendering()) {
-            EntityType<?> type = entity.getType();
+            // Use registry name to identify entity type (works on all MC versions)
+            String entityName;
+            try {
+                var key = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+                entityName = key != null ? key.getPath() : "";
+            } catch (Exception e) { continue; }
+
             MobType mobType = null;
 
-            if (type == EntityType.PILLAGER) {
-                mobType = MobType.PILLAGER;
-            } else if (type == EntityType.WANDERING_TRADER) {
-                mobType = MobType.WANDERING_TRADER;
-            } else if (type == EntityType.TRADER_LLAMA) {
-                mobType = MobType.TRADER_LLAMA;
-            } else if (type == EntityType.VINDICATOR) {
-                mobType = MobType.VINDICATOR;
-            } else if (type == EntityType.EVOKER) {
-                mobType = MobType.EVOKER;
-            } else if (type == EntityType.RAVAGER) {
-                mobType = MobType.RAVAGER;
-            } else if (type == EntityType.IRON_GOLEM) {
-                // Iron golems spawn in villages OR near player bases
-                mobType = MobType.IRON_GOLEM;
-            } else if (type == EntityType.CAT) {
-                // Cats spawn in villages — indicator of inhabited area
-                mobType = MobType.CAT;
+            switch (entityName) {
+                case "pillager":         mobType = MobType.PILLAGER; break;
+                case "wandering_trader": mobType = MobType.WANDERING_TRADER; break;
+                case "trader_llama":     mobType = MobType.TRADER_LLAMA; break;
+                case "vindicator":       mobType = MobType.VINDICATOR; break;
+                case "evoker":           mobType = MobType.EVOKER; break;
+                case "ravager":          mobType = MobType.RAVAGER; break;
+                case "iron_golem":       mobType = MobType.IRON_GOLEM; break;
+                case "cat":              mobType = MobType.CAT; break;
             }
 
             if (mobType != null) {
