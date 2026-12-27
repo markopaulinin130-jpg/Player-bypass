@@ -50,12 +50,13 @@ public class BaseFinder {
     private double densityStdDev = 0;
     private boolean densityAnalyzed = false;
 
-    // STRICT thresholds — no false flags
-    private static final int MIN_ENTITY_EXCESS = 3;
-    private static final double MIN_STDDEV_ABOVE = 1.8;
-    private static final int MIN_ENTITIES_HOT_CHUNK = 4;
-    private static final int MIN_HOT_CHUNKS = 1; // Single hot chunk enough if count is high
-    private static final int MIN_ENTITIES_SINGLE_CHUNK = 7; // But single chunk needs 7+ entities
+    // Thresholds tuned for DonutSMP (low mob counts)
+    private static final int MIN_ENTITY_EXCESS = 2;        // chunk needs 2+ above average
+    private static final double MIN_STDDEV_ABOVE = 1.5;    // 1.5 standard deviations
+    private static final int MIN_ENTITIES_HOT_CHUNK = 3;   // at least 3 entities in chunk
+    private static final int MIN_HOT_CHUNKS = 1;
+    private static final int MIN_ENTITIES_SINGLE_CHUNK = 5; // single hot chunk needs 5+
+    private static final double MIN_RATIO_ABOVE_MEAN = 2.0; // OR 2x the average = hot
     private static final double ANIMAL_WEIGHT = 1.5;
 
     // ======= ENTITY ID COUNTER (SECONDARY) =======
@@ -224,9 +225,10 @@ public class BaseFinder {
 
             boolean excessOk = w >= densityMean + MIN_ENTITY_EXCESS;
             boolean stddevOk = densityStdDev > 0.5 && w >= densityMean + MIN_STDDEV_ABOVE * densityStdDev;
+            boolean ratioOk = densityMean > 0.5 && w >= densityMean * MIN_RATIO_ABOVE_MEAN; // 2x average
             boolean minOk = raw >= MIN_ENTITIES_HOT_CHUNK;
 
-            if (excessOk && stddevOk && minOk) {
+            if ((excessOk && stddevOk && minOk) || (ratioOk && minOk)) {
                 hotChunks.add(new long[]{keyX(e.getKey()), keyZ(e.getKey()), raw});
             }
         }

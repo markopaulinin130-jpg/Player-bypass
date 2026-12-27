@@ -101,15 +101,9 @@ public class BaseFinderHUD {
 
         String msg;
         if (landing) {
-            msg = "Landing...  " + finder.getTotalEntitiesSeen() + " ents  " +
-                  finder.getChunkCount() + "ch  max:" + finder.getMaxChunkEntities();
+            msg = "Landing...";
         } else {
             msg = "Scanning...  " + signs + " signs";
-            if (!finder.isEntityIdUsable()) {
-                msg += "  density";
-            } else if (finder.isRateMeasured()) {
-                msg += "  " + (int)finder.getEntityIdsPerSecond() + " IDs/s";
-            }
         }
 
         int w = font.width(msg);
@@ -117,23 +111,12 @@ public class BaseFinderHUD {
         gfx.fill(x - 4, 20, x + w + 4, 34, BG);
         gfx.text(font, msg, x, 22, GRAY);
 
-        // Debug line 2: density stats after analysis
-        if (!landing && finder.getDensityMean() > 0) {
-            String dbg = "avg:" + String.format("%.1f", finder.getDensityMean()) +
-                         "  max:" + finder.getMaxChunkEntities() +
-                         "  " + finder.getChunkCount() + "ch";
-            int dw = font.width(dbg);
-            int dx = screenW / 2 - dw / 2;
-            gfx.fill(dx - 4, 36, dx + dw + 4, 48, BG);
-            gfx.text(font, dbg, dx, 38, 0xFF888888);
-        }
-
         // Auto-RTP indicator
         if (finder.isAutoRtpEnabled()) {
             String artp = "AutoRTP #" + finder.getAutoRtpCount();
             int aw = font.width(artp);
             int ax = screenW / 2 - aw / 2;
-            int ay = (finder.getDensityMean() > 0 && !landing) ? 50 : 36;
+            int ay = 36;
             gfx.fill(ax - 4, ay, ax + aw + 4, ay + 12, BG);
             gfx.text(font, artp, ax, ay + 2, GREEN);
         }
