@@ -259,6 +259,9 @@ public class SusChunkFinder {
                 int worldX = cx * 16 + x;
                 int worldZ = cz * 16 + z;
 
+                boolean hitSurface = false;
+                int surfaceY = -999;
+
                 for (int y = 128; y >= -10; y--) {
                     BlockState state = chunk.getBlockState(new BlockPos(worldX, y, worldZ));
                     if (state.isAir()) continue;
@@ -266,6 +269,12 @@ public class SusChunkFinder {
                     Block block = state.getBlock();
                     String blockName = getBlockName(block);
                     if (blockName == null) continue;
+
+                    // Track surface for raid debris detection
+                    if (!hitSurface) {
+                        hitSurface = true;
+                        surfaceY = y;
+                    }
 
                     if (isPlayerOnly(blockName)) {
                         result.playerOnlyBlocks++;
@@ -311,6 +320,54 @@ public class SusChunkFinder {
                     if (STRUCTURE_INDICATORS.contains(blockName)) {
                         result.structureIndicatorCount++;
                     }
+
+                    // ========== RAID DEBRIS DETECTION ==========
+
+                    // Cobblestone on surface = mining debris from raiders
+                    if (hitSurface && y >= surfaceY - 3) {
+                        if (blockName.equals("cobblestone") || blockName.equals("cobblestone_slab")
+                            || blockName.equals("cobblestone_stairs") || blockName.equals("cobblestone_wall")) {
+                            result.raidDebrisCount++;
+                        }
+                    }
+
+                    // Obsidian = lava casting / griefing
+                    if (blockName.equals("obsidian")) {
+                        result.obsidianCount++;
+                    }
+
+                    // Exposed stone/deepslate on surface = terrain ripped open
+                    if (hitSurface && y == surfaceY) {
+                        if (blockName.equals("stone") || blockName.equals("deepslate")
+                            || blockName.equals("tuff") || blockName.equals("andesite")
+                            || blockName.equals("diorite") || blockName.equals("granite")) {
+                            result.exposedStoneCount++;
+                        }
+                    }
+
+                    // Netherrack/end stone on surface = grief blocks
+                    if (hitSurface && y >= surfaceY - 2) {
+                        if (blockName.equals("netherrack") || blockName.equals("end_stone")
+                            || blockName.equals("crying_obsidian")) {
+                            result.griefBlockCount++;
+                        }
+                    }
+
+                    // Lava on surface = lava grief
+                    if (hitSurface && y >= surfaceY - 5 && blockName.equals("lava")) {
+                        result.surfaceLavaCount++;
+                    }
+
+                    // Fire/soul fire
+                    if (blockName.equals("fire") || blockName.equals("soul_fire")) {
+                        result.griefBlockCount++;
+                    }
+
+                    // Broken chest remnants: single chest surrounded by air
+                    // (Chests normally paired or in rooms, not floating)
+
+                    // Only scan top 20 blocks from surface
+                    if (hitSurface && y < surfaceY - 20) break;
                 }
             }
         }
@@ -333,6 +390,31 @@ public class SusChunkFinder {
                     else if (foundSurface && waterDepth > 0) break;
                 }
                 if (waterDepth >= 10) result.hasWaterColumn = true;
+            }
+        }
+
+        // 1-wide pillar detection (raiders pillar down)
+        for (int x = 0; x < 16; x += 4) {
+            for (int z = 0; z < 16; z += 4) {
+                int worldX = cx * 16 + x;
+                int worldZ = cz * 16 + z;
+                int pillarCount = 0;
+
+                for (int y = 100; y >= 0; y--) {
+                    BlockState state = chunk.getBlockState(new BlockPos(worldX, y, worldZ));
+                    String name = getBlockName(state.getBlock());
+                    if (name != null && (name.equals("cobblestone") || name.equals("dirt")
+                        || name.equals("netherrack") || name.equals("cobbled_deepslate"))) {
+                        // Check if 1-wide (air on all 4 sides)
+                        boolean allAir = true;
+                        for (Direction dir : Direction.Plane.HORIZONTAL) {
+                            BlockPos adj = new BlockPos(worldX, y, worldZ).relative(dir);
+                            if (!chunk.getBlockState(adj).isAir()) { allAir = false; break; }
+                        }
+                        if (allAir) pillarCount++;
+                    }
+                }
+                if (pillarCount >= 3) result.hasPillarDown = true;
             }
         }
     }
@@ -665,14 +747,23 @@ public class SusChunkFinder {
             }
         }
 
-        // Sort: unraided first, then by confidence
+        // Sort: UNRAIDED > HIDDEN > POSSIBLE > rest. NEVER show raided as best
         susLocations.sort((a, b) -> {
-            if (a.type == SusType.UNRAIDED_BASE && b.type != SusType.UNRAIDED_BASE) return -1;
-            if (b.type == SusType.UNRAIDED_BASE && a.type != SusType.UNRAIDED_BASE) return 1;
+            int rankA = typeRank(a.type);
+            int rankB = typeRank(b.type);
+            if (rankA != rankB) return Integer.compare(rankA, rankB);
             return Integer.compare(b.unraidedConfidence, a.unraidedConfidence);
         });
 
-        if (!susLocations.isEmpty()) bestUnraided = susLocations.getFirst();
+        // Best = first NON-raided, NON-structure result
+        bestUnraided = null;
+        for (SusLocation loc : susLocations) {
+            if (loc.type != SusType.LIKELY_RAIDED && loc.type != SusType.STRUCTURE
+                && loc.type != SusType.ENTRANCE) {
+                bestUnraided = loc;
+                break;
+            }
+        }
     }
 
     private SusLocation buildSusLocation(List<ChunkResult> cluster) {
@@ -695,6 +786,10 @@ public class SusChunkFinder {
         Set<String> allBlockTypes = new HashSet<>();
         int methodsTriggered = 0;
 
+        int totalDebris = 0, totalObsidian = 0, totalExposedStone = 0;
+        int totalGrief = 0, totalLava = 0;
+        boolean anyPillar = false;
+
         for (ChunkResult r : cluster) {
             sumX += r.cx * 16 + 8;
             sumZ += r.cz * 16 + 8;
@@ -711,6 +806,14 @@ public class SusChunkFinder {
             totalLightLeaks += r.blockLightLeaks;
             if (r.terrainRoughness > maxRoughness) maxRoughness = r.terrainRoughness;
             if (r.belowZeroNonEmpty > maxBelowZero) maxBelowZero = r.belowZeroNonEmpty;
+
+            // Raid indicators
+            totalDebris += r.raidDebrisCount;
+            totalObsidian += r.obsidianCount;
+            totalExposedStone += r.exposedStoneCount;
+            totalGrief += r.griefBlockCount;
+            totalLava += r.surfaceLavaCount;
+            if (r.hasPillarDown) anyPillar = true;
 
             long key = chunkKey(r.cx, r.cz);
             if (oldChunks.contains(key)) oldChunkCount++;
@@ -778,36 +881,72 @@ public class SusChunkFinder {
         if (maxBelowZero > 6) { score += 15; methodsTriggered++; }
         else if (maxBelowZero > 4) { score += 8; methodsTriggered++; }
 
-        // ====== RAID PENALTY ======
+        // ====== HARDCORE RAID PENALTY — NEVER SHOW RAIDED ======
         double raidPenalty = 0;
 
-        if (anyLargeDamage) raidPenalty += 40;
+        // Large terrain damage = TNT craters, dug out
+        if (anyLargeDamage) raidPenalty += 50;
         int damagedChunks = 0;
         for (ChunkResult r : cluster) {
             if (r.hasLargeDamage) damagedChunks++;
         }
-        raidPenalty += damagedChunks * 10;
+        raidPenalty += damagedChunks * 15;
+
+        // Cobblestone debris on surface = miners left mess
+        if (totalDebris >= 3) raidPenalty += 30;
+        else if (totalDebris >= 1) raidPenalty += 15;
+
+        // Obsidian = lava cast grief (100% raided)
+        if (totalObsidian >= 3) raidPenalty += 60;
+        else if (totalObsidian >= 1) raidPenalty += 25;
+
+        // Exposed stone/deepslate on surface = terrain ripped open
+        if (totalExposedStone >= 5) raidPenalty += 25;
+        else if (totalExposedStone >= 2) raidPenalty += 10;
+
+        // Grief blocks (netherrack, end stone, fire) = 100% grief
+        if (totalGrief >= 2) raidPenalty += 50;
+        else if (totalGrief >= 1) raidPenalty += 20;
+
+        // Lava on surface = lava grief
+        if (totalLava >= 1) raidPenalty += 40;
+
+        // 1-wide pillar = raider pillared down
+        if (anyPillar) raidPenalty += 35;
+
+        // High roughness + large damage = TNT damage confirmed
+        if (maxRoughness > 12 && anyLargeDamage) raidPenalty += 20;
+        if (maxRoughness > 8 && totalDebris > 0) raidPenalty += 10;
+
+        // Many old chunks around = well-known area, likely visited by raiders
         if (oldChunkCount >= 5) raidPenalty += 15;
-        if (totalPlayerOnly > 30) raidPenalty += 10;
 
-        // High roughness without player blocks = natural, with = TNT damage
-        if (maxRoughness > 12 && anyLargeDamage) raidPenalty += 15;
+        // Too many player blocks spread around = looted/broken base
+        if (totalPlayerOnly > 30 && anyLargeDamage) raidPenalty += 20;
 
-        // M9: Structure filter
+        // Multiple holes = multiple raiders digging in
+        int holeChunks = 0;
+        for (ChunkResult r : cluster) {
+            if (r.hasSmallHole) holeChunks++;
+        }
+        if (holeChunks >= 3 && anyLargeDamage) raidPenalty += 15;
+
+        // ====== STRUCTURE FILTER ======
         if (anyStructure) {
-            score *= 0.5; // Halve score for likely vanilla structures
+            score *= 0.5;
             loc.isStructure = true;
         }
 
-        // Final
+        // ====== FINAL CLASSIFICATION ======
         loc.susScore = (int) score;
-        loc.raidProbability = Math.min(95, (int) raidPenalty);
-        loc.unraidedConfidence = Math.max(5, Math.min(99, (int)(score - raidPenalty)));
+        loc.raidProbability = Math.min(99, (int) raidPenalty);
+        loc.unraidedConfidence = Math.max(1, Math.min(99, (int)(score - raidPenalty)));
         loc.methodsTriggered = methodsTriggered;
 
-        // Classify
-        if (score < 5) return null; // Too weak, skip
-        if (loc.raidProbability >= 60) {
+        if (score < 5) return null; // Too weak
+
+        // STRICT classification — threshold 30 not 60
+        if (loc.raidProbability >= 30) {
             loc.type = SusType.LIKELY_RAIDED;
         } else if (anyStructure && totalPlayerOnly == 0) {
             loc.type = SusType.STRUCTURE;
@@ -843,6 +982,17 @@ public class SusChunkFinder {
     public int getOldChunkCount() { return oldChunks.size(); }
     public int getRtpCount() { return rtpCount; }
     public int getMemorySize() { return rtpMemory.size(); }
+
+    private int typeRank(SusType type) {
+        return switch (type) {
+            case UNRAIDED_BASE -> 0;
+            case HIDDEN_BASE -> 1;
+            case POSSIBLE_BASE -> 2;
+            case ENTRANCE -> 3;
+            case STRUCTURE -> 4;
+            case LIKELY_RAIDED -> 5;
+        };
+    }
 
     public double getDirectionTo(double px, double pz, SusLocation loc) {
         return Math.toDegrees(Math.atan2(-(loc.centerX - px), loc.centerZ - pz));
@@ -898,6 +1048,13 @@ public class SusChunkFinder {
         // M8: structure
         public int structureIndicatorCount = 0;
         public boolean isLikelyStructure = false;
+        // RAID indicators
+        public int raidDebrisCount = 0;     // cobble on surface
+        public int obsidianCount = 0;        // lava cast
+        public int exposedStoneCount = 0;    // ripped terrain
+        public int griefBlockCount = 0;      // netherrack/end stone/fire
+        public int surfaceLavaCount = 0;     // lava grief
+        public boolean hasPillarDown = false; // 1-wide pillar
         // composite
         public int totalSusScore = 0;
 

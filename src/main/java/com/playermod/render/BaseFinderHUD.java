@@ -212,12 +212,35 @@ public class BaseFinderHUD {
                 }
             }
 
-            // Show total results count — top left
-            int total = susFinder.getSusLocations().size();
+            // Show result counts — top left
+            var allLocs = susFinder.getSusLocations();
+            int total = allLocs.size();
+            int raidedCount = 0;
+            int goodCount = 0;
+            for (var loc : allLocs) {
+                if (loc.type == SusType.LIKELY_RAIDED) raidedCount++;
+                else if (loc.type == SusType.UNRAIDED_BASE || loc.type == SusType.HIDDEN_BASE) goodCount++;
+            }
             if (total > 0) {
-                String count = total + " spots";
-                gfx.fill(2, 2, font.width(count) + 8, 14, BG);
-                gfx.text(font, count, 5, 4, YELLOW);
+                int y = 2;
+                // Good spots
+                if (goodCount > 0) {
+                    String good = goodCount + " unraided";
+                    gfx.fill(2, y, font.width(good) + 8, y + 12, BG);
+                    gfx.text(font, good, 5, y + 2, GREEN);
+                    y += 14;
+                }
+                // Filtered raided
+                if (raidedCount > 0) {
+                    String raided = raidedCount + " raided (skip)";
+                    gfx.fill(2, y, font.width(raided) + 8, y + 12, BG);
+                    gfx.text(font, raided, 5, y + 2, RED);
+                    y += 14;
+                }
+                // RTP count
+                String rtp = "RTP #" + susFinder.getRtpCount() + "  mem:" + susFinder.getMemorySize();
+                gfx.fill(2, y, font.width(rtp) + 8, y + 12, BG);
+                gfx.text(font, rtp, 5, y + 2, GRAY);
             }
         }
     }
