@@ -40,8 +40,8 @@ public class BaseFinder {
 
     private static final int SCAN_TIMEOUT_TICKS = 300; // 15 seconds to allow signs to come in
     private static final int NOTHING_DISPLAY_TICKS = 20;
-    private static final double PINPOINT_RADIUS = 48.0;
-    private static final double NARROW_RADIUS = 128.0;
+    private static final double PINPOINT_RADIUS = 32.0;  // tighter pinpoint
+    private static final double NARROW_RADIUS = 96.0;
 
     // ======= DENSITY DETECTION (PRIMARY) =======
     private final Map<Long, Integer> chunkEntityCount = new ConcurrentHashMap<>();
@@ -49,6 +49,8 @@ public class BaseFinder {
     private double densityMean = 0;
     private double densityStdDev = 0;
     private boolean densityAnalyzed = false;
+    private long lastRescanTime = 0;
+    private static final long RESCAN_INTERVAL_MS = 8000; // rescan density every 8s while tracking
 
     // Thresholds tuned for DonutSMP (low mob counts)
     private static final int MIN_ENTITY_EXCESS = 2;        // chunk needs 2+ above average
@@ -418,6 +420,16 @@ public class BaseFinder {
                         processEntityIdClue(f);
                     } else break;
                 }
+            }
+        }
+
+        // Continuous density rescan while tracking (refines pinpoint)
+        if (!landingMode && densityAnalyzed &&
+            (bypassState == BypassState.BYPASS_DETECTED || bypassState == BypassState.NARROWING)) {
+            if (now - lastRescanTime >= RESCAN_INTERVAL_MS) {
+                lastRescanTime = now;
+                densityAnalyzed = false;
+                analyzeDensity();
             }
         }
 

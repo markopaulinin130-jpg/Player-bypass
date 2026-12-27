@@ -125,8 +125,8 @@ public class BaseFinderHUD {
     // ===== NOTHING =====
     private void renderNothingIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
         String msg = finder.isAutoRtpEnabled()
-            ? "Clean #" + finder.getAutoRtpCount() + " \u2014 auto RTP..."
-            : "No detection \u2014 RTP";
+            ? "No player #" + finder.getAutoRtpCount() + " \u2014 auto RTP..."
+            : "No player \u2014 RTP";
         int w = font.width(msg);
         int x = screenW / 2 - w / 2;
         gfx.fill(x - 4, 20, x + w + 4, 34, BG);
