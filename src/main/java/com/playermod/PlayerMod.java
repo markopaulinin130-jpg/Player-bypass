@@ -19,6 +19,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.sounds.SoundEvents;
 
 /**
  * PlayerMod v24.0 — Dual mode: Player Bypass + SusChunk Finder
@@ -56,8 +57,20 @@ public class PlayerMod implements ClientModInitializer {
     private boolean susRtpPending = false;
     private int susScanDelay = 0;
 
+    // ======= AUTO-RTP LOOP FOR SUS MODE =======
+    private boolean susAutoLoop = false;
+    private int susAutoLoopDelay = 0;        // ticks until next /rtp
+    private int susAutoLoopRtpCount = 0;     // how many RTPs done in this loop
+    private long susAutoLoopStartTime = 0;   // when loop started
+    private boolean susAutoLoopFoundBase = false; // found a good base, stop
+    private static final int SUS_LOOP_WAIT_AFTER_SCAN = 40;   // 2s after scan completes before next /rtp
+    private static final int SUS_LOOP_WAIT_AFTER_RTP = 80;    // 4s after /rtp to let chunks load
+    private static final int SUS_LOOP_MIN_CONFIDENCE = 40;    // stop if unraided confidence >= this
+
     @Override
     public void onInitializeClient() {
+        instance = this;
+
         // Keybinds
         toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
             "key.playermod.toggle",
@@ -141,14 +154,41 @@ public class PlayerMod implements ClientModInitializer {
                 }
             }
 
-            // Auto-RTP toggle (works in both modes)
+            // Auto-RTP toggle
             if (autoRtpKey.consumeClick()) {
-                finder.toggleAutoRtp();
-                if (client.player != null) {
-                    client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerMod] \u00a7fAuto-RTP: " +
-                            (finder.isAutoRtpEnabled() ? "\u00a7aON" : "\u00a7cOFF"))
-                    );
+                if (hud.isSusMode()) {
+                    // SUS MODE: toggle auto-loop
+                    susAutoLoop = !susAutoLoop;
+                    if (susAutoLoop) {
+                        susAutoLoopRtpCount = 0;
+                        susAutoLoopStartTime = System.currentTimeMillis();
+                        susAutoLoopFoundBase = false;
+                        susAutoLoopDelay = 10; // start first RTP in 0.5s
+                        if (!enabled) enabled = true; // auto-enable mod
+                    }
+                    if (client.player != null) {
+                        if (susAutoLoop) {
+                            client.player.sendSystemMessage(
+                                Component.literal("\u00a76[SusChunk] \u00a7fAuto-RTP Loop: \u00a7aON")
+                            );
+                            client.player.sendSystemMessage(
+                                Component.literal("\u00a77Automatski RTP + scan dok ne nađe bazu...")
+                            );
+                        } else {
+                            client.player.sendSystemMessage(
+                                Component.literal("\u00a76[SusChunk] \u00a7fAuto-RTP Loop: \u00a7cOFF")
+                            );
+                        }
+                    }
+                } else {
+                    // PLAYER MODE: original auto-RTP
+                    finder.toggleAutoRtp();
+                    if (client.player != null) {
+                        client.player.sendSystemMessage(
+                            Component.literal("\u00a7d[PlayerMod] \u00a7fAuto-RTP: " +
+                                (finder.isAutoRtpEnabled() ? "\u00a7aON" : "\u00a7cOFF"))
+                        );
+                    }
                 }
             }
 
@@ -195,6 +235,65 @@ public class PlayerMod implements ClientModInitializer {
                             susFinder.startScan();
                         }
                     }
+
+                    // ======= AUTO-RTP LOOP =======
+                    if (susAutoLoop && !susAutoLoopFoundBase) {
+                        if (!susFinder.isScanning() && !susRtpPending) {
+                            // Scan finished or not started yet
+                            if (susFinder.isScanComplete()) {
+                                // Check if we found a good base
+                                var best = susFinder.getBestUnraided();
+                                if (best != null && best.unraidedConfidence >= SUS_LOOP_MIN_CONFIDENCE) {
+                                    // FOUND BASE! Stop loop, alert player
+                                    susAutoLoopFoundBase = true;
+                                    susAutoLoop = false;
+                                    if (client.player != null) {
+                                        client.player.sendSystemMessage(
+                                            Component.literal("\u00a7a\u00a7l[SusChunk] BASE FOUND! Confidence: " +
+                                                best.unraidedConfidence + "% | " + best.type)
+                                        );
+                                        client.player.sendSystemMessage(
+                                            Component.literal("\u00a7e  → X:" + (int)best.centerX +
+                                                " Z:" + (int)best.centerZ +
+                                                " | " + best.playerOnlyBlocks + " player blocks" +
+                                                " | " + best.blockTypes.size() + " types" +
+                                                " | RTP #" + susAutoLoopRtpCount)
+                                        );
+                                        client.player.sendSystemMessage(
+                                            Component.literal("\u00a76  Auto-RTP Loop stopped. Go check it!")
+                                        );
+                                        // Play ping sound
+                                        try {
+                                            client.player.playSound(
+                                                net.minecraft.sounds.SoundEvents.NOTE_BLOCK_BELL.value(),
+                                                1.0f, 1.0f
+                                            );
+                                        } catch (Exception ignored) {}
+                                    }
+                                } else {
+                                    // Nothing good, queue next RTP
+                                    susAutoLoopDelay--;
+                                    if (susAutoLoopDelay <= 0) {
+                                        susAutoLoopDelay = SUS_LOOP_WAIT_AFTER_SCAN;
+                                        susAutoLoopRtpCount++;
+                                        if (client.player != null) {
+                                            client.player.connection.sendCommand("rtp");
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Not scanning and not complete — first RTP or waiting
+                                susAutoLoopDelay--;
+                                if (susAutoLoopDelay <= 0) {
+                                    susAutoLoopDelay = SUS_LOOP_WAIT_AFTER_RTP;
+                                    susAutoLoopRtpCount++;
+                                    if (client.player != null) {
+                                        client.player.connection.sendCommand("rtp");
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -213,5 +312,16 @@ public class PlayerMod implements ClientModInitializer {
                 hud.render(guiGraphics);
             } catch (Exception ignored) {}
         }
+    }
+
+    // ======= AUTO-LOOP GETTERS (for HUD) =======
+    private static PlayerMod instance;
+    public static PlayerMod getInstance() { return instance; }
+    public boolean isSusAutoLoop() { return susAutoLoop; }
+    public int getSusAutoLoopRtpCount() { return susAutoLoopRtpCount; }
+    public boolean isSusAutoLoopFoundBase() { return susAutoLoopFoundBase; }
+    public long getSusAutoLoopElapsedSecs() {
+        if (!susAutoLoop && susAutoLoopStartTime == 0) return 0;
+        return (System.currentTimeMillis() - susAutoLoopStartTime) / 1000;
     }
 }

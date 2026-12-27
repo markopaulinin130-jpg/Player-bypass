@@ -1,5 +1,6 @@
 package com.playermod.render;
 
+import com.playermod.PlayerMod;
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BaseFinder.BypassState;
 import com.playermod.scanner.BlockESP;
@@ -248,6 +249,37 @@ public class BaseFinderHUD {
                 String rtp = "RTP #" + susFinder.getRtpCount() + "  mem:" + susFinder.getMemorySize();
                 gfx.fill(2, y, font.width(rtp) + 8, y + 12, BG);
                 gfx.text(font, rtp, 5, y + 2, GRAY);
+                y += 14;
+            }
+
+            // Auto-RTP loop indicator
+            PlayerMod pm = PlayerMod.getInstance();
+            if (pm != null && pm.isSusAutoLoop()) {
+                int y2 = screenH - 46;
+                long elapsed = pm.getSusAutoLoopElapsedSecs();
+                int mins = (int)(elapsed / 60);
+                int secs = (int)(elapsed % 60);
+                String loopMsg = "\u00a76AUTO-LOOP #" + pm.getSusAutoLoopRtpCount();
+                if (mins > 0) loopMsg += " " + mins + "m" + String.format("%02d", secs) + "s";
+                else loopMsg += " " + secs + "s";
+
+                // Flashing animation
+                double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.15);
+                int loopColor = pulse > 0.5 ? ORANGE : YELLOW;
+
+                String plain = "AUTO-LOOP #" + pm.getSusAutoLoopRtpCount();
+                if (mins > 0) plain += " " + mins + "m" + String.format("%02d", secs) + "s";
+                else plain += " " + secs + "s";
+                int lw = font.width(plain);
+                gfx.fill(screenW / 2 - lw / 2 - 4, y2, screenW / 2 + lw / 2 + 4, y2 + 12, 0xAA442200);
+                gfx.text(font, plain, screenW / 2 - lw / 2, y2 + 2, loopColor);
+            } else if (pm != null && pm.isSusAutoLoopFoundBase()) {
+                int y2 = screenH - 46;
+                String found = "BASE FOUND! Check coords above";
+                int fw2 = font.width(found);
+                double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.2);
+                gfx.fill(screenW / 2 - fw2 / 2 - 4, y2, screenW / 2 + fw2 / 2 + 4, y2 + 12, 0xAA004400);
+                gfx.text(font, found, screenW / 2 - fw2 / 2, y2 + 2, pulse > 0.5 ? GREEN : YELLOW);
             }
         }
     }
