@@ -384,6 +384,8 @@ public class BaseFinderHUD {
         String extra = "";
         if (finder.isRtpMemoryMatch()) extra = " [SEEN x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
         if (finder.hasChunkTimingHit()) extra += " \u26a1FAST";
+        if (finder.hasMiningHit()) extra += " \u26cfMINE" + finder.getMiningHotCount();
+        if (finder.hasSoundHit()) extra += " \u266bSND";
         if (finder.hasChunkPacketHit()) extra += " \u25a3PKT" + finder.getChunkPacketHotCount();
         if (finder.getMobDesertCount() > 0) extra += " \u25cb" + finder.getMobDesertCount() + "empty";
         if (finder.getAnimalHotCount() > 0) extra += " \u2764" + finder.getAnimalHotCount() + "anim";

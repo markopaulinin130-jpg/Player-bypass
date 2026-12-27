@@ -10,12 +10,13 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * v26.1 — CHUNK PACKET ANALYSIS (UNPATCHABLE METHOD #13)
+ * v27.0 — 15-METHOD PACKET INTERCEPTION
  *
  * Uses FULL REFLECTION for MC 26.3 compatibility — no direct method calls.
- * Intercepts chunk packets, records timing + data size + block entities.
- *
- * UNPATCHABLE: server MUST send chunk data, timing leaks player presence.
+ * Intercepts:
+ *   - Chunk packets: timing + data size + block entities (Method #13)
+ *   - Block destruction packets: mining cracks below y=0 = player mining (Method #14)
+ *   - Sound packets: sounds below y=0 = player activity (Method #14 bonus)
  */
 @Mixin(ClientPacketListener.class)
 public class ClientPacketListenerMixin {
@@ -165,13 +166,98 @@ public class ClientPacketListenerMixin {
         return null;
     }
 
+    // ==========================================
+    // METHOD #14: BLOCK DESTRUCTION PACKET (MINING CRACKS)
+    // When a player mines a block, server sends destruction progress
+    // to all nearby players. If the block is below y=0, it means
+    // someone is ACTIVELY MINING underground — instant player detection.
+    // This is from Sober Client's "Player Finder" method.
+    // ==========================================
+
+    @Inject(method = "handleBlockDestruction", at = @At("TAIL"), require = 0)
+    private void playermod$onBlockDestruction(ClientboundBlockDestructionPacket packet, CallbackInfo ci) {
+        try {
+            // Extract position via reflection
+            Object blockPos = null;
+            int entityId = 0;
+            int progress = 0;
+
+            // Try getPos() / pos field for BlockPos
+            blockPos = extractObject(packet, "getPos", "pos");
+            // Try getId() / id for entity ID doing the mining
+            entityId = extractInt(packet, "getId", "id");
+            // Try getProgress() / progress for destruction stage (0-9, -1 = cancel)
+            progress = extractInt(packet, "getProgress", "progress");
+
+            if (blockPos != null) {
+                // Extract Y coordinate from BlockPos
+                int blockY = 0;
+                try {
+                    blockY = extractInt(blockPos, "getY", "y");
+                } catch (Exception ignored) {}
+
+                // Extract X and Z for chunk position
+                int blockX = 0;
+                int blockZ = 0;
+                try {
+                    blockX = extractInt(blockPos, "getX", "x");
+                    blockZ = extractInt(blockPos, "getZ", "z");
+                } catch (Exception ignored) {}
+
+                // Report to BaseFinder — block destruction below y=0 is a HUGE signal
+                BaseFinder.getInstance().onBlockDestruction(blockX, blockY, blockZ, entityId, progress);
+            }
+        } catch (Exception ignored) {
+            // Safety — never crash
+        }
+    }
+
+    // ==========================================
+    // SOUND PACKET INTERCEPTION
+    // Sounds below y=0 can leak player activity
+    // (footsteps, mining, placing blocks, eating, etc.)
+    // ==========================================
+
+    @Inject(method = "handleSoundEvent", at = @At("TAIL"), require = 0)
+    private void playermod$onSound(ClientboundSoundPacket packet, CallbackInfo ci) {
+        try {
+            // Extract sound position — sounds have double x, y, z
+            double soundX = 0, soundY = 0, soundZ = 0;
+
+            // Try getX/getY/getZ methods
+            try {
+                java.lang.reflect.Method mx = packet.getClass().getMethod("getX");
+                soundX = ((Number) mx.invoke(packet)).doubleValue();
+                java.lang.reflect.Method my = packet.getClass().getMethod("getY");
+                soundY = ((Number) my.invoke(packet)).doubleValue();
+                java.lang.reflect.Method mz = packet.getClass().getMethod("getZ");
+                soundZ = ((Number) mz.invoke(packet)).doubleValue();
+            } catch (Exception e1) {
+                // Try field access
+                try {
+                    for (java.lang.reflect.Field f : packet.getClass().getDeclaredFields()) {
+                        f.setAccessible(true);
+                        if (f.getType() == double.class) {
+                            String name = f.getName().toLowerCase();
+                            if (name.contains("x") && soundX == 0) soundX = f.getDouble(packet);
+                            else if (name.contains("y") && soundY == 0) soundY = f.getDouble(packet);
+                            else if (name.contains("z") && soundZ == 0) soundZ = f.getDouble(packet);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            // Report sounds below y=50 to BaseFinder
+            if (soundY < 50 && (soundX != 0 || soundZ != 0)) {
+                BaseFinder.getInstance().onSoundBelowY50(soundX, soundY, soundZ);
+            }
+        } catch (Exception ignored) {}
+    }
+
     // Block update hooks kept for anti-cheat stealth
     @Inject(method = "handleBlockUpdate", at = @At("TAIL"), require = 0)
     private void playermod$onBlockUpdate(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {}
 
     @Inject(method = "handleChunkBlocksUpdate", at = @At("TAIL"), require = 0)
     private void playermod$onMultiBlockUpdate(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {}
-
-    @Inject(method = "handleSoundEvent", at = @At("TAIL"), require = 0)
-    private void playermod$onSound(ClientboundSoundPacket packet, CallbackInfo ci) {}
 }

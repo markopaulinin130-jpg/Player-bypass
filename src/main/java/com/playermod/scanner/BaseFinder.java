@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v26.0 — ULTIMATE PLAYER FINDER (13 METHODS)
+ * BaseFinder v27.0 — ULTIMATE PLAYER FINDER (15 METHODS)
  *
  * DETECTION:
  * 1. Entity Density — snapshot count per chunk at landing
@@ -31,10 +31,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * 10. Mob Cap Pressure — underground player uses mob cap → fewer surface mobs
  * 11. Animal Accumulation — animals don't despawn, accumulate in loaded chunks
  * 12. Multi-Method Fusion — 2+ independent methods on same area = instant flag
- * 13. CHUNK PACKET ANALYSIS (NEW — UNPATCHABLE) — intercepts raw chunk data
- *     packets and analyzes size, block entity count, and arrival timing.
- *     Server MUST send chunk data → size/timing leaks player presence.
- *     Three sub-signals: packet size anomaly, block entity anomaly, arrival timing.
+ * 13. Chunk Packet Analysis — intercepts raw chunk data packets
+ * 14. BLOCK DESTRUCTION DETECTION (NEW — FROM SOBER CLIENT)
+ *     Mining cracks below y50 = player ACTIVELY mining underground.
+ *     Different packet type than sound/entity — may bypass anti-ESP.
+ *     INSTANT player detection — no waiting needed.
  */
 public class BaseFinder {
 
@@ -143,6 +144,18 @@ public class BaseFinder {
     private final Set<Long> chunkPacketHotChunks = ConcurrentHashMap.newKeySet();
     private boolean chunkPacketAnalyzed = false;
 
+    // ======= BLOCK DESTRUCTION DETECTION (METHOD #14 — FROM SOBER CLIENT) =======
+    // Mining crack animations sent by server when player mines a block.
+    // If the block position is below y=0, there's a player mining underground.
+    // INSTANT detection — no need to wait for statistical analysis.
+    // Also catches sounds below y=0 (footsteps, mining, etc.)
+    private final Map<Long, List<long[]>> blockDestructionEvents = new ConcurrentHashMap<>(); // chunk → [x, y, z, time, entityId]
+    private final Map<Long, Integer> soundBelowZeroCount = new ConcurrentHashMap<>(); // chunk → count of sounds below y=0
+    private final Set<Long> miningHotChunks = ConcurrentHashMap.newKeySet();
+    private final Set<Long> soundHotChunks = ConcurrentHashMap.newKeySet();
+    private int totalMiningCracks = 0;
+    private int totalSoundsBelow = 0;
+
     // ======= MULTI-METHOD FUSION =======
     // ANY 2 different methods flagging same area = instant high confidence
     // Track which methods flagged which chunks
@@ -239,6 +252,84 @@ public class BaseFinder {
         long key = chunkKey(cx, cz);
         chunkPacketData.put(key, new int[]{dataSize, blockEntityCount});
         chunkPacketArrival.put(key, arrivalNano);
+    }
+
+    // ==========================================
+    // BLOCK DESTRUCTION EVENT — from ClientPacketListenerMixin
+    // Mining cracks below y=0 = player mining underground
+    // ==========================================
+
+    public void onBlockDestruction(int blockX, int blockY, int blockZ, int entityId, int progress) {
+        if (blockY >= 50) return; // Only care about below y=50 (underground/deep)
+        if (progress < 0) return; // -1 = cancel, ignore
+
+        int cx = blockX >> 4;
+        int cz = blockZ >> 4;
+        long key = chunkKey(cx, cz);
+        long now = System.currentTimeMillis();
+
+        totalMiningCracks++;
+        blockDestructionEvents.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>())
+            .add(new long[]{blockX, blockY, blockZ, now, entityId});
+        miningHotChunks.add(key);
+        trackMethodHit(key, "mining");
+
+        // INSTANT detection — mining below y=0 is a guaranteed player signal
+        ScanRecord record = new ScanRecord(
+            entityId, "mining@y" + blockY, blockX, blockY, blockZ,
+            cx, cz, 1000, 1000.0, true, now
+        );
+        scanRecords.add(record);
+        totalSigns += 5; // Mining cracks = very strong signal, count as 5 signs
+        updateFinds(record);
+
+        // Force state to detected immediately
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && bypassState == BypassState.SCANNING) {
+            bypassState = BypassState.BYPASS_DETECTED;
+            bypassCentroidX = blockX;
+            bypassCentroidZ = blockZ;
+            bypassConfidence = 95;
+            smoothedConfidence = 95;
+            mc.player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                "\u00a7a[Bypass] \u00a7c\u26cf MINING DETECTED below y50! Player at " + blockX + " " + blockY + " " + blockZ));
+            try { mc.player.playSound(net.minecraft.sounds.SoundEvents.NOTE_BLOCK_PLING.value(), 1.0F, 2.5F); } catch (Exception ignored) {}
+        }
+    }
+
+    // ==========================================
+    // SOUND EVENT — from ClientPacketListenerMixin
+    // Sounds below y=0 can leak player activity
+    // ==========================================
+
+    public void onSoundBelowY50(double soundX, double soundY, double soundZ) {
+        int cx = ((int) soundX) >> 4;
+        int cz = ((int) soundZ) >> 4;
+        long key = chunkKey(cx, cz);
+
+        totalSoundsBelow++;
+        soundBelowZeroCount.merge(key, 1, Integer::sum);
+
+        // After 3+ sounds in same chunk below y50 = strong player signal
+        int count = soundBelowZeroCount.getOrDefault(key, 0);
+        if (count >= 3 && !soundHotChunks.contains(key)) {
+            soundHotChunks.add(key);
+            trackMethodHit(key, "sound");
+
+            ScanRecord record = new ScanRecord(
+                0, "sound@y" + (int)soundY, soundX, soundY, soundZ,
+                cx, cz, count, count, true, System.currentTimeMillis()
+            );
+            scanRecords.add(record);
+            totalSigns += 3;
+            updateFinds(record);
+
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                mc.player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                    "\u00a7a[Bypass] \u00a7e\u266b Sounds below y50! " + count + " at chunk " + cx + "," + cz));
+            }
+        }
     }
 
     // ==========================================
@@ -1523,6 +1614,28 @@ public class BaseFinder {
                     }
                 }
         }
+        // MINING CRACK DETECTION: mining below y50 near find = GUARANTEED player
+        if (!miningHotChunks.isEmpty()) {
+            for (int dx = -4; dx <= 4; dx++)
+                for (int dz = -4; dz <= 4; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (miningHotChunks.contains(nk)) {
+                        conf += 40; // Mining cracks = absolute proof of player
+                        dx = 99; break;
+                    }
+                }
+        }
+        // SOUND DETECTION: sounds below y50 near find
+        if (!soundHotChunks.isEmpty()) {
+            for (int dx = -4; dx <= 4; dx++)
+                for (int dz = -4; dz <= 4; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (soundHotChunks.contains(nk)) {
+                        conf += 25;
+                        dx = 99; break;
+                    }
+                }
+        }
         // MULTI-METHOD FUSION: 2+ independent methods flagged same area = very high confidence
         int fusionHits = 0;
         for (int dx = -2; dx <= 2; dx++)
@@ -1546,6 +1659,9 @@ public class BaseFinder {
         densityHotChunks.clear(); spawnRateHotChunks.clear();
         chunkLoadTime.clear(); chunkTimingHotChunks.clear(); chunkEntityAges.clear(); entityAgeHotChunks.clear();
         chunkPacketData.clear(); chunkPacketArrival.clear(); chunkPacketHotChunks.clear();
+        blockDestructionEvents.clear(); soundBelowZeroCount.clear();
+        miningHotChunks.clear(); soundHotChunks.clear();
+        totalMiningCracks = 0; totalSoundsBelow = 0;
         prevScanCounts.clear();
         seenEntityIds.clear(); scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
@@ -1573,6 +1689,9 @@ public class BaseFinder {
         densityHotChunks.clear(); spawnRateHotChunks.clear();
         chunkLoadTime.clear(); chunkTimingHotChunks.clear(); chunkEntityAges.clear(); entityAgeHotChunks.clear();
         chunkPacketData.clear(); chunkPacketArrival.clear(); chunkPacketHotChunks.clear();
+        blockDestructionEvents.clear(); soundBelowZeroCount.clear();
+        miningHotChunks.clear(); soundHotChunks.clear();
+        totalMiningCracks = 0; totalSoundsBelow = 0;
         mobDesertChunks.clear(); animalHotChunks.clear(); chunkMethodHits.clear();
         prevScanCounts.clear();
         densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
@@ -1658,9 +1777,16 @@ public class BaseFinder {
         if (!chunkTimingHotChunks.isEmpty()) count++;
         if (!entityAgeHotChunks.isEmpty()) count++;
         if (!chunkPacketHotChunks.isEmpty()) count++;
+        if (!miningHotChunks.isEmpty()) count++;
+        if (!soundHotChunks.isEmpty()) count++;
         if (rtpMemoryMatch) count++;
         return count;
     }
+    public int getTotalMiningCracks() { return totalMiningCracks; }
+    public int getTotalSoundsBelow() { return totalSoundsBelow; }
+    public boolean hasMiningHit() { return !miningHotChunks.isEmpty(); }
+    public int getMiningHotCount() { return miningHotChunks.size(); }
+    public boolean hasSoundHit() { return !soundHotChunks.isEmpty(); }
     public boolean isPlayerMoving() { return playerMoving; }
     public int getHotZoneShiftCount() { return hotZoneShiftCount; }
     public boolean isRtpMemoryMatch() { return rtpMemoryMatch; }
