@@ -384,6 +384,9 @@ public class BaseFinderHUD {
         String extra = "";
         if (finder.isRtpMemoryMatch()) extra = " [SEEN x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
         if (finder.hasChunkTimingHit()) extra += " \u26a1FAST";
+        if (finder.getMobDesertCount() > 0) extra += " \u25cb" + finder.getMobDesertCount() + "empty";
+        if (finder.getAnimalHotCount() > 0) extra += " \u2764" + finder.getAnimalHotCount() + "anim";
+        if (finder.getMethodFusionCount() > 0) extra += " \u2605MULTI";
         String spread = "Fly toward arrows  (" + (int) finder.getBypassSpreadRadius() + "m spread)" + extra;
         int sw = font.width(spread);
         gfx.fill(screenW / 2 - sw / 2 - 4, screenH - 30, screenW / 2 + sw / 2 + 4, screenH - 16, BG);

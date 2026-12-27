@@ -46,10 +46,10 @@ public class BaseFinder {
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
 
-    private static final int SCAN_TIMEOUT_TICKS = 500; // 25s = 7s landing + 15s spawn rate + buffer
+    private static final int SCAN_TIMEOUT_TICKS = 700; // 35s = longer scan for more data
     private static final int NOTHING_DISPLAY_TICKS = 20;
-    private static final double PINPOINT_RADIUS = 32.0;  // tighter pinpoint
-    private static final double NARROW_RADIUS = 96.0;
+    private static final double PINPOINT_RADIUS = 48.0;  // slightly wider pinpoint for reliability
+    private static final double NARROW_RADIUS = 128.0;
 
     // ======= DENSITY DETECTION (PRIMARY) =======
     private final Map<Long, Integer> chunkEntityCount = new ConcurrentHashMap<>();
@@ -71,24 +71,24 @@ public class BaseFinder {
     private boolean spawnRateAnalyzed = false;
     private int spawnRatePassCount = 0;
     private long lastSpawnRateAnalysis = 0;
-    private static final long SPAWN_TRACK_MS = 25000; // 25s spawn rate window (was 15)
-    private static final long SPAWN_RATE_RECHECK_MS = 10000; // reanalyze every 10s
-    private static final int MIN_NEW_SPAWNS = 2; // chunk needs 2+ new mobs to flag
-    private static final double MIN_SPAWN_RATE = 0.08; // 1 mob per 12s = active chunk
+    private static final long SPAWN_TRACK_MS = 30000; // 30s spawn rate window — more data
+    private static final long SPAWN_RATE_RECHECK_MS = 8000; // reanalyze every 8s — faster
+    private static final int MIN_NEW_SPAWNS = 1; // was 2 — even 1 new mob = signal
+    private static final double MIN_SPAWN_RATE = 0.05; // was 0.08 — lower threshold
 
     // ======= COMBO DETECTION =======
     // When density AND spawn rate both flag same area → instant high confidence
     private final Set<Long> densityHotChunks = ConcurrentHashMap.newKeySet();
     private final Set<Long> spawnRateHotChunks = ConcurrentHashMap.newKeySet();
 
-    // Thresholds — balanced: catch players, skip random clusters
-    private static final int MIN_ENTITY_EXCESS = 3;
-    private static final double MIN_STDDEV_ABOVE = 1.8;
-    private static final int MIN_ENTITIES_HOT_CHUNK = 4;
+    // Thresholds — AGGRESSIVE: catch everything, combo filters false flags
+    private static final int MIN_ENTITY_EXCESS = 2;        // was 3
+    private static final double MIN_STDDEV_ABOVE = 1.3;    // was 1.8
+    private static final int MIN_ENTITIES_HOT_CHUNK = 3;   // was 4
     private static final int MIN_HOT_CHUNKS = 1;
-    private static final int MIN_ENTITIES_SINGLE_CHUNK = 5; // lowered from 6 — combo covers false flags
-    private static final double MIN_RATIO_ABOVE_MEAN = 2.5;
-    private static final double ANIMAL_WEIGHT = 1.5;
+    private static final int MIN_ENTITIES_SINGLE_CHUNK = 4; // was 5
+    private static final double MIN_RATIO_ABOVE_MEAN = 2.0; // was 2.5
+    private static final double ANIMAL_WEIGHT = 2.0;        // was 1.5 — animals stronger signal
 
     // ======= ENTITY ID COUNTER (SECONDARY) =======
     private long entityIdCounter = 0;
@@ -118,10 +118,26 @@ public class BaseFinder {
     private boolean entityAgeAnalyzed = false;
     private final Set<Long> entityAgeHotChunks = ConcurrentHashMap.newKeySet();
 
+    // ======= MOB CAP PRESSURE (NEW — UNPATCHABLE) =======
+    // Underground player uses mob cap → FEWER surface mobs nearby
+    // Look for "mob deserts" — areas with significantly fewer mobs than average
+    // Near a "mob desert" + other signals = very strong player indicator
+    private final Set<Long> mobDesertChunks = ConcurrentHashMap.newKeySet();
+
+    // ======= ANIMAL ACCUMULATION (NEW — UNPATCHABLE) =======
+    // Animals don't despawn. Chunk loaded for long time = animals accumulate
+    // High animal count per chunk = loaded for extended period = player below
+    private final Set<Long> animalHotChunks = ConcurrentHashMap.newKeySet();
+
+    // ======= MULTI-METHOD FUSION =======
+    // ANY 2 different methods flagging same area = instant high confidence
+    // Track which methods flagged which chunks
+    private final Map<Long, Set<String>> chunkMethodHits = new ConcurrentHashMap<>();
+
     // ======= LANDING MODE =======
     private boolean landingMode = false;
     private long landingStartTime = 0;
-    private static final long LANDING_COLLECT_MS = 7000; // 7 seconds to collect entities
+    private static final long LANDING_COLLECT_MS = 5000; // 5 seconds (was 7) — faster start
 
     // ======= CLUE QUEUE + RECORDS =======
     private final ArrayDeque<EntityClue> clueQueue = new ArrayDeque<>();
@@ -321,7 +337,8 @@ public class BaseFinder {
 
             if ((excessOk && stddevOk && minOk) || (ratioOk && minOk)) {
                 hotChunks.add(new long[]{keyX(e.getKey()), keyZ(e.getKey()), raw});
-                densityHotChunks.add(e.getKey()); // track for combo detection
+                densityHotChunks.add(e.getKey());
+                trackMethodHit(e.getKey(), "density");
             }
         }
 
@@ -408,6 +425,7 @@ public class BaseFinder {
             if (countOk && (rateOk || ratioOk)) {
                 hotSpawnChunks.add(new long[]{keyX(e.getKey()), keyZ(e.getKey()), rawCount});
                 spawnRateHotChunks.add(e.getKey());
+                trackMethodHit(e.getKey(), "spawnrate");
             }
         }
 
@@ -499,11 +517,12 @@ public class BaseFinder {
 
             if (median < 50) continue; // too fast to distinguish
 
-            // Find chunks loading in <40% of median time (way faster)
+            // Find chunks loading in <50% of median time (way faster) — was 40%
             for (Long key : chunks) {
                 long loadTime = chunkLoadTime.get(key);
-                if (loadTime < median * 0.4 && (median - loadTime) > 30) {
+                if (loadTime < median * 0.5 && (median - loadTime) > 20) {
                     chunkTimingHotChunks.add(key);
+                    trackMethodHit(key, "chunktiming");
                 }
             }
         }
@@ -516,7 +535,7 @@ public class BaseFinder {
             }
             List<List<long[]>> clusters = findClusters(fastList, 4);
             for (List<long[]> cluster : clusters) {
-                if (cluster.size() >= 3) { // need 3+ fast chunks in cluster = strong signal
+                if (cluster.size() >= 2) { // was 3 — lowered for faster detection
                     for (long[] hc : cluster) {
                         ScanRecord record = new ScanRecord(
                             0, "chunktiming", (int) hc[0] * 16 + 8, 64, (int) hc[1] * 16 + 8,
@@ -579,6 +598,7 @@ public class BaseFinder {
                 int cz = keyZ(e.getKey());
                 hotAgeChunks.add(new long[]{cx, cz, (long) avg});
                 entityAgeHotChunks.add(e.getKey());
+                trackMethodHit(e.getKey(), "entityage");
             }
         }
 
@@ -598,6 +618,174 @@ public class BaseFinder {
             }
         }
         entityAgeAnalyzed = true;
+    }
+
+    // ==========================================
+    // MOB CAP PRESSURE ANALYSIS (UNPATCHABLE)
+    // Underground player spawns mobs → server mob cap fills
+    // → surface has FEWER mobs near that area
+    // "Mob desert" adjacent to mob-rich area = player between them
+    // ==========================================
+
+    private void analyzeMobCapPressure() {
+        if (chunkEntityCount.size() < 10) return;
+
+        // Calculate mean mob count
+        double sum = 0;
+        int count = 0;
+        for (int v : chunkEntityCount.values()) { sum += v; count++; }
+        double mean = sum / count;
+        if (mean < 1.0) return; // not enough data
+
+        // Find "mob desert" chunks — significantly FEWER than average
+        mobDesertChunks.clear();
+        List<Long> deserts = new ArrayList<>();
+        for (Map.Entry<Long, Integer> e : chunkEntityCount.entrySet()) {
+            if (e.getValue() <= Math.max(0, mean * 0.3)) { // less than 30% of avg
+                deserts.add(e.getKey());
+                mobDesertChunks.add(e.getKey());
+            }
+        }
+
+        // Find mob deserts that are ADJACENT to high-density chunks
+        // This pattern = mob cap pressure from underground player
+        for (Long desert : deserts) {
+            int dcx = keyX(desert);
+            int dcz = keyZ(desert);
+
+            boolean adjacentToHot = false;
+            for (int dx = -3; dx <= 3; dx++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    long neighbor = chunkKey(dcx + dx, dcz + dz);
+                    if (densityHotChunks.contains(neighbor) || spawnRateHotChunks.contains(neighbor)) {
+                        adjacentToHot = true;
+                        break;
+                    }
+                }
+                if (adjacentToHot) break;
+            }
+
+            if (adjacentToHot) {
+                // Mob desert next to hot zone = mob cap pressure = player
+                ScanRecord record = new ScanRecord(
+                    0, "mobcap", dcx * 16 + 8, 64, dcz * 16 + 8,
+                    dcx, dcz, 0, 0, true, System.currentTimeMillis()
+                );
+                scanRecords.add(record);
+                totalSigns++;
+                updateFinds(record);
+                trackMethodHit(desert, "mobcap");
+            }
+        }
+    }
+
+    // ==========================================
+    // ANIMAL ACCUMULATION ANALYSIS (UNPATCHABLE)
+    // Animals don't despawn. Long-loaded chunks accumulate them.
+    // High animal count = chunk loaded for extended time = player below.
+    // ==========================================
+
+    private void analyzeAnimalAccumulation() {
+        if (chunkAnimalCount.size() < 5) return;
+
+        // Calculate mean animal count
+        double sum = 0;
+        int count = 0;
+        for (int v : chunkAnimalCount.values()) { sum += v; count++; }
+        double mean = sum / count;
+        if (mean < 0.5) return;
+
+        // Stddev
+        double varSum = 0;
+        for (int v : chunkAnimalCount.values()) varSum += (v - mean) * (v - mean);
+        double stddev = Math.sqrt(varSum / count);
+
+        // Find chunks with anomalously high animal count
+        animalHotChunks.clear();
+        List<long[]> hotAnimals = new ArrayList<>();
+        for (Map.Entry<Long, Integer> e : chunkAnimalCount.entrySet()) {
+            int animals = e.getValue();
+            boolean stddevOk = stddev > 0.3 && animals >= mean + 1.5 * stddev;
+            boolean ratioOk = mean > 0.3 && animals >= mean * 2.5;
+            boolean minOk = animals >= 3; // at least 3 animals
+
+            if ((stddevOk || ratioOk) && minOk) {
+                int cx = keyX(e.getKey());
+                int cz = keyZ(e.getKey());
+                hotAnimals.add(new long[]{cx, cz, animals});
+                animalHotChunks.add(e.getKey());
+                trackMethodHit(e.getKey(), "animals");
+            }
+        }
+
+        // Cluster
+        List<List<long[]>> clusters = findClusters(hotAnimals, 3);
+        for (List<long[]> cluster : clusters) {
+            if (cluster.isEmpty()) continue;
+            for (long[] hc : cluster) {
+                ScanRecord record = new ScanRecord(
+                    0, "animals", (int) hc[0] * 16 + 8, 64, (int) hc[1] * 16 + 8,
+                    (int) hc[0], (int) hc[1], hc[2], hc[2], true, System.currentTimeMillis()
+                );
+                scanRecords.add(record);
+                totalSigns++;
+                updateFinds(record);
+            }
+        }
+    }
+
+    // ==========================================
+    // MULTI-METHOD FUSION
+    // Any 2+ different methods flagging same area = instant detection
+    // ==========================================
+
+    private void trackMethodHit(long chunkKey, String method) {
+        chunkMethodHits.computeIfAbsent(chunkKey, k -> ConcurrentHashMap.newKeySet()).add(method);
+    }
+
+    private void checkMultiMethodFusion() {
+        // Check if any chunk area has 2+ different methods
+        Map<Long, Set<String>> areaHits = new HashMap<>();
+
+        // Collect all method hits per 3x3 chunk area
+        for (Map.Entry<Long, Set<String>> e : chunkMethodHits.entrySet()) {
+            int cx = keyX(e.getKey());
+            int cz = keyZ(e.getKey());
+            // Normalize to 3-chunk grid
+            long areaKey = chunkKey(cx / 3 * 3, cz / 3 * 3);
+            areaHits.computeIfAbsent(areaKey, k -> new HashSet<>()).addAll(e.getValue());
+        }
+
+        // Any area with 2+ methods = strong signal
+        for (Map.Entry<Long, Set<String>> e : areaHits.entrySet()) {
+            if (e.getValue().size() >= 2) {
+                int cx = keyX(e.getKey());
+                int cz = keyZ(e.getKey());
+
+                // Check if we already have a find here
+                boolean exists = false;
+                for (FindRecord f : finds) {
+                    if (Math.abs(f.centerChunkX - cx) <= 5 && Math.abs(f.centerChunkZ - cz) <= 5) {
+                        // Boost existing find
+                        f.signCount += e.getValue().size();
+                        exists = true;
+                        break;
+                    }
+                }
+
+                if (!exists) {
+                    ScanRecord record = new ScanRecord(
+                        0, "fusion:" + String.join("+", e.getValue()),
+                        cx * 16 + 8, 64, cz * 16 + 8,
+                        cx, cz, e.getValue().size(), e.getValue().size() * 10.0,
+                        true, System.currentTimeMillis()
+                    );
+                    scanRecords.add(record);
+                    totalSigns += e.getValue().size();
+                    updateFinds(record);
+                }
+            }
+        }
     }
 
     // ==========================================
@@ -818,8 +1006,10 @@ public class BaseFinder {
         long now = System.currentTimeMillis();
         if (landingMode && now - landingStartTime >= LANDING_COLLECT_MS) {
             analyzeDensity();
-            analyzeChunkTiming(); // NEW: analyze chunk load timing
-            analyzeEntityAge();  // NEW: analyze entity ages
+            analyzeChunkTiming();
+            analyzeEntityAge();
+            analyzeAnimalAccumulation();  // NEW: animal accumulation
+            analyzeMobCapPressure();      // NEW: mob cap pressure
             landingMode = false;
             // Take spawn rate snapshot — track NEW entities from this point
             landingSnapshotTaken = true;
@@ -846,6 +1036,8 @@ public class BaseFinder {
                 spawnRateAnalyzed = true;
                 // Check for COMBO detection (density + spawn rate = same area)
                 checkComboDetection();
+                // Check multi-method fusion (ANY 2 methods = strong signal)
+                checkMultiMethodFusion();
             } else if (elapsed >= SPAWN_RATE_RECHECK_MS && now - lastSpawnRateAnalysis >= SPAWN_RATE_RECHECK_MS) {
                 // Intermediate pass — early detection if signal is strong
                 lastSpawnRateAnalysis = now;
@@ -879,6 +1071,9 @@ public class BaseFinder {
                 prevScanCounts.putAll(chunkEntityCount);
                 densityAnalyzed = false;
                 analyzeDensity();
+                analyzeAnimalAccumulation();
+                analyzeMobCapPressure();
+                checkMultiMethodFusion();
                 // Check if hot zone shifted (= player moving)
                 detectHotZoneShift();
             }
@@ -1079,6 +1274,38 @@ public class BaseFinder {
             conf += 20; // flagged before = strong player signal
             if (rtpMemoryMatchCount >= 2) conf += 10; // 3+ RTPs flagged same area = certain
         }
+        // MOB CAP PRESSURE: mob desert near find = underground player eating mob cap
+        if (!mobDesertChunks.isEmpty()) {
+            for (int dx = -4; dx <= 4; dx++)
+                for (int dz = -4; dz <= 4; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (mobDesertChunks.contains(nk)) {
+                        conf += 15; // mob desert = player consuming mob cap below
+                        dx = 99; break;
+                    }
+                }
+        }
+        // ANIMAL ACCUMULATION: high animal count = chunk loaded for extended time
+        if (!animalHotChunks.isEmpty()) {
+            for (int dx = -3; dx <= 3; dx++)
+                for (int dz = -3; dz <= 3; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (animalHotChunks.contains(nk)) {
+                        conf += 12; // animals accumulated = long-loaded chunk
+                        dx = 99; break;
+                    }
+                }
+        }
+        // MULTI-METHOD FUSION: 2+ independent methods flagged same area = very high confidence
+        int fusionHits = 0;
+        for (int dx = -2; dx <= 2; dx++)
+            for (int dz = -2; dz <= 2; dz++) {
+                long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                java.util.Set<String> methods = chunkMethodHits.get(nk);
+                if (methods != null) fusionHits = Math.max(fusionHits, methods.size());
+            }
+        if (fusionHits >= 3) conf += 25; // 3+ methods = almost guaranteed player
+        else if (fusionHits >= 2) conf += 15; // 2 methods = strong signal
         return Math.max(10, Math.min(99, (int) conf));
     }
 
@@ -1117,6 +1344,7 @@ public class BaseFinder {
         chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
         densityHotChunks.clear(); spawnRateHotChunks.clear();
         chunkLoadTime.clear(); chunkTimingHotChunks.clear(); chunkEntityAges.clear(); entityAgeHotChunks.clear();
+        mobDesertChunks.clear(); animalHotChunks.clear(); chunkMethodHits.clear();
         prevScanCounts.clear();
         densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
         chunkTimingAnalyzed = false; entityAgeAnalyzed = false;
@@ -1168,6 +1396,15 @@ public class BaseFinder {
         return sum;
     }
     public List<FindRecord> getFinds() { return finds; }
+    public int getMobDesertCount() { return mobDesertChunks.size(); }
+    public int getAnimalHotCount() { return animalHotChunks.size(); }
+    public int getMethodFusionCount() {
+        int count = 0;
+        for (Set<String> methods : chunkMethodHits.values()) {
+            if (methods.size() >= 2) count++;
+        }
+        return count;
+    }
     public boolean isSpawnRateTracking() { return landingSnapshotTaken; }
     public int getSpawnTrackSecsLeft() {
         if (!landingSnapshotTaken) return 0;
