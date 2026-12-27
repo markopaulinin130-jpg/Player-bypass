@@ -38,7 +38,7 @@ public class BaseFinder {
     private int scanTicksElapsed = 0;
     private int nothingDisplayTicks = 0;
 
-    private static final int SCAN_TIMEOUT_TICKS = 160;
+    private static final int SCAN_TIMEOUT_TICKS = 300; // 15 seconds to allow signs to come in
     private static final int NOTHING_DISPLAY_TICKS = 20;
     private static final double PINPOINT_RADIUS = 48.0;
     private static final double NARROW_RADIUS = 128.0;
@@ -84,7 +84,7 @@ public class BaseFinder {
 
     private final List<ScanRecord> scanRecords = new CopyOnWriteArrayList<>();
     private final List<FindRecord> finds = new CopyOnWriteArrayList<>();
-    private static final int MIN_SIGNS_FOR_FIND = 2;
+    private static final int MIN_SIGNS_FOR_FIND = 1; // Even 1 old entity = player signal
     private static final long FIND_MEMORY_MS = 300000;
     private static final int FORGET_DISTANCE_CHUNKS = 50;
 
