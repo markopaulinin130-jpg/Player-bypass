@@ -187,7 +187,9 @@ public class BaseFinderHUD {
             typeLabel = "PLAYER";
             labelColor = GREEN;
         }
-        String label1 = typeLabel + " " + conf + "%";
+        int methods = finder.getMethodsTriggered();
+        String methodStr = methods > 1 ? " [" + methods + " methods]" : "";
+        String label1 = typeLabel + " " + conf + "%" + methodStr;
         String label2 = dist + "m  " + signCount + " signs" + ageStr;
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -197,6 +199,7 @@ public class BaseFinderHUD {
         // Bottom info
         String extra = "";
         if (finder.isRtpMemoryMatch()) extra = " [SEEN BEFORE x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
+        if (finder.hasChunkTimingHit()) extra += " \u26a1FAST";
         String spread = "Fly toward arrows  (" + (int) finder.getBypassSpreadRadius() + "m spread)" + extra;
         int sw = font.width(spread);
         gfx.fill(screenW / 2 - sw / 2 - 4, screenH - 30, screenW / 2 + sw / 2 + 4, screenH - 16, BG);
@@ -218,7 +221,9 @@ public class BaseFinderHUD {
         String typeLabel = finder.isPlayerMoving() ? "PLAYER MOVING" :
                            finder.isRtpMemoryMatch() ? "PLAYER" : "PLAYER";
         int lc = finder.isPlayerMoving() ? GREEN : CYAN;
-        String label1 = typeLabel + " " + conf + "%";
+        int methods = finder.getMethodsTriggered();
+        String methodStr = methods > 1 ? " [" + methods + "M]" : "";
+        String label1 = typeLabel + " " + conf + "%" + methodStr;
         String label2 = dist + "m  narrowing";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -248,7 +253,9 @@ public class BaseFinderHUD {
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
         String typeLabel = finder.isPlayerMoving() ? "PLAYER MOVING" : "PLAYER";
-        String label1 = typeLabel + " " + conf + "%";
+        int methods = finder.getMethodsTriggered();
+        String methodStr = methods > 1 ? " [" + methods + "M]" : "";
+        String label1 = typeLabel + " " + conf + "%" + methodStr;
         String label2 = dist + "m  \u279c DIG DOWN";
         if (finder.isCentroidLocked()) label2 += "  \u25c9";
 

@@ -23,11 +23,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * 2. Spawn Rate — track NEW spawns over 25s with rate-based analysis
  * 3. Combo — density + spawn rate same area = near-certain
  * 4. Entity ID Counter — Specter-style, auto-disables if patched
+ * 5. Chunk Load Timing — chunks already loaded (player below) arrive FASTER after RTP
+ * 6. Entity Age Analysis — entities in long-loaded chunks have been alive longer
  *
  * PLAYER vs BASE:
- * 5. Movement Detection — hot zone shifts between rescans = moving player
- * 6. Entity Change Tracking — entities appearing/disappearing = active area
- * 7. Multi-RTP Memory — same area flagged across RTPs = player (10min memory)
+ * 7. Movement Detection — hot zone shifts between rescans = moving player
+ * 8. Entity Change Tracking — entities appearing/disappearing = active area
+ * 9. Multi-RTP Memory — same area flagged across RTPs = player (10min memory)
  *
  * HUD shows PLAYER MOVING (green) when movement detected,
  * [SEEN BEFORE xN] when RTP memory matches.
@@ -99,6 +101,22 @@ public class BaseFinder {
     private static final long RATE_MIN_WINDOW_MS = 45000;
 
     private final Map<Long, Long> chunkVisitCounter = new ConcurrentHashMap<>();
+
+    // ======= CHUNK LOAD TIMING (NEW — UNPATCHABLE) =======
+    // After RTP, server sends chunks. Already-loaded chunks (underground player)
+    // arrive FASTER than chunks loaded from disk. Track timing to find anomalies.
+    private final Map<Long, Long> chunkLoadTime = new ConcurrentHashMap<>(); // key → ms since RTP
+    private long rtpTimestamp = 0;
+    private boolean chunkTimingAnalyzed = false;
+    private final Set<Long> chunkTimingHotChunks = ConcurrentHashMap.newKeySet();
+
+    // ======= ENTITY AGE ANALYSIS (NEW — UNPATCHABLE) =======
+    // Entities in long-loaded chunks have higher entity.tickCount on client
+    // After landing, record tickCount per entity per chunk
+    // Chunks with higher average tickCount = loaded longer = player below
+    private final Map<Long, List<Integer>> chunkEntityAges = new ConcurrentHashMap<>();
+    private boolean entityAgeAnalyzed = false;
+    private final Set<Long> entityAgeHotChunks = ConcurrentHashMap.newKeySet();
 
     // ======= LANDING MODE =======
     private boolean landingMode = false;
@@ -172,6 +190,17 @@ public class BaseFinder {
     public void init() {}
 
     // ==========================================
+    // CHUNK LOAD EVENT — from ClientChunkEvents
+    // ==========================================
+
+    public void onChunkLoaded(int cx, int cz) {
+        if (rtpTimestamp == 0) return;
+        long elapsed = System.currentTimeMillis() - rtpTimestamp;
+        long key = chunkKey(cx, cz);
+        chunkLoadTime.putIfAbsent(key, elapsed);
+    }
+
+    // ==========================================
     // ENTITY EVENT — from ClientLevel.addEntity()
     // ==========================================
 
@@ -197,6 +226,10 @@ public class BaseFinder {
         long cKey = chunkKey(chunkX, chunkZ);
         chunkEntityCount.merge(cKey, 1, Integer::sum);
         if (isAnimal) chunkAnimalCount.merge(cKey, 1, Integer::sum);
+
+        // === ENTITY AGE: record tickCount for age analysis ===
+        chunkEntityAges.computeIfAbsent(cKey, k -> new CopyOnWriteArrayList<>())
+            .add(entity.tickCount);
 
         // === SPAWN RATE: track NEW entities after landing snapshot ===
         if (landingSnapshotTaken) {
@@ -428,6 +461,146 @@ public class BaseFinder {
     }
 
     // ==========================================
+    // CHUNK LOAD TIMING ANALYSIS (UNPATCHABLE)
+    // Chunks already loaded by underground player arrive
+    // FASTER after RTP than chunks loaded from disk.
+    // ==========================================
+
+    private void analyzeChunkTiming() {
+        if (chunkLoadTime.size() < 20) { chunkTimingAnalyzed = true; return; }
+
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) { chunkTimingAnalyzed = true; return; }
+        int pcx = mc.player.blockPosition().getX() >> 4;
+        int pcz = mc.player.blockPosition().getZ() >> 4;
+
+        // Group chunks by distance ring (Chebyshev distance from landing)
+        Map<Integer, List<Long>> ringChunks = new HashMap<>();
+        for (Map.Entry<Long, Long> e : chunkLoadTime.entrySet()) {
+            int cx = keyX(e.getKey());
+            int cz = keyZ(e.getKey());
+            int dist = Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz));
+            ringChunks.computeIfAbsent(dist, k -> new ArrayList<>()).add(e.getKey());
+        }
+
+        // For each distance ring, find chunks that loaded MUCH faster
+        // Same-distance chunks should load at similar times.
+        // If some load 50%+ faster → they were already in server memory = player below
+        chunkTimingHotChunks.clear();
+        for (Map.Entry<Integer, List<Long>> ring : ringChunks.entrySet()) {
+            List<Long> chunks = ring.getValue();
+            if (chunks.size() < 3) continue; // need at least 3 to compare
+
+            // Calculate median load time for this ring
+            List<Long> times = new ArrayList<>();
+            for (Long key : chunks) times.add(chunkLoadTime.get(key));
+            times.sort(Long::compare);
+            long median = times.get(times.size() / 2);
+
+            if (median < 50) continue; // too fast to distinguish
+
+            // Find chunks loading in <40% of median time (way faster)
+            for (Long key : chunks) {
+                long loadTime = chunkLoadTime.get(key);
+                if (loadTime < median * 0.4 && (median - loadTime) > 30) {
+                    chunkTimingHotChunks.add(key);
+                }
+            }
+        }
+
+        // Cluster fast-loading chunks
+        if (chunkTimingHotChunks.size() >= 2) {
+            List<long[]> fastList = new ArrayList<>();
+            for (Long key : chunkTimingHotChunks) {
+                fastList.add(new long[]{keyX(key), keyZ(key), chunkLoadTime.get(key)});
+            }
+            List<List<long[]>> clusters = findClusters(fastList, 4);
+            for (List<long[]> cluster : clusters) {
+                if (cluster.size() >= 3) { // need 3+ fast chunks in cluster = strong signal
+                    for (long[] hc : cluster) {
+                        ScanRecord record = new ScanRecord(
+                            0, "chunktiming", (int) hc[0] * 16 + 8, 64, (int) hc[1] * 16 + 8,
+                            (int) hc[0], (int) hc[1], hc[2], hc[2] / 1000.0, true,
+                            System.currentTimeMillis()
+                        );
+                        scanRecords.add(record);
+                        totalSigns++;
+                        updateFinds(record);
+                    }
+                }
+            }
+        }
+        chunkTimingAnalyzed = true;
+    }
+
+    // ==========================================
+    // ENTITY AGE ANALYSIS (UNPATCHABLE)
+    // Entities in chunks loaded for a long time have
+    // different distribution than fresh chunks.
+    // High average entity age = chunk loaded long = player below.
+    // ==========================================
+
+    private void analyzeEntityAge() {
+        if (chunkEntityAges.size() < 5) { entityAgeAnalyzed = true; return; }
+
+        // Calculate average entity tickCount per chunk
+        Map<Long, Double> chunkAvgAge = new HashMap<>();
+        for (Map.Entry<Long, List<Integer>> e : chunkEntityAges.entrySet()) {
+            List<Integer> ages = e.getValue();
+            if (ages.isEmpty()) continue;
+            double sum = 0;
+            for (int a : ages) sum += a;
+            chunkAvgAge.put(e.getKey(), sum / ages.size());
+        }
+
+        if (chunkAvgAge.size() < 5) { entityAgeAnalyzed = true; return; }
+
+        // Overall mean and stddev of average ages
+        double totalSum = 0;
+        for (double v : chunkAvgAge.values()) totalSum += v;
+        double mean = totalSum / chunkAvgAge.size();
+
+        double varSum = 0;
+        for (double v : chunkAvgAge.values()) varSum += (v - mean) * (v - mean);
+        double stddev = Math.sqrt(varSum / chunkAvgAge.size());
+
+        // Find chunks with significantly higher average entity age
+        // These chunks have been loaded longer = underground player
+        entityAgeHotChunks.clear();
+        List<long[]> hotAgeChunks = new ArrayList<>();
+        for (Map.Entry<Long, Double> e : chunkAvgAge.entrySet()) {
+            double avg = e.getValue();
+            boolean stddevOk = stddev > 10 && avg >= mean + 1.5 * stddev;
+            boolean ratioOk = mean > 10 && avg >= mean * 2.0;
+            boolean minAge = avg > 200; // at least 10 seconds old on client
+
+            if ((stddevOk || ratioOk) && minAge) {
+                int cx = keyX(e.getKey());
+                int cz = keyZ(e.getKey());
+                hotAgeChunks.add(new long[]{cx, cz, (long) avg});
+                entityAgeHotChunks.add(e.getKey());
+            }
+        }
+
+        // Cluster
+        List<List<long[]>> clusters = findClusters(hotAgeChunks, 3);
+        for (List<long[]> cluster : clusters) {
+            if (cluster.isEmpty()) continue;
+            for (long[] hc : cluster) {
+                ScanRecord record = new ScanRecord(
+                    0, "entityage", (int) hc[0] * 16 + 8, 64, (int) hc[1] * 16 + 8,
+                    (int) hc[0], (int) hc[1], hc[2], hc[2] / 20.0, true,
+                    System.currentTimeMillis()
+                );
+                scanRecords.add(record);
+                totalSigns++;
+                updateFinds(record);
+            }
+        }
+        entityAgeAnalyzed = true;
+    }
+
+    // ==========================================
     // PLAYER MOVEMENT DETECTION
     // ==========================================
 
@@ -621,7 +794,10 @@ public class BaseFinder {
             landingMode = true;
             landingStartTime = System.currentTimeMillis();
             rtpStartTime = System.currentTimeMillis();
+            rtpTimestamp = System.currentTimeMillis(); // Start chunk timing
             densityAnalyzed = false;
+            chunkTimingAnalyzed = false;
+            entityAgeAnalyzed = false;
             bypassState = BypassState.SCANNING;
             scanTicksElapsed = 0;
             nothingDisplayTicks = 0;
@@ -642,6 +818,8 @@ public class BaseFinder {
         long now = System.currentTimeMillis();
         if (landingMode && now - landingStartTime >= LANDING_COLLECT_MS) {
             analyzeDensity();
+            analyzeChunkTiming(); // NEW: analyze chunk load timing
+            analyzeEntityAge();  // NEW: analyze entity ages
             landingMode = false;
             // Take spawn rate snapshot — track NEW entities from this point
             landingSnapshotTaken = true;
@@ -864,6 +1042,32 @@ public class BaseFinder {
                     }
                 }
         }
+        // CHUNK TIMING bonus: fast-loading chunks near this find
+        if (!chunkTimingHotChunks.isEmpty()) {
+            for (int dx = -4; dx <= 4; dx++)
+                for (int dz = -4; dz <= 4; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (chunkTimingHotChunks.contains(nk)) {
+                        conf += 15; // chunk loaded fast = was in server memory = player below
+                        dx = 99; break; // only count once
+                    }
+                }
+        }
+        // ENTITY AGE bonus: old entities near this find
+        if (!entityAgeHotChunks.isEmpty()) {
+            for (int dx = -3; dx <= 3; dx++)
+                for (int dz = -3; dz <= 3; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (entityAgeHotChunks.contains(nk)) {
+                        conf += 10; // entities been alive long = chunk loaded long
+                        dx = 99; break;
+                    }
+                }
+        }
+        // TRIPLE COMBO: density + spawn rate + chunk timing all agree
+        if (!densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty() && !chunkTimingHotChunks.isEmpty()) {
+            conf += 15; // three independent methods agree = almost guaranteed player
+        }
         // PLAYER MOVEMENT bonus: hot zone shifted = moving player, not static base
         if (playerMoving) conf += 10;
         if (hotZoneShiftCount >= 2) conf += 10; // multiple shifts = definitely player
@@ -886,11 +1090,13 @@ public class BaseFinder {
         chunkVisitCounter.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
         chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
         densityHotChunks.clear(); spawnRateHotChunks.clear();
+        chunkLoadTime.clear(); chunkTimingHotChunks.clear(); chunkEntityAges.clear(); entityAgeHotChunks.clear();
         prevScanCounts.clear();
         seenEntityIds.clear(); scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
         rateHistory.clear(); rtpMemory.clear();
         landingMode = false; densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
+        chunkTimingAnalyzed = false; entityAgeAnalyzed = false; rtpTimestamp = 0;
         landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         entityIdCounter = 0; entityIdsPerSecond = 0; rateMeasured = false; idDecreaseCount = 0;
         lastPlayerChunkX = Integer.MIN_VALUE; lastPlayerChunkZ = Integer.MIN_VALUE;
@@ -910,8 +1116,10 @@ public class BaseFinder {
         seenEntityIds.clear(); chunkEntityCount.clear(); chunkAnimalCount.clear();
         chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
         densityHotChunks.clear(); spawnRateHotChunks.clear();
+        chunkLoadTime.clear(); chunkTimingHotChunks.clear(); chunkEntityAges.clear(); entityAgeHotChunks.clear();
         prevScanCounts.clear();
         densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
+        chunkTimingAnalyzed = false; entityAgeAnalyzed = false;
         landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         totalSigns = 0;
         bypassCentroidX = 0; bypassCentroidZ = 0; bypassSpreadRadius = 999;
@@ -973,6 +1181,17 @@ public class BaseFinder {
     }
     public int getSpawnRatePassCount() { return spawnRatePassCount; }
     public boolean hasComboDetection() { return !densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty(); }
+    public boolean hasChunkTimingHit() { return !chunkTimingHotChunks.isEmpty(); }
+    public boolean hasEntityAgeHit() { return !entityAgeHotChunks.isEmpty(); }
+    public int getMethodsTriggered() {
+        int count = 0;
+        if (!densityHotChunks.isEmpty()) count++;
+        if (!spawnRateHotChunks.isEmpty()) count++;
+        if (!chunkTimingHotChunks.isEmpty()) count++;
+        if (!entityAgeHotChunks.isEmpty()) count++;
+        if (rtpMemoryMatch) count++;
+        return count;
+    }
     public boolean isPlayerMoving() { return playerMoving; }
     public int getHotZoneShiftCount() { return hotZoneShiftCount; }
     public boolean isRtpMemoryMatch() { return rtpMemoryMatch; }

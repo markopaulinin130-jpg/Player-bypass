@@ -6,6 +6,7 @@ import com.playermod.render.BaseFinderHUD;
 import com.playermod.anticheat.TranslationGuard;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
@@ -62,8 +63,15 @@ public class PlayerMod implements ClientModInitializer {
             PLAYERMOD_CATEGORY
         ));
 
-        // Initialize scanner (registers chunk load event)
+        // Initialize scanner
         finder.init();
+
+        // Chunk load timing — tracks which chunks load fast after RTP
+        ClientChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
+            if (enabled) {
+                finder.onChunkLoaded(chunk.getPos().x(), chunk.getPos().z());
+            }
+        });
 
         // Tick handler
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
