@@ -619,7 +619,7 @@ public class SusChunkFinder {
                 if (section != null && !section.hasOnlyAir()) {
                     nonEmpty++;
                     // Sections below y=0 (index depends on world min Y)
-                    int sectionY = chunk.getMinSection() + i;
+                    int sectionY = -4 + i; // overworld min section Y = -4 (y=-64)
                     if (sectionY < 0) belowZeroNonEmpty++;
                 }
             }
