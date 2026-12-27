@@ -7,6 +7,8 @@ import com.playermod.scanner.BlockESP;
 import com.playermod.scanner.SusChunkFinder;
 import com.playermod.scanner.SusChunkFinder.SusLocation;
 import com.playermod.scanner.SusChunkFinder.SusType;
+import com.playermod.scanner.SusChunkFinder.MobIndicator;
+import com.playermod.scanner.SusChunkFinder.MobType;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -148,6 +150,14 @@ public class BaseFinderHUD {
                 String typeLabel;
                 int labelColor;
                 switch (best.type) {
+                    case MOB_INDICATOR:
+                        typeLabel = "\u2620 PLAYER NEARBY";
+                        labelColor = 0xFFFF4444; // bright red
+                        break;
+                    case CHUNK_LOAD:
+                        typeLabel = "\u26a1 UNDERGROUND";
+                        labelColor = 0xFF44FFFF; // bright cyan
+                        break;
                     case UNRAIDED_BASE:
                         typeLabel = "UNRAIDED";
                         labelColor = GREEN;
@@ -179,8 +189,24 @@ public class BaseFinderHUD {
                 if (best.hasShulker) info1 += " \u2606SHULKER";
                 if (best.hasBed) info1 += " \u263A";
                 if (best.memoryHits > 0) info1 += " x" + (best.memoryHits + 1);
+                if (best.hasMobIndicator) info1 += " \u2620MOB";
+                if (best.hasOrphanChunks) info1 += " \u26a1LOAD";
 
-                String info2 = (int) dist + "m  " + best.playerOnlyBlocks + " blocks  " + best.chunkCount + "ch";
+                String info2 = (int) dist + "m";
+                if (best.playerOnlyBlocks > 0) info2 += "  " + best.playerOnlyBlocks + " blocks";
+                if (best.nearbyMobs != null && !best.nearbyMobs.isEmpty()) {
+                    int pillagers = 0, traders = 0, llamas = 0;
+                    for (MobIndicator m : best.nearbyMobs) {
+                        if (m.type == MobType.PILLAGER || m.type == MobType.VINDICATOR || m.type == MobType.EVOKER) pillagers++;
+                        else if (m.type == MobType.WANDERING_TRADER) traders++;
+                        else if (m.type == MobType.TRADER_LLAMA) llamas++;
+                    }
+                    if (pillagers > 0) info2 += "  " + pillagers + "\u2694pill";
+                    if (traders > 0) info2 += "  " + traders + "\u263C trader";
+                    if (llamas > 0) info2 += "  " + llamas + "\u2655llama";
+                }
+                if (best.orphanChunkCount > 0) info2 += "  " + best.orphanChunkCount + "\u25a3orphan";
+                if (best.chunkCount > 1) info2 += "  " + best.chunkCount + "ch";
 
                 // Projected label toward target
                 int beamC = best.type == SusType.UNRAIDED_BASE ? BEAM_UNRAID : BEAM_SUS;
@@ -229,8 +255,33 @@ public class BaseFinderHUD {
                 if (loc.type == SusType.LIKELY_RAIDED) raidedCount++;
                 else if (loc.type == SusType.UNRAIDED_BASE || loc.type == SusType.HIDDEN_BASE) goodCount++;
             }
-            if (total > 0) {
+            // Count mob indicators and chunk loads separately
+            int mobCount = 0, chunkLoadCount = 0;
+            for (var loc : allLocs) {
+                if (loc.type == SusType.MOB_INDICATOR) mobCount++;
+                else if (loc.type == SusType.CHUNK_LOAD) chunkLoadCount++;
+            }
+
+            if (total > 0 || susFinder.getMobIndicatorCount() > 0) {
                 int y = 2;
+
+                // Mob indicators — HIGHEST PRIORITY
+                int totalMobs = susFinder.getMobIndicatorCount();
+                if (totalMobs > 0) {
+                    String mobMsg = "\u2620 " + totalMobs + " indicator mobs";
+                    gfx.fill(2, y, font.width(mobMsg) + 8, y + 12, 0xAA440000);
+                    gfx.text(font, mobMsg, 5, y + 2, 0xFFFF4444);
+                    y += 14;
+                }
+
+                // Orphan chunk clusters
+                if (chunkLoadCount > 0) {
+                    String chunkMsg = "\u26a1 " + chunkLoadCount + " chunk load";
+                    gfx.fill(2, y, font.width(chunkMsg) + 8, y + 12, 0xAA004444);
+                    gfx.text(font, chunkMsg, 5, y + 2, CYAN);
+                    y += 14;
+                }
+
                 // Good spots
                 if (goodCount > 0) {
                     String good = goodCount + " unraided";
@@ -260,15 +311,38 @@ public class BaseFinderHUD {
                     bestLoc.centerX, bestLoc.centerZ, screenW, screenH,
                     bestLoc.type == SusType.UNRAIDED_BASE ? 0x88FF55FF : 0x88FFAA00);
             }
+            // Render mob indicator beams (red beams toward pillagers/traders)
+            for (MobIndicator mob : susFinder.getMobIndicators()) {
+                int mobColor;
+                String mobLabel;
+                switch (mob.type) {
+                    case PILLAGER: case VINDICATOR: case EVOKER: case RAVAGER:
+                        mobColor = 0xFFFF4444; mobLabel = "\u2620 PILLAGER"; break;
+                    case WANDERING_TRADER:
+                        mobColor = 0xFF44FF44; mobLabel = "\u263C TRADER"; break;
+                    case TRADER_LLAMA:
+                        mobColor = 0xFFFFCC44; mobLabel = "\u2655 LLAMA"; break;
+                    case IRON_GOLEM:
+                        mobColor = 0xFFCCCCCC; mobLabel = "\u2694 GOLEM"; break;
+                    default:
+                        mobColor = 0xFFAAAA44; mobLabel = "MOB"; break;
+                }
+                renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                    mob.x, mob.y + 2, mob.z, screenW, screenH,
+                    mobLabel, (int) mob.distance + "m", mobColor, (0x77 << 24) | (mobColor & 0x00FFFFFF));
+            }
+
             // Highlight all sus chunk areas
             for (var loc : susFinder.getSusLocations()) {
                 if (loc.type == SusType.LIKELY_RAIDED || loc.type == SusType.STRUCTURE) continue;
                 int highlightColor;
                 switch (loc.type) {
-                    case UNRAIDED_BASE: highlightColor = 0x33FF55FF; break; // pink
-                    case HIDDEN_BASE: highlightColor = 0x338800FF; break;   // purple
-                    case POSSIBLE_BASE: highlightColor = 0x33FFAA00; break; // orange
-                    default: highlightColor = 0x2200AAFF; break;            // blue
+                    case MOB_INDICATOR: highlightColor = 0x44FF4444; break;  // red
+                    case CHUNK_LOAD: highlightColor = 0x4444FFFF; break;     // cyan
+                    case UNRAIDED_BASE: highlightColor = 0x33FF55FF; break;  // pink
+                    case HIDDEN_BASE: highlightColor = 0x338800FF; break;    // purple
+                    case POSSIBLE_BASE: highlightColor = 0x33FFAA00; break;  // orange
+                    default: highlightColor = 0x2200AAFF; break;             // blue
                 }
                 renderChunkHighlight(gfx, mc, camera, camX, camY, camZ, yaw, pitch,
                     loc.centerX, loc.centerZ, loc.chunkCount, screenW, screenH, highlightColor);

@@ -4,6 +4,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -64,6 +66,18 @@ public class SusChunkFinder {
     // ======= INHABITED TIME STATS =======
     private long maxInhabitedTime = 0;
     private double avgInhabitedTime = 0;
+
+    // ======= METHOD 10: MOB INDICATOR DETECTION =======
+    // Pillager patrols, wandering traders, trader llamas spawn near players
+    // These are surface mobs — anti-cheat CANNOT hide them
+    private final List<MobIndicator> mobIndicators = new CopyOnWriteArrayList<>();
+
+    // ======= METHOD 11: LOADED CHUNK DETECTION =======
+    // Track chunks that load outside expected render distance = underground player loading them
+    private final Set<Long> loadedChunks = ConcurrentHashMap.newKeySet();
+    private final List<ChunkLoadEvent> recentChunkLoads = new CopyOnWriteArrayList<>();
+    private static final int MAX_CHUNK_LOAD_EVENTS = 500;
+    private static final long CHUNK_LOAD_EXPIRY_MS = 60_000; // 1 min
 
     // ======= SUS BLOCK LISTS =======
     // 100% player-placed blocks (never in vanilla worldgen)
@@ -667,6 +681,174 @@ public class SusChunkFinder {
     }
 
     // ==========================================
+    // METHOD 10: MOB INDICATOR SCAN
+    // Pillagers, wandering traders, trader llamas = player nearby
+    // These mobs spawn near players — CANNOT be patched (core mechanic)
+    // ==========================================
+
+    public void scanMobIndicators() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null) return;
+
+        mobIndicators.clear();
+
+        double playerX = mc.player.getX();
+        double playerZ = mc.player.getZ();
+
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            EntityType<?> type = entity.getType();
+            MobType mobType = null;
+
+            if (type == EntityType.PILLAGER) {
+                mobType = MobType.PILLAGER;
+            } else if (type == EntityType.WANDERING_TRADER) {
+                mobType = MobType.WANDERING_TRADER;
+            } else if (type == EntityType.TRADER_LLAMA) {
+                mobType = MobType.TRADER_LLAMA;
+            } else if (type == EntityType.VINDICATOR) {
+                mobType = MobType.VINDICATOR;
+            } else if (type == EntityType.EVOKER) {
+                mobType = MobType.EVOKER;
+            } else if (type == EntityType.RAVAGER) {
+                mobType = MobType.RAVAGER;
+            } else if (type == EntityType.IRON_GOLEM) {
+                // Iron golems spawn in villages OR near player bases
+                mobType = MobType.IRON_GOLEM;
+            } else if (type == EntityType.CAT) {
+                // Cats spawn in villages — indicator of inhabited area
+                mobType = MobType.CAT;
+            }
+
+            if (mobType != null) {
+                double ex = entity.getX();
+                double ez = entity.getZ();
+                double dist = Math.sqrt((ex - playerX) * (ex - playerX) + (ez - playerZ) * (ez - playerZ));
+
+                MobIndicator indicator = new MobIndicator();
+                indicator.type = mobType;
+                indicator.x = ex;
+                indicator.y = entity.getY();
+                indicator.z = ez;
+                indicator.distance = dist;
+                indicator.chunkX = (int) ex >> 4;
+                indicator.chunkZ = (int) ez >> 4;
+                indicator.timestamp = System.currentTimeMillis();
+
+                mobIndicators.add(indicator);
+            }
+        }
+    }
+
+    // ==========================================
+    // METHOD 11: LOADED CHUNK TRACKING
+    // Chunks loaded far from visible surface players = underground player
+    // ==========================================
+
+    public void onChunkLoaded(int cx, int cz) {
+        long key = chunkKey(cx, cz);
+        loadedChunks.add(key);
+
+        // Record load event with timestamp
+        if (recentChunkLoads.size() < MAX_CHUNK_LOAD_EVENTS) {
+            recentChunkLoads.add(new ChunkLoadEvent(cx, cz, System.currentTimeMillis()));
+        }
+    }
+
+    /**
+     * Find chunks that loaded outside the expected render distance of any visible player.
+     * These "orphan" loaded chunks suggest an underground player is loading them.
+     */
+    public List<OrphanChunkCluster> findOrphanChunks() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null) return Collections.emptyList();
+
+        // Clean old events
+        long now = System.currentTimeMillis();
+        recentChunkLoads.removeIf(e -> now - e.timestamp > CHUNK_LOAD_EXPIRY_MS);
+
+        // Get all visible surface players and their positions
+        List<double[]> visiblePlayers = new ArrayList<>();
+        visiblePlayers.add(new double[]{mc.player.getX(), mc.player.getZ()});
+        for (var p : mc.level.players()) {
+            if (p != mc.player) {
+                visiblePlayers.add(new double[]{p.getX(), p.getZ()});
+            }
+        }
+
+        int renderDist = mc.options.renderDistance().get();
+        int renderChunks = renderDist + 2; // buffer
+
+        // Find chunks that are NOT within render distance of any visible player
+        List<ChunkLoadEvent> orphans = new ArrayList<>();
+        for (ChunkLoadEvent event : recentChunkLoads) {
+            boolean nearVisiblePlayer = false;
+            for (double[] pp : visiblePlayers) {
+                int ppCx = (int) pp[0] >> 4;
+                int ppCz = (int) pp[1] >> 4;
+                if (Math.abs(event.cx - ppCx) <= renderChunks &&
+                    Math.abs(event.cz - ppCz) <= renderChunks) {
+                    nearVisiblePlayer = true;
+                    break;
+                }
+            }
+            if (!nearVisiblePlayer) {
+                orphans.add(event);
+            }
+        }
+
+        if (orphans.isEmpty()) return Collections.emptyList();
+
+        // Cluster orphan chunks
+        List<OrphanChunkCluster> clusters = new ArrayList<>();
+        boolean[] visited = new boolean[orphans.size()];
+
+        for (int i = 0; i < orphans.size(); i++) {
+            if (visited[i]) continue;
+
+            List<ChunkLoadEvent> cluster = new ArrayList<>();
+            Queue<Integer> queue = new LinkedList<>();
+            queue.add(i);
+            visited[i] = true;
+
+            while (!queue.isEmpty()) {
+                int idx = queue.poll();
+                cluster.add(orphans.get(idx));
+                for (int j = 0; j < orphans.size(); j++) {
+                    if (visited[j]) continue;
+                    if (Math.abs(orphans.get(idx).cx - orphans.get(j).cx) <= 3 &&
+                        Math.abs(orphans.get(idx).cz - orphans.get(j).cz) <= 3) {
+                        visited[j] = true;
+                        queue.add(j);
+                    }
+                }
+            }
+
+            if (cluster.size() >= 2) { // need at least 2 orphan chunks to signal
+                OrphanChunkCluster occ = new OrphanChunkCluster();
+                double sumX = 0, sumZ = 0;
+                for (ChunkLoadEvent e : cluster) {
+                    sumX += e.cx * 16 + 8;
+                    sumZ += e.cz * 16 + 8;
+                }
+                occ.centerX = sumX / cluster.size();
+                occ.centerZ = sumZ / cluster.size();
+                occ.chunkCount = cluster.size();
+                occ.confidence = Math.min(99, cluster.size() * 15 + 20);
+                clusters.add(occ);
+            }
+        }
+
+        // Sort by confidence
+        clusters.sort((a, b) -> Integer.compare(b.confidence, a.confidence));
+        return clusters;
+    }
+
+    public void clearChunkLoads() {
+        recentChunkLoads.clear();
+        loadedChunks.clear();
+    }
+
+    // ==========================================
     // ANALYZE RESULTS — cluster + score + memory
     // ==========================================
 
@@ -723,6 +905,147 @@ public class SusChunkFinder {
             if (loc != null) susLocations.add(loc);
         }
 
+        // METHOD 10: Mob Indicator — scan for pillagers/traders/etc near sus locations
+        scanMobIndicators();
+        for (SusLocation loc : susLocations) {
+            for (MobIndicator mob : mobIndicators) {
+                double dx = loc.centerX - mob.x;
+                double dz = loc.centerZ - mob.z;
+                double dist = Math.sqrt(dx * dx + dz * dz);
+                if (dist < 256) { // within 256 blocks = relevant
+                    loc.nearbyMobs.add(mob);
+                    // MASSIVE score boost — mobs near base = player was here
+                    switch (mob.type) {
+                        case PILLAGER:
+                        case VINDICATOR:
+                        case EVOKER:
+                        case RAVAGER:
+                            loc.unraidedConfidence += 30;
+                            loc.susScore += 40;
+                            loc.hasMobIndicator = true;
+                            break;
+                        case WANDERING_TRADER:
+                            loc.unraidedConfidence += 25;
+                            loc.susScore += 35;
+                            loc.hasMobIndicator = true;
+                            break;
+                        case TRADER_LLAMA:
+                            loc.unraidedConfidence += 20;
+                            loc.susScore += 30;
+                            loc.hasMobIndicator = true;
+                            break;
+                        case IRON_GOLEM:
+                            loc.unraidedConfidence += 15;
+                            loc.susScore += 20;
+                            loc.hasMobIndicator = true;
+                            break;
+                        case CAT:
+                            loc.unraidedConfidence += 5;
+                            loc.susScore += 8;
+                            break;
+                    }
+                }
+            }
+        }
+
+        // METHOD 11: Orphan chunk detection — boost locations near orphan chunks
+        List<OrphanChunkCluster> orphans = findOrphanChunks();
+        for (SusLocation loc : susLocations) {
+            for (OrphanChunkCluster orphan : orphans) {
+                double dx = loc.centerX - orphan.centerX;
+                double dz = loc.centerZ - orphan.centerZ;
+                double dist = Math.sqrt(dx * dx + dz * dz);
+                if (dist < 384) { // within 24 chunks
+                    loc.unraidedConfidence += orphan.confidence / 2;
+                    loc.susScore += orphan.confidence;
+                    loc.hasOrphanChunks = true;
+                    loc.orphanChunkCount += orphan.chunkCount;
+                }
+            }
+        }
+
+        // Also create standalone mob indicator locations (even without sus chunks)
+        if (!mobIndicators.isEmpty()) {
+            // Group nearby mobs
+            Map<Long, List<MobIndicator>> mobClusters = new HashMap<>();
+            for (MobIndicator mob : mobIndicators) {
+                // Skip cats for standalone — too common
+                if (mob.type == MobType.CAT) continue;
+                long key = chunkKey(mob.chunkX / 4, mob.chunkZ / 4); // 4-chunk grid
+                mobClusters.computeIfAbsent(key, k -> new ArrayList<>()).add(mob);
+            }
+            for (var entry : mobClusters.entrySet()) {
+                List<MobIndicator> mobs = entry.getValue();
+                // Check if already covered by existing sus location
+                double mobX = 0, mobZ = 0;
+                for (MobIndicator m : mobs) { mobX += m.x; mobZ += m.z; }
+                mobX /= mobs.size();
+                mobZ /= mobs.size();
+
+                boolean alreadyCovered = false;
+                for (SusLocation loc : susLocations) {
+                    double dx = loc.centerX - mobX;
+                    double dz = loc.centerZ - mobZ;
+                    if (Math.sqrt(dx * dx + dz * dz) < 128) {
+                        alreadyCovered = true;
+                        break;
+                    }
+                }
+
+                if (!alreadyCovered) {
+                    SusLocation mobLoc = new SusLocation();
+                    mobLoc.centerX = mobX;
+                    mobLoc.centerZ = mobZ;
+                    mobLoc.chunkCount = 1;
+                    mobLoc.hasMobIndicator = true;
+                    mobLoc.nearbyMobs.addAll(mobs);
+                    mobLoc.type = SusType.MOB_INDICATOR;
+
+                    int score = 0;
+                    for (MobIndicator m : mobs) {
+                        switch (m.type) {
+                            case PILLAGER: case VINDICATOR: case EVOKER: case RAVAGER:
+                                score += 40; break;
+                            case WANDERING_TRADER: score += 35; break;
+                            case TRADER_LLAMA: score += 30; break;
+                            case IRON_GOLEM: score += 20; break;
+                            default: score += 5; break;
+                        }
+                    }
+                    mobLoc.susScore = score;
+                    mobLoc.unraidedConfidence = Math.min(99, score);
+                    mobLoc.methodsTriggered = 1;
+                    susLocations.add(mobLoc);
+                }
+            }
+        }
+
+        // Also create standalone orphan chunk locations
+        for (OrphanChunkCluster orphan : orphans) {
+            boolean alreadyCovered = false;
+            for (SusLocation loc : susLocations) {
+                double dx = loc.centerX - orphan.centerX;
+                double dz = loc.centerZ - orphan.centerZ;
+                if (Math.sqrt(dx * dx + dz * dz) < 128) {
+                    alreadyCovered = true;
+                    break;
+                }
+            }
+            if (!alreadyCovered) {
+                SusLocation chunkLoc = new SusLocation();
+                chunkLoc.centerX = orphan.centerX;
+                chunkLoc.centerZ = orphan.centerZ;
+                chunkLoc.chunkCount = orphan.chunkCount;
+                chunkLoc.hasOrphanChunks = true;
+                chunkLoc.orphanChunkCount = orphan.chunkCount;
+                chunkLoc.type = SusType.CHUNK_LOAD;
+                chunkLoc.susScore = orphan.confidence;
+                chunkLoc.unraidedConfidence = orphan.confidence;
+                chunkLoc.methodsTriggered = 1;
+                susLocations.add(chunkLoc);
+            }
+        }
+
         // METHOD 9: Multi-RTP Memory — check if any location was seen before
         long now = System.currentTimeMillis();
         // Clean expired memory
@@ -755,6 +1078,7 @@ public class SusChunkFinder {
         });
 
         // Best = first NON-raided, NON-structure result
+        // MOB_INDICATOR and CHUNK_LOAD are TOP PRIORITY
         bestUnraided = null;
         for (SusLocation loc : susLocations) {
             if (loc.type != SusType.LIKELY_RAIDED && loc.type != SusType.STRUCTURE
@@ -983,15 +1307,20 @@ public class SusChunkFinder {
     public int getOldChunkCount() { return oldChunks.size(); }
     public int getRtpCount() { return rtpCount; }
     public int getMemorySize() { return rtpMemory.size(); }
+    public List<MobIndicator> getMobIndicators() { return mobIndicators; }
+    public int getMobIndicatorCount() { return mobIndicators.size(); }
+    public List<OrphanChunkCluster> getOrphanClusters() { return findOrphanChunks(); }
 
     private int typeRank(SusType type) {
         return switch (type) {
-            case UNRAIDED_BASE -> 0;
-            case HIDDEN_BASE -> 1;
-            case POSSIBLE_BASE -> 2;
-            case ENTRANCE -> 3;
-            case STRUCTURE -> 4;
-            case LIKELY_RAIDED -> 5;
+            case MOB_INDICATOR -> 0;  // Mobs = highest priority (player confirmed nearby)
+            case CHUNK_LOAD -> 0;     // Orphan chunks = underground player
+            case UNRAIDED_BASE -> 1;
+            case HIDDEN_BASE -> 2;
+            case POSSIBLE_BASE -> 3;
+            case ENTRANCE -> 4;
+            case STRUCTURE -> 5;
+            case LIKELY_RAIDED -> 6;
         };
     }
 
@@ -1013,7 +1342,15 @@ public class SusChunkFinder {
         POSSIBLE_BASE,   // Structure blocks, might be base or generated
         LIKELY_RAIDED,   // Significant terrain damage
         ENTRANCE,        // Hole or water column only
-        STRUCTURE        // Likely vanilla generated structure
+        STRUCTURE,       // Likely vanilla generated structure
+        MOB_INDICATOR,   // Pillagers/traders found = player nearby
+        CHUNK_LOAD       // Orphan loaded chunks = underground player
+    }
+
+    public enum MobType {
+        PILLAGER, WANDERING_TRADER, TRADER_LLAMA,
+        VINDICATOR, EVOKER, RAVAGER,
+        IRON_GOLEM, CAT
     }
 
     public static class ChunkResult {
@@ -1103,6 +1440,34 @@ public class SusChunkFinder {
         public int memoryHits;
         public boolean isStructure;
         public SusType type;
+        // METHOD 10: Mob indicators
+        public boolean hasMobIndicator;
+        public List<MobIndicator> nearbyMobs = new ArrayList<>();
+        // METHOD 11: Orphan chunks
+        public boolean hasOrphanChunks;
+        public int orphanChunkCount;
+    }
+
+    public static class MobIndicator {
+        public MobType type;
+        public double x, y, z;
+        public double distance;
+        public int chunkX, chunkZ;
+        public long timestamp;
+    }
+
+    public static class ChunkLoadEvent {
+        public final int cx, cz;
+        public final long timestamp;
+        public ChunkLoadEvent(int cx, int cz, long timestamp) {
+            this.cx = cx; this.cz = cz; this.timestamp = timestamp;
+        }
+    }
+
+    public static class OrphanChunkCluster {
+        public double centerX, centerZ;
+        public int chunkCount;
+        public int confidence;
     }
 
     public static class MemoryEntry {

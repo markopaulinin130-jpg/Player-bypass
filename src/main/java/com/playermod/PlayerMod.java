@@ -103,10 +103,11 @@ public class PlayerMod implements ClientModInitializer {
         // Initialize scanner
         finder.init();
 
-        // Chunk load timing
+        // Chunk load timing — feed both scanners
         ClientChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
             if (enabled) {
                 finder.onChunkLoaded(chunk.getPos().x(), chunk.getPos().z());
+                susFinder.onChunkLoaded(chunk.getPos().x(), chunk.getPos().z());
             }
         });
 
@@ -196,6 +197,7 @@ public class PlayerMod implements ClientModInitializer {
             if (clearKey.consumeClick()) {
                 finder.resetAll();
                 susFinder.resetAll();
+                susFinder.clearChunkLoads();
                 blockESP.clear();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
@@ -212,8 +214,12 @@ public class PlayerMod implements ClientModInitializer {
                 // Block ESP — auto-scans when underground or freecam
                 blockESP.tick(client);
 
-                // Sus mode: detect RTP and start chunk scan
+                // Sus mode: detect RTP and start chunk scan + mob scanning
                 if (hud.isSusMode()) {
+                    // Continuous mob scanning every 2 seconds (40 ticks)
+                    if (client.level.getGameTime() % 40 == 0) {
+                        susFinder.scanMobIndicators();
+                    }
                     double px = client.player.getX();
                     double pz = client.player.getZ();
                     double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
@@ -241,9 +247,13 @@ public class PlayerMod implements ClientModInitializer {
                         if (!susFinder.isScanning() && !susRtpPending) {
                             // Scan finished or not started yet
                             if (susFinder.isScanComplete()) {
-                                // Check if we found a good base
+                                // Also scan mobs every tick during auto-loop
+                                susFinder.scanMobIndicators();
+
+                                // Check if we found a good base OR mob indicators
                                 var best = susFinder.getBestUnraided();
-                                if (best != null && best.unraidedConfidence >= SUS_LOOP_MIN_CONFIDENCE) {
+                                if (best != null && (best.unraidedConfidence >= SUS_LOOP_MIN_CONFIDENCE
+                                    || best.hasMobIndicator || best.hasOrphanChunks)) {
                                     // FOUND BASE! Stop loop, alert player
                                     susAutoLoopFoundBase = true;
                                     susAutoLoop = false;
