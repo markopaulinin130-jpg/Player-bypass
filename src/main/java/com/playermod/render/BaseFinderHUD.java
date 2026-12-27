@@ -101,10 +101,12 @@ public class BaseFinderHUD {
 
         String msg;
         if (landing) {
-            msg = "Landing...  collecting entities";
+            msg = "Landing...  " + finder.getChunkCount() + " chunks";
         } else {
             msg = "Scanning...  " + signs + " signs";
-            if (finder.isRateMeasured()) {
+            if (!finder.isEntityIdUsable()) {
+                msg += "  density";
+            } else if (finder.isRateMeasured()) {
                 msg += "  " + (int)finder.getEntityIdsPerSecond() + " IDs/s";
             }
         }
