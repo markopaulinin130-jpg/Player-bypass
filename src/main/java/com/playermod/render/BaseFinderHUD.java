@@ -257,6 +257,14 @@ public class BaseFinderHUD {
                                    int screenW, int screenH) {
         BypassState state = finder.getBypassState();
 
+        // Show FREECAM indicator when ghost freecam is detected
+        if (finder.isFreecamActive()) {
+            String fcMsg = "\u00a7bFREECAM SCAN";
+            int fcW = font.width("FREECAM SCAN");
+            gfx.fill(screenW / 2 - fcW / 2 - 4, 2, screenW / 2 + fcW / 2 + 4, 14, 0xAA0088FF);
+            gfx.text(font, "FREECAM SCAN", screenW / 2 - fcW / 2, 4, CYAN);
+        }
+
         switch (state) {
             case SCANNING:
                 renderScanningIndicator(gfx, font, screenW);

@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v27.0 — ULTIMATE PLAYER FINDER (15 METHODS)
+ * BaseFinder v28.0 — FREECAM-AWARE PLAYER FINDER (15 METHODS)
  *
  * DETECTION:
  * 1. Entity Density — snapshot count per chunk at landing
@@ -210,6 +210,7 @@ public class BaseFinder {
     private int lastPlayerChunkX = Integer.MIN_VALUE;
     private int lastPlayerChunkZ = Integer.MIN_VALUE;
     private BlockPos lastPos = null;
+    private BlockPos lastPlayerRealPos = null; // actual player pos (not freecam)
     private long tickCount = 0;
     private int totalSigns = 0;
 
@@ -231,6 +232,61 @@ public class BaseFinder {
 
     public static BaseFinder getInstance() { return INSTANCE; }
     public void init() {}
+
+    // ==========================================
+    // FREECAM/CAMERA POSITION — scans around camera, not player
+    // Works with ghost freecam mods (Specter, etc.)
+    // When freecam is active, camera entity != player
+    // ==========================================
+
+    /**
+     * Get the position to scan around.
+     * If a freecam/spectator camera is active, uses camera position.
+     * Otherwise uses player position.
+     * This makes the mod work WITH ghost freecam — scanning underground chunks.
+     */
+    private BlockPos getScanPosition(Minecraft mc) {
+        if (mc.player == null) return BlockPos.ZERO;
+        try {
+            // Check if camera entity is different from player (= freecam active)
+            Entity cameraEntity = mc.cameraEntity;
+            if (cameraEntity != null && cameraEntity != mc.player) {
+                return cameraEntity.blockPosition();
+            }
+            // Also check gameRenderer camera for mods that use it
+            if (mc.gameRenderer != null) {
+                var camera = mc.gameRenderer.mainCamera();
+                if (camera != null) {
+                    var camPos = camera.position();
+                    BlockPos camBlock = new BlockPos((int) camPos.x, (int) camPos.y, (int) camPos.z);
+                    // If camera is far from player (>16 blocks), it's freecam
+                    double dist = Math.sqrt(mc.player.blockPosition().distSqr(camBlock));
+                    if (dist > 16.0) {
+                        return camBlock;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return mc.player.blockPosition();
+    }
+
+    private double getScanX(Minecraft mc) {
+        BlockPos p = getScanPosition(mc);
+        return p.getX();
+    }
+
+    private double getScanZ(Minecraft mc) {
+        BlockPos p = getScanPosition(mc);
+        return p.getZ();
+    }
+
+    public boolean isFreecamActive() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return false;
+        BlockPos scan = getScanPosition(mc);
+        BlockPos player = mc.player.blockPosition();
+        return Math.sqrt(scan.distSqr(player)) > 16.0;
+    }
 
     // ==========================================
     // CHUNK LOAD EVENT — from ClientChunkEvents
@@ -386,8 +442,10 @@ public class BaseFinder {
         Minecraft mc = Minecraft.getInstance();
         double distance = 0;
         if (mc.player != null) {
-            double dx = x - mc.player.getX();
-            double dz = z - mc.player.getZ();
+            // Use camera/freecam position for distance calc
+            BlockPos scanPos = getScanPosition(mc);
+            double dx = x - scanPos.getX();
+            double dz = z - scanPos.getZ();
             distance = Math.sqrt(dx * dx + dz * dz);
         }
 
@@ -605,8 +663,9 @@ public class BaseFinder {
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) { chunkTimingAnalyzed = true; return; }
-        int pcx = mc.player.blockPosition().getX() >> 4;
-        int pcz = mc.player.blockPosition().getZ() >> 4;
+        BlockPos scanPos = getScanPosition(mc);
+        int pcx = scanPos.getX() >> 4;
+        int pcz = scanPos.getZ() >> 4;
 
         // Group chunks by distance ring (Chebyshev distance from landing)
         Map<Integer, List<Long>> ringChunks = new HashMap<>();
@@ -867,8 +926,9 @@ public class BaseFinder {
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) { chunkPacketAnalyzed = true; return; }
-        int pcx = mc.player.blockPosition().getX() >> 4;
-        int pcz = mc.player.blockPosition().getZ() >> 4;
+        BlockPos scanPos = getScanPosition(mc);
+        int pcx = scanPos.getX() >> 4;
+        int pcz = scanPos.getZ() >> 4;
 
         // === SUB-SIGNAL A: Packet Size Anomaly ===
         // Group by distance ring (Chebyshev) from player
@@ -1276,12 +1336,18 @@ public class BaseFinder {
         if (mc.player == null || mc.level == null) return;
         tickCount++;
 
-        BlockPos pos = mc.player.blockPosition();
+        // Use camera/freecam position for scanning (works with ghost freecam)
+        BlockPos pos = getScanPosition(mc);
         int cx = pos.getX() >> 4;
         int cz = pos.getZ() >> 4;
 
-        // Teleport detection
-        if (lastPos != null && Math.sqrt(lastPos.distSqr(pos)) > 128) {
+        // Teleport detection — only triggers on actual RTP (player teleport), not freecam movement
+        boolean isPlayerTeleport = lastPos != null && Math.sqrt(lastPos.distSqr(pos)) > 128
+            && (!isFreecamActive() || Math.sqrt(mc.player.blockPosition().distSqr(lastPlayerRealPos != null ? lastPlayerRealPos : mc.player.blockPosition())) > 128);
+        if (lastPlayerRealPos == null || mc.player.blockPosition().distSqr(lastPlayerRealPos) > 4) {
+            lastPlayerRealPos = mc.player.blockPosition();
+        }
+        if (isPlayerTeleport) {
             resetForRtp();
             landingMode = true;
             landingStartTime = System.currentTimeMillis();
@@ -1364,6 +1430,18 @@ public class BaseFinder {
             }
         }
 
+        // FREECAM MODE: continuous scanning as camera moves through underground
+        // Rescan every 5s regardless of state — camera is constantly moving
+        if (isFreecamActive() && !landingMode && now - lastRescanTime >= 5000) {
+            lastRescanTime = now;
+            densityAnalyzed = false;
+            analyzeDensity();
+            analyzeAnimalAccumulation();
+            analyzeMobCapPressure();
+            analyzeChunkPackets();
+            checkMultiMethodFusion();
+        }
+
         // Continuous density rescan while tracking (refines pinpoint + movement detection)
         if (!landingMode && densityAnalyzed &&
             (bypassState == BypassState.BYPASS_DETECTED || bypassState == BypassState.NARROWING ||
@@ -1387,6 +1465,7 @@ public class BaseFinder {
         }
 
         if (tickCount % 100 == 0) expireFinds(cx, cz);
+        // Use scan position (camera/freecam) for bypass state
         if (tickCount % 10 == 0) updateBypassState(mc, pos);
     }
 
@@ -1488,8 +1567,8 @@ public class BaseFinder {
                     if (scanTicksElapsed >= SCAN_TIMEOUT_TICKS) {
                         bypassState = BypassState.NOTHING;
                         nothingDisplayTicks = NOTHING_DISPLAY_TICKS;
-                        // AUTO-RTP: send /rtp if enabled
-                        if (autoRtpEnabled && mc.player != null) {
+                        // AUTO-RTP: send /rtp if enabled (skip during freecam)
+                        if (autoRtpEnabled && mc.player != null && !isFreecamActive()) {
                             long now2 = System.currentTimeMillis();
                             if (now2 - lastAutoRtpTime >= AUTO_RTP_COOLDOWN_MS) {
                                 lastAutoRtpTime = now2;
