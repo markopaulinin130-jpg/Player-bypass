@@ -16,23 +16,25 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * BaseFinder v22.0 — ULTIMATE PLAYER FINDER
+ * BaseFinder v26.0 — ULTIMATE PLAYER FINDER (13 METHODS)
  *
  * DETECTION:
  * 1. Entity Density — snapshot count per chunk at landing
- * 2. Spawn Rate — track NEW spawns over 25s with rate-based analysis
+ * 2. Spawn Rate — track NEW spawns over 30s with rate-based analysis
  * 3. Combo — density + spawn rate same area = near-certain
  * 4. Entity ID Counter — Specter-style, auto-disables if patched
- * 5. Chunk Load Timing — chunks already loaded (player below) arrive FASTER after RTP
+ * 5. Chunk Load Timing — chunks already loaded arrive FASTER after RTP
  * 6. Entity Age Analysis — entities in long-loaded chunks have been alive longer
- *
- * PLAYER vs BASE:
  * 7. Movement Detection — hot zone shifts between rescans = moving player
  * 8. Entity Change Tracking — entities appearing/disappearing = active area
  * 9. Multi-RTP Memory — same area flagged across RTPs = player (10min memory)
- *
- * HUD shows PLAYER MOVING (green) when movement detected,
- * [SEEN BEFORE xN] when RTP memory matches.
+ * 10. Mob Cap Pressure — underground player uses mob cap → fewer surface mobs
+ * 11. Animal Accumulation — animals don't despawn, accumulate in loaded chunks
+ * 12. Multi-Method Fusion — 2+ independent methods on same area = instant flag
+ * 13. CHUNK PACKET ANALYSIS (NEW — UNPATCHABLE) — intercepts raw chunk data
+ *     packets and analyzes size, block entity count, and arrival timing.
+ *     Server MUST send chunk data → size/timing leaks player presence.
+ *     Three sub-signals: packet size anomaly, block entity anomaly, arrival timing.
  */
 public class BaseFinder {
 
@@ -129,6 +131,18 @@ public class BaseFinder {
     // High animal count per chunk = loaded for extended period = player below
     private final Set<Long> animalHotChunks = ConcurrentHashMap.newKeySet();
 
+    // ======= CHUNK PACKET ANALYSIS (METHOD #13 — UNPATCHABLE) =======
+    // Intercept ClientboundLevelChunkWithLightPacket and measure byte sizes.
+    // Chunks already loaded by underground player have DIFFERENT packet characteristics:
+    // - Different data size (server already has it in memory vs loading from disk)
+    // - Different block entity counts (player-modified chunks have more)
+    // - Different arrival timing (memory vs disk I/O)
+    // This is UNPATCHABLE because the server MUST send chunk data.
+    private final Map<Long, int[]> chunkPacketData = new ConcurrentHashMap<>(); // key → [dataSize, blockEntities]
+    private final Map<Long, Long> chunkPacketArrival = new ConcurrentHashMap<>(); // key → nanoTime of arrival
+    private final Set<Long> chunkPacketHotChunks = ConcurrentHashMap.newKeySet();
+    private boolean chunkPacketAnalyzed = false;
+
     // ======= MULTI-METHOD FUSION =======
     // ANY 2 different methods flagging same area = instant high confidence
     // Track which methods flagged which chunks
@@ -214,6 +228,17 @@ public class BaseFinder {
         long elapsed = System.currentTimeMillis() - rtpTimestamp;
         long key = chunkKey(cx, cz);
         chunkLoadTime.putIfAbsent(key, elapsed);
+    }
+
+    // ==========================================
+    // CHUNK PACKET EVENT — from ClientPacketListenerMixin
+    // Receives raw packet data BEFORE processing
+    // ==========================================
+
+    public void onChunkPacketReceived(int cx, int cz, int dataSize, int blockEntityCount, long arrivalNano) {
+        long key = chunkKey(cx, cz);
+        chunkPacketData.put(key, new int[]{dataSize, blockEntityCount});
+        chunkPacketArrival.put(key, arrivalNano);
     }
 
     // ==========================================
@@ -735,6 +760,194 @@ public class BaseFinder {
     }
 
     // ==========================================
+    // CHUNK PACKET ANALYSIS (METHOD #13 — UNPATCHABLE)
+    // Compare chunk packet sizes at same distance from player.
+    // Chunks already loaded by underground player have different
+    // data characteristics than fresh disk-loaded chunks.
+    //
+    // THREE sub-signals:
+    // A) Packet Size Anomaly — significantly smaller/larger than peers at same distance
+    // B) Block Entity Anomaly — more block entities = player-modified underground
+    // C) Arrival Timing — chunks in server memory arrive faster (nanosecond precision)
+    // ==========================================
+
+    private void analyzeChunkPackets() {
+        if (chunkPacketData.size() < 15) { chunkPacketAnalyzed = true; return; }
+
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) { chunkPacketAnalyzed = true; return; }
+        int pcx = mc.player.blockPosition().getX() >> 4;
+        int pcz = mc.player.blockPosition().getZ() >> 4;
+
+        // === SUB-SIGNAL A: Packet Size Anomaly ===
+        // Group by distance ring (Chebyshev) from player
+        Map<Integer, List<Long>> ringChunks = new HashMap<>();
+        for (Long key : chunkPacketData.keySet()) {
+            int cx = keyX(key);
+            int cz = keyZ(key);
+            int dist = Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz));
+            ringChunks.computeIfAbsent(dist, k -> new ArrayList<>()).add(key);
+        }
+
+        chunkPacketHotChunks.clear();
+
+        // Only run size analysis if we successfully extracted packet sizes
+        boolean hasSizeData = false;
+        for (int[] data : chunkPacketData.values()) {
+            if (data[0] > 0) { hasSizeData = true; break; }
+        }
+
+        if (hasSizeData) {
+            for (Map.Entry<Integer, List<Long>> ring : ringChunks.entrySet()) {
+                List<Long> chunks = ring.getValue();
+                if (chunks.size() < 4) continue;
+
+                // Calculate median packet size for this distance ring
+                List<Integer> sizes = new ArrayList<>();
+                for (Long key : chunks) {
+                    int[] data = chunkPacketData.get(key);
+                    if (data != null && data[0] > 0) sizes.add(data[0]);
+                }
+                if (sizes.size() < 4) continue;
+                sizes.sort(Integer::compare);
+                int median = sizes.get(sizes.size() / 2);
+                if (median < 100) continue;
+
+                // MAD (median absolute deviation) for robust outlier detection
+                List<Integer> deviations = new ArrayList<>();
+                for (int s : sizes) deviations.add(Math.abs(s - median));
+                deviations.sort(Integer::compare);
+                int mad = Math.max(1, deviations.get(deviations.size() / 2));
+
+                // Find outliers — modified Z-score > 3.5
+                for (Long key : chunks) {
+                    int[] data = chunkPacketData.get(key);
+                    if (data == null || data[0] <= 0) continue;
+                    int packetSize = data[0];
+                    double modifiedZ = Math.abs(packetSize - median) / (double) mad;
+
+                    if (modifiedZ > 3.5 && Math.abs(packetSize - median) > median * 0.15) {
+                        chunkPacketHotChunks.add(key);
+                        trackMethodHit(key, "packetsize");
+                    }
+                }
+            }
+        }
+
+        // === SUB-SIGNAL B: Block Entity Anomaly ===
+        // Calculate mean block entity count across all chunks
+        double beMean = 0;
+        int beCount = 0;
+        for (int[] data : chunkPacketData.values()) {
+            beMean += data[1]; // block entity count
+            beCount++;
+        }
+        if (beCount > 0) beMean /= beCount;
+
+        // Stddev of block entities
+        double beVar = 0;
+        for (int[] data : chunkPacketData.values()) {
+            beVar += (data[1] - beMean) * (data[1] - beMean);
+        }
+        double beStddev = beCount > 0 ? Math.sqrt(beVar / beCount) : 0;
+
+        // Find chunks with anomalously high block entity counts
+        for (Map.Entry<Long, int[]> e : chunkPacketData.entrySet()) {
+            int be = e.getValue()[1];
+            if (be >= 3 && beStddev > 0.3 && be >= beMean + 2.0 * beStddev) {
+                chunkPacketHotChunks.add(e.getKey());
+                trackMethodHit(e.getKey(), "blockentity");
+            }
+        }
+
+        // === SUB-SIGNAL C: Arrival Timing Anomaly ===
+        // Chunks in server memory (loaded by underground player) arrive FASTER
+        // than chunks loaded from disk (I/O delay). Nanosecond precision.
+        if (chunkPacketArrival.size() >= 15) {
+            // Group by distance ring and find timing outliers
+            for (Map.Entry<Integer, List<Long>> ring : ringChunks.entrySet()) {
+                List<Long> chunks = ring.getValue();
+                if (chunks.size() < 4) continue;
+
+                // Get arrival times
+                List<Long> arrivals = new ArrayList<>();
+                Map<Long, Long> chunkArrivalMap = new HashMap<>();
+                for (Long key : chunks) {
+                    Long arr = chunkPacketArrival.get(key);
+                    if (arr != null) {
+                        arrivals.add(arr);
+                        chunkArrivalMap.put(key, arr);
+                    }
+                }
+                if (arrivals.size() < 4) continue;
+
+                // Sort to find timing baseline
+                arrivals.sort(Long::compare);
+                // Use the earliest arrival as reference — later arrivals are "slow" (disk I/O)
+                long fastest = arrivals.getFirst();
+                long slowest = arrivals.getLast();
+                long range = slowest - fastest;
+
+                if (range < 1_000_000) continue; // less than 1ms difference = not meaningful
+
+                // Find clusters of fast-arriving chunks (they arrived early = in server memory)
+                // Chunks that arrive within the fastest 25% of the range
+                long fastThreshold = fastest + range / 4;
+                List<Long> fastChunks = new ArrayList<>();
+                for (Map.Entry<Long, Long> ca : chunkArrivalMap.entrySet()) {
+                    if (ca.getValue() <= fastThreshold) {
+                        fastChunks.add(ca.getKey());
+                    }
+                }
+
+                // If a cluster of 2+ fast chunks forms away from player center = player below
+                if (fastChunks.size() >= 2 && fastChunks.size() <= chunks.size() / 2) {
+                    // Check if fast chunks form a spatial cluster
+                    List<long[]> fastPoints = new ArrayList<>();
+                    for (Long key : fastChunks) {
+                        fastPoints.add(new long[]{keyX(key), keyZ(key), 0});
+                    }
+                    List<List<long[]>> clusters = findClusters(fastPoints, 3);
+                    for (List<long[]> cluster : clusters) {
+                        if (cluster.size() >= 2) {
+                            for (long[] pt : cluster) {
+                                long key = chunkKey((int) pt[0], (int) pt[1]);
+                                chunkPacketHotChunks.add(key);
+                                trackMethodHit(key, "packettiming");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Create scan records for detected chunks
+        if (!chunkPacketHotChunks.isEmpty()) {
+            List<long[]> hotList = new ArrayList<>();
+            for (Long key : chunkPacketHotChunks) {
+                int[] data = chunkPacketData.getOrDefault(key, new int[]{0, 0});
+                hotList.add(new long[]{keyX(key), keyZ(key), data[0]});
+            }
+            List<List<long[]>> clusters = findClusters(hotList, 4);
+            for (List<long[]> cluster : clusters) {
+                if (cluster.size() >= 2) { // need at least 2 anomalous chunks to flag
+                    for (long[] hc : cluster) {
+                        ScanRecord record = new ScanRecord(
+                            0, "chunkpacket", (int) hc[0] * 16 + 8, 64, (int) hc[1] * 16 + 8,
+                            (int) hc[0], (int) hc[1], hc[2], hc[2] / 1000.0, true,
+                            System.currentTimeMillis()
+                        );
+                        scanRecords.add(record);
+                        totalSigns++;
+                        updateFinds(record);
+                    }
+                }
+            }
+        }
+        chunkPacketAnalyzed = true;
+    }
+
+    // ==========================================
     // MULTI-METHOD FUSION
     // Any 2+ different methods flagging same area = instant detection
     // ==========================================
@@ -986,6 +1199,7 @@ public class BaseFinder {
             densityAnalyzed = false;
             chunkTimingAnalyzed = false;
             entityAgeAnalyzed = false;
+            chunkPacketAnalyzed = false;
             bypassState = BypassState.SCANNING;
             scanTicksElapsed = 0;
             nothingDisplayTicks = 0;
@@ -1008,8 +1222,9 @@ public class BaseFinder {
             analyzeDensity();
             analyzeChunkTiming();
             analyzeEntityAge();
-            analyzeAnimalAccumulation();  // NEW: animal accumulation
-            analyzeMobCapPressure();      // NEW: mob cap pressure
+            analyzeAnimalAccumulation();
+            analyzeMobCapPressure();
+            analyzeChunkPackets();        // METHOD #13: chunk packet analysis
             landingMode = false;
             // Take spawn rate snapshot — track NEW entities from this point
             landingSnapshotTaken = true;
@@ -1073,6 +1288,7 @@ public class BaseFinder {
                 analyzeDensity();
                 analyzeAnimalAccumulation();
                 analyzeMobCapPressure();
+                analyzeChunkPackets(); // re-analyze packets on rescan
                 checkMultiMethodFusion();
                 // Check if hot zone shifted (= player moving)
                 detectHotZoneShift();
@@ -1296,6 +1512,17 @@ public class BaseFinder {
                     }
                 }
         }
+        // CHUNK PACKET ANALYSIS: anomalous packets near find = underground player modifying chunks
+        if (!chunkPacketHotChunks.isEmpty()) {
+            for (int dx = -4; dx <= 4; dx++)
+                for (int dz = -4; dz <= 4; dz++) {
+                    long nk = chunkKey(find.centerChunkX + dx, find.centerChunkZ + dz);
+                    if (chunkPacketHotChunks.contains(nk)) {
+                        conf += 18; // chunk packet anomaly = strong signal
+                        dx = 99; break;
+                    }
+                }
+        }
         // MULTI-METHOD FUSION: 2+ independent methods flagged same area = very high confidence
         int fusionHits = 0;
         for (int dx = -2; dx <= 2; dx++)
@@ -1318,12 +1545,13 @@ public class BaseFinder {
         chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
         densityHotChunks.clear(); spawnRateHotChunks.clear();
         chunkLoadTime.clear(); chunkTimingHotChunks.clear(); chunkEntityAges.clear(); entityAgeHotChunks.clear();
+        chunkPacketData.clear(); chunkPacketArrival.clear(); chunkPacketHotChunks.clear();
         prevScanCounts.clear();
         seenEntityIds.clear(); scanRecords.clear(); finds.clear();
         synchronized (clueQueue) { clueQueue.clear(); }
         rateHistory.clear(); rtpMemory.clear();
         landingMode = false; densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
-        chunkTimingAnalyzed = false; entityAgeAnalyzed = false; rtpTimestamp = 0;
+        chunkTimingAnalyzed = false; entityAgeAnalyzed = false; chunkPacketAnalyzed = false; rtpTimestamp = 0;
         landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         entityIdCounter = 0; entityIdsPerSecond = 0; rateMeasured = false; idDecreaseCount = 0;
         lastPlayerChunkX = Integer.MIN_VALUE; lastPlayerChunkZ = Integer.MIN_VALUE;
@@ -1344,10 +1572,11 @@ public class BaseFinder {
         chunkSpawnAfterLanding.clear(); chunkSpawnTimestamps.clear();
         densityHotChunks.clear(); spawnRateHotChunks.clear();
         chunkLoadTime.clear(); chunkTimingHotChunks.clear(); chunkEntityAges.clear(); entityAgeHotChunks.clear();
+        chunkPacketData.clear(); chunkPacketArrival.clear(); chunkPacketHotChunks.clear();
         mobDesertChunks.clear(); animalHotChunks.clear(); chunkMethodHits.clear();
         prevScanCounts.clear();
         densityAnalyzed = false; densityMean = 0; densityStdDev = 0;
-        chunkTimingAnalyzed = false; entityAgeAnalyzed = false;
+        chunkTimingAnalyzed = false; entityAgeAnalyzed = false; chunkPacketAnalyzed = false;
         landingSnapshotTaken = false; spawnRateAnalyzed = false; spawnRatePassCount = 0;
         totalSigns = 0;
         bypassCentroidX = 0; bypassCentroidZ = 0; bypassSpreadRadius = 999;
@@ -1420,12 +1649,15 @@ public class BaseFinder {
     public boolean hasComboDetection() { return !densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty(); }
     public boolean hasChunkTimingHit() { return !chunkTimingHotChunks.isEmpty(); }
     public boolean hasEntityAgeHit() { return !entityAgeHotChunks.isEmpty(); }
+    public boolean hasChunkPacketHit() { return !chunkPacketHotChunks.isEmpty(); }
+    public int getChunkPacketHotCount() { return chunkPacketHotChunks.size(); }
     public int getMethodsTriggered() {
         int count = 0;
         if (!densityHotChunks.isEmpty()) count++;
         if (!spawnRateHotChunks.isEmpty()) count++;
         if (!chunkTimingHotChunks.isEmpty()) count++;
         if (!entityAgeHotChunks.isEmpty()) count++;
+        if (!chunkPacketHotChunks.isEmpty()) count++;
         if (rtpMemoryMatch) count++;
         return count;
     }

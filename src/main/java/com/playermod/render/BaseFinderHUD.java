@@ -10,7 +10,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v24.0 — Dual mode: Player Bypass + SusChunk Finder
+ * BaseFinderHUD v26.0 — Dual mode: Player Bypass + SusChunk Finder
  *
  * M key toggles between PLAYER mode and SUSCHUNK mode.
  * SUSCHUNK mode shows:
@@ -384,6 +384,7 @@ public class BaseFinderHUD {
         String extra = "";
         if (finder.isRtpMemoryMatch()) extra = " [SEEN x" + (finder.getRtpMemoryMatchCount() + 1) + "]";
         if (finder.hasChunkTimingHit()) extra += " \u26a1FAST";
+        if (finder.hasChunkPacketHit()) extra += " \u25a3PKT" + finder.getChunkPacketHotCount();
         if (finder.getMobDesertCount() > 0) extra += " \u25cb" + finder.getMobDesertCount() + "empty";
         if (finder.getAnimalHotCount() > 0) extra += " \u2764" + finder.getAnimalHotCount() + "anim";
         if (finder.getMethodFusionCount() > 0) extra += " \u2605MULTI";
