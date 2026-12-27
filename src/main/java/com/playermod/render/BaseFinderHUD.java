@@ -2,6 +2,7 @@ package com.playermod.render;
 
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BaseFinder.BypassState;
+import com.playermod.scanner.BlockESP;
 import com.playermod.scanner.SusChunkFinder;
 import com.playermod.scanner.SusChunkFinder.SusLocation;
 import com.playermod.scanner.SusChunkFinder.SusType;
@@ -10,7 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v26.0 — Dual mode: Player Bypass + SusChunk Finder
+ * BaseFinderHUD v29.0 — Dual mode: Player Bypass + SusChunk Finder + Block ESP + Beams
  *
  * M key toggles between PLAYER mode and SUSCHUNK mode.
  * SUSCHUNK mode shows:
@@ -38,6 +39,7 @@ public class BaseFinderHUD {
 
     private final BaseFinder finder = BaseFinder.getInstance();
     private final SusChunkFinder susFinder = SusChunkFinder.getInstance();
+    private final BlockESP blockESP = BlockESP.getInstance();
     private long frameCount = 0;
 
     // Mode toggle
@@ -79,6 +81,11 @@ public class BaseFinderHUD {
         int mw = font.width(mode);
         gfx.fill(screenW - mw - 8, 2, screenW - 2, 14, BG);
         gfx.text(font, mode, screenW - mw - 5, 4, modeColor);
+
+        // Block ESP rendering (always, when active)
+        if (blockESP.isActive()) {
+            renderBlockESP(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch, screenW, screenH);
+        }
 
         // RTP timer — bottom left
         int rtpSecs = finder.getRtpElapsedSecs();
@@ -589,6 +596,100 @@ public class BaseFinderHUD {
     }
 
     // ===== PROJECTED LABEL + BEAM =====
+    // ===== BLOCK ESP — Beams + Labels for valuable blocks =====
+    private void renderBlockESP(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                 Minecraft mc, Camera camera,
+                                 double camX, double camY, double camZ,
+                                 float yaw, float pitch,
+                                 int screenW, int screenH) {
+
+        var clusters = blockESP.getClusters();
+        if (clusters.isEmpty()) return;
+
+        // ESP counter — top right below mode
+        String espLabel = "\u2726ESP " + blockESP.getTotalFound();
+        int ew = font.width(espLabel);
+        gfx.fill(screenW - ew - 8, 16, screenW - 2, 28, BG);
+        gfx.text(font, espLabel, screenW - ew - 5, 18, PURPLE);
+
+        // Render each cluster as a beam + label
+        int rendered = 0;
+        for (BlockESP.BlockCluster cluster : clusters) {
+            if (rendered >= 20) break; // max 20 visible
+
+            double dx = cluster.centerX - camX;
+            double dy = cluster.centerY - camY;
+            double dz = cluster.centerZ - camZ;
+
+            double yawRad = Math.toRadians(yaw);
+            double pitchRad = Math.toRadians(pitch);
+
+            double rotX = dx * Math.cos(-yawRad) - dz * Math.sin(-yawRad);
+            double rotZ = dx * Math.sin(-yawRad) + dz * Math.cos(-yawRad);
+            double rotY = dy;
+
+            double viewZ = rotZ * Math.cos(-pitchRad) - rotY * Math.sin(-pitchRad);
+            double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
+            double viewX = rotX;
+
+            if (viewZ <= 0) continue; // behind camera
+
+            double fov = mc.options.fov().get();
+            double aspect = (double) screenW / screenH;
+            double tanHalfFov = Math.tan(Math.toRadians(fov / 2.0));
+
+            double ndcX = viewX / (viewZ * tanHalfFov * aspect);
+            double ndcY = viewY / (viewZ * tanHalfFov);
+
+            int sx = (int) ((1.0 - ndcX) * screenW / 2.0);
+            int sy = (int) ((1.0 - ndcY) * screenH / 2.0);
+
+            if (sx < -100 || sx > screenW + 100 || sy < -100 || sy > screenH + 100) continue;
+
+            sx = Math.max(10, Math.min(sx, screenW - 10));
+            sy = Math.max(20, Math.min(sy, screenH - 40));
+
+            int color = cluster.primaryColor;
+            double dist3d = cluster.distanceTo(camX, camY, camZ);
+
+            // === VERTICAL BEAM — yellow/colored column from top to bottom ===
+            double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.06 + cluster.centerX * 0.1);
+            int beamAlpha;
+            int beamWidth;
+
+            // Bigger beam for shulkers/spawners/beacons
+            boolean highValue = cluster.blockCounts.containsKey(BlockESP.BlockType.SHULKER)
+                             || cluster.blockCounts.containsKey(BlockESP.BlockType.BEACON)
+                             || cluster.blockCounts.containsKey(BlockESP.BlockType.SPAWNER);
+
+            if (highValue) {
+                beamAlpha = (int)(180 * pulse);
+                beamWidth = dist3d < 32 ? 4 : dist3d < 64 ? 3 : 2;
+            } else {
+                beamAlpha = (int)(120 * pulse);
+                beamWidth = dist3d < 32 ? 3 : dist3d < 64 ? 2 : 1;
+            }
+
+            int beamColor = (beamAlpha << 24) | (color & 0x00FFFFFF);
+            gfx.fill(sx - beamWidth, 0, sx + beamWidth, screenH, beamColor);
+
+            // === LABEL — block type + count + distance ===
+            String line1 = cluster.getLabel();
+            String line2 = (int) dist3d + "m";
+            if (cluster.totalBlocks > 1) line2 += "  x" + cluster.totalBlocks;
+
+            int w1 = font.width(line1);
+            int w2 = font.width(line2);
+            int maxW = Math.max(w1, w2);
+
+            gfx.fill(sx - maxW / 2 - 4, sy - 3, sx + maxW / 2 + 4, sy + 23, BG);
+            gfx.text(font, line1, sx - w1 / 2, sy, color);
+            gfx.text(font, line2, sx - w2 / 2, sy + 11, GRAY);
+
+            rendered++;
+        }
+    }
+
     private void renderProjectedLabel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
                                        Minecraft mc, Camera camera,
                                        double camX, double camY, double camZ,

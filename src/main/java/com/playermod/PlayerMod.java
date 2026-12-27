@@ -1,6 +1,7 @@
 package com.playermod;
 
 import com.playermod.scanner.BaseFinder;
+import com.playermod.scanner.BlockESP;
 import com.playermod.scanner.SusChunkFinder;
 import com.playermod.render.BaseFinderHUD;
 
@@ -39,6 +40,7 @@ public class PlayerMod implements ClientModInitializer {
 
     private static final BaseFinder finder = BaseFinder.getInstance();
     private static final SusChunkFinder susFinder = SusChunkFinder.getInstance();
+    private static final BlockESP blockESP = BlockESP.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
     private static final KeyMapping.Category PLAYERMOD_CATEGORY =
@@ -154,6 +156,7 @@ public class PlayerMod implements ClientModInitializer {
             if (clearKey.consumeClick()) {
                 finder.resetAll();
                 susFinder.resetAll();
+                blockESP.clear();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
                         Component.literal("\u00a7d[PlayerMod] \u00a7fCleared all data")
@@ -165,6 +168,9 @@ public class PlayerMod implements ClientModInitializer {
             if (enabled && client.level != null && client.player != null) {
                 // Always tick player finder (for RTP detection)
                 finder.tick(client);
+
+                // Block ESP — auto-scans when underground or freecam
+                blockESP.tick(client);
 
                 // Sus mode: detect RTP and start chunk scan
                 if (hud.isSusMode()) {
