@@ -686,11 +686,19 @@ public class SusChunkFinder {
         avgInhabitedTime = inhabitedCount > 0 ? (double) totalInhabited / inhabitedCount : 0;
         ChunkResult.avgInhabitedGlobal = avgInhabitedTime;
 
-        // Find sus chunks
+        // Find sus chunks — STRICT: only chunks with real evidence
         List<ChunkResult> susChunks = new ArrayList<>();
         for (ChunkResult r : chunkResults.values()) {
-            if (r.totalSusScore > 0 || r.inhabitedTime > avgInhabitedTime * 3
-                || r.blockLightLeaks > 0 || r.belowZeroNonEmpty > 4) {
+            // Need REAL evidence: player blocks, significant inhabited time, or strong light leaks
+            boolean hasPlayerBlocks = r.playerOnlyBlocks >= 1;
+            boolean hasHighInhabited = r.inhabitedTime > 0 && avgInhabitedTime > 0
+                && r.inhabitedTime > avgInhabitedTime * 8;
+            boolean hasStrongLightLeak = r.blockLightLeaks >= 3;
+            boolean hasManyBelowZero = r.belowZeroNonEmpty > 8;
+            boolean hasShulker = r.shulkerCount > 0;
+
+            if (hasPlayerBlocks || hasHighInhabited || hasStrongLightLeak
+                || hasManyBelowZero || hasShulker) {
                 susChunks.add(r);
             }
         }
@@ -893,16 +901,18 @@ public class SusChunkFinder {
         raidPenalty += damagedChunks * 15;
 
         // Cobblestone debris on surface = miners left mess
-        if (totalDebris >= 3) raidPenalty += 30;
-        else if (totalDebris >= 1) raidPenalty += 15;
+        // Need a LOT — a few cobble is normal near villages/structures
+        if (totalDebris >= 10) raidPenalty += 30;
+        else if (totalDebris >= 5) raidPenalty += 15;
 
         // Obsidian = lava cast grief (100% raided)
         if (totalObsidian >= 3) raidPenalty += 60;
         else if (totalObsidian >= 1) raidPenalty += 25;
 
         // Exposed stone/deepslate on surface = terrain ripped open
-        if (totalExposedStone >= 5) raidPenalty += 25;
-        else if (totalExposedStone >= 2) raidPenalty += 10;
+        // BUT mountains naturally have stone on surface, so need high count
+        if (totalExposedStone >= 15) raidPenalty += 25;
+        else if (totalExposedStone >= 8) raidPenalty += 10;
 
         // Grief blocks (netherrack, end stone, fire) = 100% grief
         if (totalGrief >= 2) raidPenalty += 50;
@@ -918,8 +928,8 @@ public class SusChunkFinder {
         if (maxRoughness > 12 && anyLargeDamage) raidPenalty += 20;
         if (maxRoughness > 8 && totalDebris > 0) raidPenalty += 10;
 
-        // Many old chunks around = well-known area, likely visited by raiders
-        if (oldChunkCount >= 5) raidPenalty += 15;
+        // Many old chunks around — only penalize if other raid signs exist
+        if (oldChunkCount >= 5 && (totalDebris > 0 || totalObsidian > 0 || totalGrief > 0)) raidPenalty += 15;
 
         // Too many player blocks spread around = looted/broken base
         if (totalPlayerOnly > 30 && anyLargeDamage) raidPenalty += 20;
@@ -943,10 +953,10 @@ public class SusChunkFinder {
         loc.unraidedConfidence = Math.max(1, Math.min(99, (int)(score - raidPenalty)));
         loc.methodsTriggered = methodsTriggered;
 
-        if (score < 5) return null; // Too weak
+        if (score < 15) return null; // Too weak — need real evidence
 
-        // STRICT classification — threshold 30 not 60
-        if (loc.raidProbability >= 30) {
+        // Classification — threshold 50 to avoid false raid flags
+        if (loc.raidProbability >= 50) {
             loc.type = SusType.LIKELY_RAIDED;
         } else if (anyStructure && totalPlayerOnly == 0) {
             loc.type = SusType.STRUCTURE;
@@ -1061,14 +1071,19 @@ public class SusChunkFinder {
         public ChunkResult(int cx, int cz) { this.cx = cx; this.cz = cz; }
 
         public void calculate() {
-            totalSusScore = playerOnlyBlocks * 3 + structureOrPlayerBlocks
-                + shulkerCount * 10 + (hasBed ? 5 : 0) + (hasWaterColumn ? 3 : 0)
-                + (hasSmallHole ? 2 : 0) + (blockLightLeaks * 5)
-                + (belowZeroNonEmpty > 4 ? 10 : 0);
-            if (inhabitedTime > 0 && avgInhabitedGlobal > 0 && inhabitedTime > avgInhabitedGlobal * 3) {
+            // Only count REAL player-only blocks, not structure-or-player
+            totalSusScore = playerOnlyBlocks * 4 + shulkerCount * 15
+                + (hasBed ? 8 : 0)
+                + (blockLightLeaks >= 3 ? blockLightLeaks * 5 : 0)
+                + (belowZeroNonEmpty > 8 ? 15 : 0);
+            // structureOrPlayerBlocks only count if we also have playerOnly
+            if (playerOnlyBlocks > 0) {
+                totalSusScore += structureOrPlayerBlocks;
+            }
+            if (inhabitedTime > 0 && avgInhabitedGlobal > 0 && inhabitedTime > avgInhabitedGlobal * 8) {
                 totalSusScore += 15;
             }
-            if (isLikelyStructure) totalSusScore = (int)(totalSusScore * 0.5);
+            if (isLikelyStructure) totalSusScore = (int)(totalSusScore * 0.3);
             if (hasLargeDamage) totalSusScore = Math.max(1, totalSusScore);
         }
 
