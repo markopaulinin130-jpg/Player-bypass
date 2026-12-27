@@ -130,11 +130,12 @@ public class BaseFinderHUD {
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
         int cluster = finder.getClusterSize();
 
-        // v19.5: Player-only mode — only triggers on live player
-        String label1 = "PLAYER " + conf + "%";
+        // v19.8: Show PLAYER (render bubble) or BASE (entity detection)
+        boolean isPlayer = finder.hasRenderBubbleDetected();
+        String label1 = isPlayer ? "PLAYER " + conf + "%" : "BASE " + conf + "%";
         String label2 = dist + "m";
         if (cluster > 1) label2 += "  [" + cluster + "]";
-        label2 += "  \u279c TRACKING";
+        label2 += isPlayer ? "  \u279c TRACKING" : "  \u279c DIG DOWN";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
@@ -158,8 +159,9 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        // v19.5: Player-only
-        String label1 = "PLAYER " + conf + "%";
+        // v19.8: PLAYER or BASE
+        boolean isPlayer = finder.hasRenderBubbleDetected();
+        String label1 = isPlayer ? "PLAYER " + conf + "%" : "BASE " + conf + "%";
         String label2 = dist + "m  narrowing";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -185,8 +187,9 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        // v19.6: Render bubble = real player confirmed
-        String label1 = "PLAYER " + conf + "%";
+        // v19.8: PLAYER or BASE on pinpoint
+        boolean isPlayer = finder.hasRenderBubbleDetected();
+        String label1 = isPlayer ? "PLAYER " + conf + "%" : "BASE " + conf + "%";
         String label2 = dist + "m  \u279c DIG DOWN";
         if (finder.isCentroidLocked()) label2 += "  \u25c9"; // locked indicator
 

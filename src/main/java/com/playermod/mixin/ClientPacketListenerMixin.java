@@ -53,6 +53,31 @@ public class ClientPacketListenerMixin {
         } catch (Exception ignored) {}
     }
 
+    // === v19.8: ENTITY PACKET INTERCEPTION ===
+    // Anti-ESP blocks BLOCKS below y=0 but may NOT block ENTITIES.
+    // Bases have armor stands, item frames, villagers, animals, minecarts.
+    // If we see ANY entity below y=0, something is there.
+    @Inject(method = "handleAddEntity", at = @At("TAIL"), require = 0)
+    private void playermod$onAddEntity(ClientboundAddEntityPacket packet, CallbackInfo ci) {
+        if (!PlayerMod.enabled) return;
+        try {
+            double y = getDoubleField(packet, "y");
+            if (y < 0) {
+                double x = getDoubleField(packet, "x");
+                double z = getDoubleField(packet, "z");
+                String type = "";
+                try {
+                    // Try to get entity type name
+                    Object entityType = packet.getType();
+                    if (entityType != null) {
+                        type = entityType.toString();
+                    }
+                } catch (Exception ignored) {}
+                BaseFinder.getInstance().onEntityBelowY0(x, y, z, type);
+            }
+        } catch (Exception ignored) {}
+    }
+
     // === v19.4: CHUNK LOAD TRACKING ===
     @Inject(method = "handleLevelChunkWithLight", at = @At("TAIL"), require = 0)
     private void playermod$onChunkLoad(ClientboundLevelChunkWithLightPacket packet, CallbackInfo ci) {
@@ -75,6 +100,24 @@ public class ClientPacketListenerMixin {
             int cz = getIntField(packet, "z", "chunkZ");
             BaseFinder.getInstance().onLightUpdatePacket(cx, cz);
         } catch (Exception ignored) {}
+    }
+
+    private static double getDoubleField(Object obj, String name) throws Exception {
+        try {
+            java.lang.reflect.Field f = obj.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            return f.getDouble(obj);
+        } catch (NoSuchFieldException ignored) {}
+        try {
+            String getter = "get" + Character.toUpperCase(name.charAt(0)) + name.substring(1);
+            java.lang.reflect.Method m = obj.getClass().getDeclaredMethod(getter);
+            return (double) m.invoke(obj);
+        } catch (NoSuchMethodException ignored) {}
+        try {
+            java.lang.reflect.Method m = obj.getClass().getDeclaredMethod(name);
+            return (double) m.invoke(obj);
+        } catch (NoSuchMethodException ignored) {}
+        throw new RuntimeException("No double field: " + name);
     }
 
     // MC 26.3 packet field names may vary — try multiple names via reflection

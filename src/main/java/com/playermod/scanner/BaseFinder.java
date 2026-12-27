@@ -842,7 +842,48 @@ public class BaseFinder {
     }
 
     public boolean isSoundPlayerDetected() { return soundPlayerDetected; }
+
+    /** Returns true if render bubble was detected in current cluster */
+    public boolean hasRenderBubbleDetected() {
+        // Check if any chunk in current detection has render bubble hits
+        for (Map.Entry<Long, Integer> entry : renderBubbleHits.entrySet()) {
+            if (entry.getValue() >= 1) return true;
+        }
+        return false;
+    }
     public double getSoundPlayerY() { return soundPlayerY; }
+
+    // ==========================================
+    // ENTITY BELOW Y=0 — BASE/STASH DETECTION
+    // ==========================================
+    // Anti-ESP hides BLOCKS below y=0 but may not hide ENTITIES.
+    // If we see entities below y=0, something is there.
+    private final Map<Long, Integer> entityHitsBelow = new ConcurrentHashMap<>();
+
+    public void onEntityBelowY0(double x, double y, double z, String type) {
+        int chunkX = ((int) x) >> 4;
+        int chunkZ = ((int) z) >> 4;
+        long key = chunkKey(chunkX, chunkZ);
+
+        if (StealthMode.isNearSpawn(chunkX, chunkZ)) return;
+
+        // Skip player entities — we want bases/stashes, not player detection here
+        String lower = type.toLowerCase();
+        if (lower.contains("player")) return;
+
+        entityHitsBelow.merge(key, 1, Integer::sum);
+
+        // Also add to signal strength
+        playerBlockUpdates.merge(key, 5, Integer::sum);
+
+        // Add to recent updates for centroid
+        recentUpdates.add(new TimedUpdate((int) x, (int) z, System.currentTimeMillis()));
+    }
+
+    public boolean hasEntityBelow(long chunkKey) {
+        Integer hits = entityHitsBelow.get(chunkKey);
+        return hits != null && hits >= 1;
+    }
 
     // ==========================================
     // LIGHT UPDATE PACKET
@@ -1197,14 +1238,24 @@ public class BaseFinder {
             }
         }
 
-        // v19.7: RENDER BUBBLE ONLY — separate counter, no false positives
+        // v19.8: Check for entities below y=0 too (bases/stashes)
+        boolean hasEntitySignal = false;
+        for (Long clKey : bestCluster) {
+            if (hasEntityBelow(clKey)) {
+                hasEntitySignal = true;
+                break;
+            }
+        }
+
+        // Render bubble = PLAYER, entity = BASE/STASH
         boolean isLivePlayer = hasRenderBubble;
+        boolean isBase = hasEntitySignal && !hasRenderBubble;
 
         switch (bypassState) {
             case SCANNING:
                 scanTicksElapsed++;
-                // v19.7: Render bubble alone = player. No other requirements.
-                if (isLivePlayer) {
+                // v19.8: Render bubble = player, entity = base/stash
+                if (isLivePlayer || isBase) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     bypassCentroidX = weightedX / totalWeight;
                     bypassCentroidZ = weightedZ / totalWeight;
@@ -1309,8 +1360,8 @@ public class BaseFinder {
                 break;
 
             case NOTHING:
-                // v19.7: re-detect on render bubble
-                if (isLivePlayer) {
+                // v19.8: re-detect on render bubble or entity
+                if (isLivePlayer || isBase) {
                     bypassState = BypassState.BYPASS_DETECTED;
                     centroidLocked = false;
                     if (totalWeight > 0) {
@@ -1905,6 +1956,7 @@ public class BaseFinder {
         blockUpdates.clear();
         playerBlockUpdates.clear();
         renderBubbleHits.clear();
+        entityHitsBelow.clear();
         topResults.clear();
         spawnerPositions.clear();
         spawnersByChunk.clear();
@@ -1953,6 +2005,7 @@ public class BaseFinder {
         blockUpdates.clear();
         playerBlockUpdates.clear();
         renderBubbleHits.clear();
+        entityHitsBelow.clear();
         topResults.clear();
         spawnerPositions.clear();
         spawnersByChunk.clear();
