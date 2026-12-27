@@ -7,15 +7,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v19.0 — LOCKED PINPOINT + STABLE DISPLAY.
+ * BaseFinderHUD v20.0 — Specter-style entity ID detection display.
  *
- * v19 improvements:
- * - LOCKED centroid: pinpoint stays in place, no drifting
- * - STABLE confidence: EMA smoothing, no jumping numbers
- * - Travel chamber filter shown in HUD
- * - Cleaner labels
- *
- * NO corner HUD, NO status bars, NO screen-edge arrows.
+ * Shows:
+ * - Scanning status with entity counter + rate
+ * - Detection with sign count and age
+ * - Direction arrows to find location
+ * - Pinpoint with DIG DOWN
  */
 public class BaseFinderHUD {
 
@@ -98,10 +96,19 @@ public class BaseFinderHUD {
 
     // ===== SCANNING =====
     private void renderScanningIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
-        int scanned = finder.getTotalScanned();
-        int mem = finder.getMemorySize();
-        String msg = "Scanning...  " + scanned + " chunks";
-        if (mem > 0) msg += "  +" + mem + " memory";
+        int signs = finder.getTotalSigns();
+        boolean landing = finder.isLandingMode();
+
+        String msg;
+        if (landing) {
+            msg = "Landing...  collecting entities";
+        } else {
+            msg = "Scanning...  " + signs + " signs";
+            if (finder.isRateMeasured()) {
+                msg += "  " + (int)finder.getEntityIdsPerSecond() + " IDs/s";
+            }
+        }
+
         int w = font.width(msg);
         int x = screenW / 2 - w / 2;
         gfx.fill(x - 4, 20, x + w + 4, 34, BG);
@@ -110,7 +117,7 @@ public class BaseFinderHUD {
 
     // ===== NOTHING =====
     private void renderNothingIndicator(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font, int screenW) {
-        String msg = "No signal \u2014 RTP";
+        String msg = "No old entities \u2014 RTP";
         int w = font.width(msg);
         int x = screenW / 2 - w / 2;
         gfx.fill(x - 4, 20, x + w + 4, 34, BG);
@@ -128,14 +135,23 @@ public class BaseFinderHUD {
         double targetZ = finder.getBypassCentroidZ();
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
-        int cluster = finder.getClusterSize();
 
-        // v19.8: Show PLAYER (render bubble) or BASE (entity detection)
-        boolean isPlayer = finder.hasRenderBubbleDetected();
-        String label1 = isPlayer ? "PLAYER " + conf + "%" : "BASE " + conf + "%";
-        String label2 = dist + "m";
-        if (cluster > 1) label2 += "  [" + cluster + "]";
-        label2 += isPlayer ? "  \u279c TRACKING" : "  \u279c DIG DOWN";
+        // Get best find info
+        String ageStr = "";
+        int signCount = 0;
+        for (BaseFinder.FindRecord find : finder.getFinds()) {
+            if (find.signCount > signCount) {
+                signCount = find.signCount;
+                if (find.maxAgeSeconds > 60) {
+                    ageStr = "  " + (int)(find.maxAgeSeconds / 60) + "min old";
+                } else {
+                    ageStr = "  " + (int)find.maxAgeSeconds + "s old";
+                }
+            }
+        }
+
+        String label1 = "PLAYER " + conf + "%";
+        String label2 = dist + "m  " + signCount + " signs" + ageStr;
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
@@ -159,9 +175,7 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        // v19.8: PLAYER or BASE
-        boolean isPlayer = finder.hasRenderBubbleDetected();
-        String label1 = isPlayer ? "PLAYER " + conf + "%" : "BASE " + conf + "%";
+        String label1 = "PLAYER " + conf + "%";
         String label2 = dist + "m  narrowing";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -187,11 +201,9 @@ public class BaseFinderHUD {
         int conf = finder.getBypassConfidence();
         int dist = (int) finder.getDistanceTo(playerX, playerZ);
 
-        // v19.8: PLAYER or BASE on pinpoint
-        boolean isPlayer = finder.hasRenderBubbleDetected();
-        String label1 = isPlayer ? "PLAYER " + conf + "%" : "BASE " + conf + "%";
+        String label1 = "PLAYER " + conf + "%";
         String label2 = dist + "m  \u279c DIG DOWN";
-        if (finder.isCentroidLocked()) label2 += "  \u25c9"; // locked indicator
+        if (finder.isCentroidLocked()) label2 += "  \u25c9";
 
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             targetX, 64, targetZ, screenW, screenH,
@@ -223,60 +235,42 @@ public class BaseFinderHUD {
         while (relativeAngle > 180) relativeAngle -= 360;
         while (relativeAngle < -180) relativeAngle += 360;
 
-        // Animation phase
-        double animPhase = (frameCount % 40) / 40.0; // 0-1 cycle every 2 seconds
+        double animPhase = (frameCount % 40) / 40.0;
 
-        // Floor area: above hotbar
         int floorY = screenH - 52;
         int centerX = screenW / 2;
 
         if (Math.abs(relativeAngle) <= 100) {
-            // Target is roughly in front
-
             double screenOffset = (relativeAngle / 90.0) * (screenW / 3.0);
             int arrowX = centerX + (int) screenOffset;
             arrowX = Math.max(30, Math.min(arrowX, screenW - 30));
 
-            // Draw TRAIL of 5 chevrons, animated moving forward
             for (int i = 0; i < 5; i++) {
                 double t = (i + animPhase) / 5.0;
                 int chevY = floorY - (int)(t * 28);
-
-                // Fade based on position (front = bright, back = dim)
                 double fade = 1.0 - (i * 0.18);
                 int alpha = (int)(200 * fade);
                 if (alpha < 40) alpha = 40;
                 int chevColor = (alpha << 24) | (color & 0x00FFFFFF);
-
-                // Size decreases toward front (perspective)
                 int halfW = 8 - i;
                 if (halfW < 3) halfW = 3;
 
-                // Draw V-shaped chevron
-                // Left arm
                 gfx.fill(arrowX - halfW, chevY + 3, arrowX - 1, chevY + 5, chevColor);
-                // Right arm
                 gfx.fill(arrowX + 1, chevY + 3, arrowX + halfW, chevY + 5, chevColor);
-                // Point (tip of V)
                 gfx.fill(arrowX - 1, chevY, arrowX + 1, chevY + 3, chevColor);
             }
 
-            // Distance marker
             var font = mc.font;
             String distTxt = (int) dist + "m";
             int tw = font.width(distTxt);
-            int distAlpha = 0xCC;
-            gfx.text(font, distTxt, arrowX - tw / 2, floorY + 4, (distAlpha << 24) | (color & 0x00FFFFFF));
+            gfx.text(font, distTxt, arrowX - tw / 2, floorY + 4, (0xCC << 24) | (color & 0x00FFFFFF));
 
         } else {
-            // Target is behind — show TURN indicator
             var font = mc.font;
             String turnMsg;
             if (relativeAngle > 0) {
-                // Turn left
                 turnMsg = "\u00ab\u00ab TURN LEFT  " + (int) dist + "m";
             } else {
-                // Turn right
                 turnMsg = "TURN RIGHT \u00bb\u00bb  " + (int) dist + "m";
             }
             int tw = font.width(turnMsg);
@@ -325,20 +319,17 @@ public class BaseFinderHUD {
                 sx = Math.max(10, Math.min(sx, screenW - 10));
                 sy = Math.max(20, Math.min(sy, screenH - 40));
 
-                // Pulsing beam
                 double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.07);
                 int beamAlpha = (int)(((beamColor >> 24) & 0xFF) * pulse);
                 int pulsedBeam = (beamAlpha << 24) | (beamColor & 0x00FFFFFF);
 
-                // Beam width based on distance (closer = wider)
-                double dist = finder.getDistanceTo(
+                double bDist = finder.getDistanceTo(
                     mc.player != null ? mc.player.getX() : camX,
                     mc.player != null ? mc.player.getZ() : camZ);
-                int beamW = dist < 32 ? 3 : dist < 64 ? 2 : 1;
+                int beamW = bDist < 32 ? 3 : bDist < 64 ? 2 : 1;
 
                 gfx.fill(sx - beamW, 0, sx + beamW, screenH, pulsedBeam);
 
-                // Label
                 int w1 = font.width(line1);
                 int w2 = font.width(line2);
                 int maxW = Math.max(w1, w2);

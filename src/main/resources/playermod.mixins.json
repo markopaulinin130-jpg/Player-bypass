@@ -5,6 +5,7 @@
   "client": [
     "ChannelMixin",
     "ClientBrandMixin",
+    "ClientLevelMixin",
     "ClientPacketListenerMixin",
     "ComponentMixin",
     "KeybindMixin",
