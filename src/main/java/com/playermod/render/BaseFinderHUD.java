@@ -144,6 +144,10 @@ public class BaseFinderHUD {
                         typeLabel = "UNRAIDED";
                         labelColor = GREEN;
                         break;
+                    case HIDDEN_BASE:
+                        typeLabel = "HIDDEN";
+                        labelColor = PURPLE;
+                        break;
                     case POSSIBLE_BASE:
                         typeLabel = "BASE?";
                         labelColor = YELLOW;
@@ -163,8 +167,10 @@ public class BaseFinderHUD {
 
                 // Top info line
                 String info1 = typeLabel + " " + conf + "%";
+                if (best.methodsTriggered > 1) info1 += " [" + best.methodsTriggered + "M]";
                 if (best.hasShulker) info1 += " \u2606SHULKER";
                 if (best.hasBed) info1 += " \u263A";
+                if (best.memoryHits > 0) info1 += " x" + (best.memoryHits + 1);
 
                 String info2 = (int) dist + "m  " + best.playerOnlyBlocks + " blocks  " + best.chunkCount + "ch";
 
@@ -178,10 +184,16 @@ public class BaseFinderHUD {
                 renderSusFloorArrows(gfx, mc, playerX, playerZ, yaw, screenW, screenH,
                     best, labelColor);
 
-                // Bottom status
+                // Bottom status — show all method hits
                 String bottomInfo = best.blockTypes.size() + " types";
                 if (best.oldChunkCount > 0) bottomInfo += "  OLD:" + best.oldChunkCount;
-                if (best.newChunkCount > 0) bottomInfo += "  NEW:" + best.newChunkCount;
+                if (best.maxInhabitedTime > 0) {
+                    long secs = best.maxInhabitedTime / 20;
+                    if (secs > 3600) bottomInfo += "  \u231A" + (secs / 3600) + "h";
+                    else if (secs > 60) bottomInfo += "  \u231A" + (secs / 60) + "m";
+                }
+                if (best.lightLeaks > 0) bottomInfo += "  \u2600LIGHT:" + best.lightLeaks;
+                if (best.belowZeroSections > 4) bottomInfo += "  \u25BC" + best.belowZeroSections + "sec";
                 if (best.hasWaterColumn) bottomInfo += "  \u2193WATER";
                 if (best.hasSmallHole) bottomInfo += "  HOLE";
                 int bw = font.width(bottomInfo);
