@@ -248,12 +248,17 @@ public class BaseFinder {
     private BlockPos getScanPosition(Minecraft mc) {
         if (mc.player == null) return BlockPos.ZERO;
         try {
-            // Check if camera entity is different from player (= freecam active)
-            Entity cameraEntity = mc.cameraEntity;
-            if (cameraEntity != null && cameraEntity != mc.player) {
-                return cameraEntity.blockPosition();
-            }
-            // Also check gameRenderer camera for mods that use it
+            // Check camera entity via reflection (field name varies by MC version)
+            try {
+                var field = mc.getClass().getDeclaredField("cameraEntity");
+                field.setAccessible(true);
+                Entity camEntity = (Entity) field.get(mc);
+                if (camEntity != null && camEntity != mc.player) {
+                    return camEntity.blockPosition();
+                }
+            } catch (Exception ignored) {}
+
+            // Check gameRenderer camera — works with most freecam mods
             if (mc.gameRenderer != null) {
                 var camera = mc.gameRenderer.mainCamera();
                 if (camera != null) {
