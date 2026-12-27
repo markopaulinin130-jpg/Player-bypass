@@ -252,6 +252,28 @@ public class BaseFinderHUD {
                 y += 14;
             }
 
+            // ===== CHUNK HIGHLIGHT + TARGET CIRCLE =====
+            if (susFinder.getBestUnraided() != null) {
+                SusLocation bestLoc = susFinder.getBestUnraided();
+                // Target circle around best location
+                renderTargetCircle(gfx, mc, camera, camX, camY, camZ, yaw, pitch,
+                    bestLoc.centerX, bestLoc.centerZ, screenW, screenH,
+                    bestLoc.type == SusType.UNRAIDED_BASE ? 0x88FF55FF : 0x88FFAA00);
+            }
+            // Highlight all sus chunk areas
+            for (var loc : susFinder.getSusLocations()) {
+                if (loc.type == SusType.LIKELY_RAIDED || loc.type == SusType.STRUCTURE) continue;
+                int highlightColor;
+                switch (loc.type) {
+                    case UNRAIDED_BASE: highlightColor = 0x33FF55FF; break; // pink
+                    case HIDDEN_BASE: highlightColor = 0x338800FF; break;   // purple
+                    case POSSIBLE_BASE: highlightColor = 0x33FFAA00; break; // orange
+                    default: highlightColor = 0x2200AAFF; break;            // blue
+                }
+                renderChunkHighlight(gfx, mc, camera, camX, camY, camZ, yaw, pitch,
+                    loc.centerX, loc.centerZ, loc.chunkCount, screenW, screenH, highlightColor);
+            }
+
             // Auto-RTP loop indicator
             PlayerMod pm = PlayerMod.getInstance();
             if (pm != null && pm.isSusAutoLoop()) {
@@ -719,6 +741,179 @@ public class BaseFinderHUD {
             gfx.text(font, line2, sx - w2 / 2, sy + 11, GRAY);
 
             rendered++;
+        }
+    }
+
+    // ===== CHUNK HIGHLIGHT — colored overlay on sus chunks =====
+    private void renderChunkHighlight(GuiGraphicsExtractor gfx, Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double centerX, double centerZ, int chunkCount,
+                                       int screenW, int screenH, int color) {
+        // Project chunk area corners to screen
+        double halfSize = Math.max(8, chunkCount * 8); // size based on cluster
+        double surfaceY = mc.player != null ? mc.player.getY() : 64;
+
+        // 4 corners of the highlighted area
+        double[][] corners = {
+            {centerX - halfSize, surfaceY, centerZ - halfSize},
+            {centerX + halfSize, surfaceY, centerZ - halfSize},
+            {centerX + halfSize, surfaceY, centerZ + halfSize},
+            {centerX - halfSize, surfaceY, centerZ + halfSize}
+        };
+
+        int[] sx = new int[4], sy = new int[4];
+        boolean allVisible = true;
+
+        for (int i = 0; i < 4; i++) {
+            int[] projected = projectToScreen(mc, camera, camX, camY, camZ, yaw, pitch,
+                corners[i][0], corners[i][1], corners[i][2], screenW, screenH);
+            if (projected == null) { allVisible = false; break; }
+            sx[i] = projected[0];
+            sy[i] = projected[1];
+        }
+
+        if (allVisible) {
+            // Draw filled quad as overlapping triangles using fill
+            // Approximate with bounding box
+            int minX = Math.max(0, Math.min(Math.min(sx[0], sx[1]), Math.min(sx[2], sx[3])));
+            int maxX = Math.min(screenW, Math.max(Math.max(sx[0], sx[1]), Math.max(sx[2], sx[3])));
+            int minY = Math.max(0, Math.min(Math.min(sy[0], sy[1]), Math.min(sy[2], sy[3])));
+            int maxY = Math.min(screenH, Math.max(Math.max(sy[0], sy[1]), Math.max(sy[2], sy[3])));
+
+            if (maxX - minX > 2 && maxY - minY > 2 && maxX - minX < screenW && maxY - minY < screenH) {
+                // Pulsing
+                double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.08);
+                int alpha = (int)(((color >> 24) & 0xFF) * pulse);
+                int pulsedColor = (alpha << 24) | (color & 0x00FFFFFF);
+
+                gfx.fill(minX, minY, maxX, maxY, pulsedColor);
+
+                // Border
+                int borderAlpha = Math.min(255, alpha * 3);
+                int borderColor = (borderAlpha << 24) | (color & 0x00FFFFFF);
+                gfx.fill(minX, minY, maxX, minY + 1, borderColor);
+                gfx.fill(minX, maxY - 1, maxX, maxY, borderColor);
+                gfx.fill(minX, minY, minX + 1, maxY, borderColor);
+                gfx.fill(maxX - 1, minY, maxX, maxY, borderColor);
+            }
+        }
+    }
+
+    // ===== TARGET CIRCLE — concentric rings around base =====
+    private void renderTargetCircle(GuiGraphicsExtractor gfx, Minecraft mc, Camera camera,
+                                     double camX, double camY, double camZ,
+                                     float yaw, float pitch,
+                                     double targetX, double targetZ,
+                                     int screenW, int screenH, int color) {
+        double surfaceY = mc.player != null ? mc.player.getY() : 64;
+
+        // Draw 3 concentric rings
+        int[] radii = {6, 12, 20};
+        int segments = 16;
+
+        for (int ring = 0; ring < 3; ring++) {
+            int radius = radii[ring];
+            double animOffset = (frameCount * 0.03) * (ring % 2 == 0 ? 1 : -1); // alternate rotation
+
+            int ringAlpha = (int)(200 - ring * 50);
+            double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.1 + ring);
+            ringAlpha = (int)(ringAlpha * pulse);
+            int ringColor = (ringAlpha << 24) | (color & 0x00FFFFFF);
+
+            int[] prevScreen = null;
+            for (int i = 0; i <= segments; i++) {
+                double angle = animOffset + (2 * Math.PI * i / segments);
+                double wx = targetX + radius * Math.cos(angle);
+                double wz = targetZ + radius * Math.sin(angle);
+
+                int[] screen = projectToScreen(mc, camera, camX, camY, camZ, yaw, pitch,
+                    wx, surfaceY, wz, screenW, screenH);
+
+                if (screen != null && prevScreen != null) {
+                    // Draw line segment as thin rectangle
+                    int x1 = prevScreen[0], y1 = prevScreen[1];
+                    int x2 = screen[0], y2 = screen[1];
+                    drawLine(gfx, x1, y1, x2, y2, ringColor, screenW, screenH);
+                }
+                prevScreen = screen;
+            }
+        }
+
+        // Center crosshair
+        int[] center = projectToScreen(mc, camera, camX, camY, camZ, yaw, pitch,
+            targetX, surfaceY, targetZ, screenW, screenH);
+        if (center != null) {
+            int cx = center[0], cy = center[1];
+            int chAlpha = (int)(220 * (0.5 + 0.5 * Math.sin(frameCount * 0.15)));
+            int chColor = (chAlpha << 24) | (color & 0x00FFFFFF);
+            gfx.fill(cx - 4, cy, cx + 4, cy + 1, chColor);
+            gfx.fill(cx, cy - 4, cx + 1, cy + 4, chColor);
+        }
+    }
+
+    // ===== PROJECT WORLD → SCREEN =====
+    private int[] projectToScreen(Minecraft mc, Camera camera,
+                                   double camX, double camY, double camZ,
+                                   float yaw, float pitch,
+                                   double worldX, double worldY, double worldZ,
+                                   int screenW, int screenH) {
+        double dx = worldX - camX;
+        double dy = worldY - camY;
+        double dz = worldZ - camZ;
+
+        double yawRad = Math.toRadians(yaw);
+        double pitchRad = Math.toRadians(pitch);
+
+        double rotX = dx * Math.cos(-yawRad) - dz * Math.sin(-yawRad);
+        double rotZ = dx * Math.sin(-yawRad) + dz * Math.cos(-yawRad);
+        double rotY = dy;
+
+        double viewZ = rotZ * Math.cos(-pitchRad) - rotY * Math.sin(-pitchRad);
+        double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
+        double viewX = rotX;
+
+        if (viewZ <= 0) return null;
+
+        double fov = mc.options.fov().get();
+        double aspect = (double) screenW / screenH;
+        double tanHalfFov = Math.tan(Math.toRadians(fov / 2.0));
+
+        double ndcX = viewX / (viewZ * tanHalfFov * aspect);
+        double ndcY = viewY / (viewZ * tanHalfFov);
+
+        int sx = (int) ((1.0 - ndcX) * screenW / 2.0);
+        int sy = (int) ((1.0 - ndcY) * screenH / 2.0);
+
+        if (sx < -100 || sx > screenW + 100 || sy < -100 || sy > screenH + 100) return null;
+
+        return new int[]{
+            Math.max(0, Math.min(sx, screenW)),
+            Math.max(0, Math.min(sy, screenH))
+        };
+    }
+
+    // ===== DRAW LINE (Bresenham-like using fill) =====
+    private void drawLine(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2,
+                           int color, int screenW, int screenH) {
+        // Clamp
+        x1 = Math.max(0, Math.min(x1, screenW));
+        x2 = Math.max(0, Math.min(x2, screenW));
+        y1 = Math.max(0, Math.min(y1, screenH));
+        y2 = Math.max(0, Math.min(y2, screenH));
+
+        int dx = Math.abs(x2 - x1), dy = Math.abs(y2 - y1);
+        int steps = Math.max(dx, dy);
+        if (steps == 0) { gfx.fill(x1, y1, x1 + 1, y1 + 1, color); return; }
+        if (steps > 300) return; // prevent huge lines
+
+        double stepX = (double)(x2 - x1) / steps;
+        double stepY = (double)(y2 - y1) / steps;
+
+        for (int i = 0; i <= steps; i++) {
+            int px = (int)(x1 + stepX * i);
+            int py = (int)(y1 + stepY * i);
+            gfx.fill(px, py, px + 2, py + 2, color);
         }
     }
 
