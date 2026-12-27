@@ -83,6 +83,17 @@ public class BaseFinderHUD {
                 break;
         }
 
+        // RTP timer — bottom left, always visible after RTP
+        int rtpSecs = finder.getRtpElapsedSecs();
+        if (rtpSecs > 0) {
+            int mins = rtpSecs / 60;
+            int secs = rtpSecs % 60;
+            String timer = mins > 0 ? mins + "m" + String.format("%02d", secs) + "s" : rtpSecs + "s";
+            int tw = font.width(timer);
+            gfx.fill(2, screenH - 14, tw + 8, screenH - 2, BG);
+            gfx.text(font, timer, 5, screenH - 12, GRAY);
+        }
+
         // "fly lower" indicator
         if (state == BypassState.BYPASS_DETECTED || state == BypassState.NARROWING || state == BypassState.PINPOINTED) {
             if (mc.player.getY() > 90) {

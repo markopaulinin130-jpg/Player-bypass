@@ -118,6 +118,9 @@ public class BaseFinder {
     private long lastAutoRtpTime = 0;
     private static final long AUTO_RTP_COOLDOWN_MS = 2000;
 
+    // ======= RTP TIMER =======
+    private long rtpStartTime = 0; // when last RTP happened
+
     // ======= POSITION TRACKING =======
     private int lastPlayerChunkX = Integer.MIN_VALUE;
     private int lastPlayerChunkZ = Integer.MIN_VALUE;
@@ -520,6 +523,7 @@ public class BaseFinder {
             resetForRtp();
             landingMode = true;
             landingStartTime = System.currentTimeMillis();
+            rtpStartTime = System.currentTimeMillis();
             densityAnalyzed = false;
             bypassState = BypassState.SCANNING;
             scanTicksElapsed = 0;
@@ -773,6 +777,7 @@ public class BaseFinder {
         bypassCentroidX = 0; bypassCentroidZ = 0; bypassSpreadRadius = 999;
         bypassConfidence = 0; smoothedConfidence = 0; centroidLocked = false;
         scanTicksElapsed = 0; nothingDisplayTicks = 0; lastPos = null;
+        rtpStartTime = 0;
     }
 
     private void resetForRtp() {
@@ -838,6 +843,10 @@ public class BaseFinder {
     }
     public int getSpawnRatePassCount() { return spawnRatePassCount; }
     public boolean hasComboDetection() { return !densityHotChunks.isEmpty() && !spawnRateHotChunks.isEmpty(); }
+    public int getRtpElapsedSecs() {
+        if (rtpStartTime == 0) return 0;
+        return (int)((System.currentTimeMillis() - rtpStartTime) / 1000);
+    }
     public boolean isAutoRtpEnabled() { return autoRtpEnabled; }
     public void toggleAutoRtp() { autoRtpEnabled = !autoRtpEnabled; autoRtpCount = 0; }
     public int getAutoRtpCount() { return autoRtpCount; }
