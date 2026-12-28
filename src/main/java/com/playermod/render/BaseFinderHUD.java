@@ -12,6 +12,9 @@ import com.playermod.scanner.SunflowerBypass;
 import com.playermod.scanner.SheepBypass;
 import com.playermod.scanner.LeavesBypass;
 import com.playermod.scanner.TallGrassBypass;
+import com.playermod.scanner.ChunkPacketSizeBypass;
+import com.playermod.scanner.BlockPaletteEntropyBypass;
+import com.playermod.scanner.BlockEntityDensityBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -37,6 +40,9 @@ public class BaseFinderHUD {
     private static final int GOLD     = 0xFFFFD700;
     private static final int LIME     = 0xFF00FF00;
     private static final int DARKGREEN = 0xFF228B22;
+    private static final int TEAL     = 0xFF008B8B;
+    private static final int MAGENTA  = 0xFFFF00FF;
+    private static final int SALMON   = 0xFFFA8072;
 
     private final LightBypass lightBypass = LightBypass.getInstance();
     private final TallGrassBypass tallGrassBypass = TallGrassBypass.getInstance();
@@ -62,9 +68,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v40";
-        gfx.fill(2, 2, font.width("PlayerBypass v40") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v40", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v41";
+        gfx.fill(2, 2, font.width("PlayerBypass v41") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v41", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -103,6 +109,18 @@ public class BaseFinderHUD {
 
         // === LEAVES BYPASS — dark green beams ===
         renderLeavesPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === CHUNK PACKET SIZE — teal beams ===
+        renderChunkSizePanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === BLOCK PALETTE ENTROPY — magenta beams ===
+        renderEntropyPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === BLOCK ENTITY DENSITY — salmon beams ===
+        renderTileDensityPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -671,6 +689,152 @@ public class BaseFinderHUD {
             renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                 det.centerX, det.centerY, det.centerZ, screenW, screenH,
                 l1, l2, DARKGREEN, 0x77228B22);
+        }
+    }
+
+    // ==========================================
+    // CHUNK PACKET SIZE — teal beams (W4 exploit)
+    // ==========================================
+
+    private void renderChunkSizePanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        ChunkPacketSizeBypass cs = ChunkPacketSizeBypass.getInstance();
+        var detections = cs.getDetections();
+        if (detections.isEmpty() && cs.getTotalChunksRecorded() == 0) return;
+
+        int panelW = 165;
+        int panelX = screenW - panelW - 4;
+        int panelY = 80;
+
+        String header = "\u25CF NET " + cs.getTotalDetections() + " / " + cs.getTotalChunksRecorded()
+            + " avg:" + (int)cs.getRollingAverage() + "B";
+        int hc = cs.getTotalDetections() > 0 ? TEAL : GREEN;
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, header, panelX, panelY + 2, hc);
+        panelY += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% " + String.format("%.1f", det.avgSizeRatio) + "x "
+                + det.totalBlockEntities + "te";
+            if (line.length() > 35) line = line.substring(0, 35);
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Teal beams
+        for (var det : detections) {
+            double dist = cs.getDistanceTo(playerX, playerZ, det);
+            String l1 = "\u25CF " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + String.format("%.1f", det.avgSizeRatio) + "x size "
+                + det.totalBlockEntities + " tiles";
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, 40, det.centerZ, screenW, screenH,
+                l1, l2, TEAL, 0x77008B8B);
+        }
+    }
+
+    // ==========================================
+    // BLOCK PALETTE ENTROPY — magenta beams (W1 exploit)
+    // ==========================================
+
+    private void renderEntropyPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                     Minecraft mc, Camera camera,
+                                     double camX, double camY, double camZ,
+                                     float yaw, float pitch,
+                                     double playerX, double playerZ,
+                                     int screenW, int screenH) {
+        BlockPaletteEntropyBypass ep = BlockPaletteEntropyBypass.getInstance();
+        var detections = ep.getDetections();
+        if (detections.isEmpty() && ep.getTotalSectionsScanned() == 0) return;
+
+        int panelW = 165;
+        int panelX = screenW - panelW - 4;
+        int panelY = 140;
+
+        String header = "\u25B2 ENTROPY " + ep.getTotalHighEntropy() + " / " + ep.getTotalSectionsScanned() + " sec";
+        int hc = ep.getTotalHighEntropy() > 0 ? MAGENTA : GREEN;
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, header, panelX, panelY + 2, hc);
+        panelY += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% " + det.maxUniqueBlocks + "types "
+                + det.totalNonNaturalBlocks + "NN";
+            if (line.length() > 35) line = line.substring(0, 35);
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Magenta beams
+        for (var det : detections) {
+            double dist = ep.getDistanceTo(playerX, playerZ, det);
+            String l1 = "\u25B2 " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.maxUniqueBlocks + " unique " + det.totalNonNaturalBlocks + " placed";
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, MAGENTA, 0x77FF00FF);
+        }
+    }
+
+    // ==========================================
+    // BLOCK ENTITY DENSITY — salmon beams (W1 exploit)
+    // ==========================================
+
+    private void renderTileDensityPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                         Minecraft mc, Camera camera,
+                                         double camX, double camY, double camZ,
+                                         float yaw, float pitch,
+                                         double playerX, double playerZ,
+                                         int screenW, int screenH) {
+        BlockEntityDensityBypass td = BlockEntityDensityBypass.getInstance();
+        var detections = td.getDetections();
+        if (detections.isEmpty() && td.getTotalChunksScanned() == 0) return;
+
+        int panelW = 165;
+        int panelX = screenW - panelW - 4;
+        int panelY = 200;
+
+        String header = "\u25A0 TILES " + td.getTotalBlockEntitiesFound() + " / " + td.getTotalChunksScanned() + " ch";
+        int hc = td.getTotalDetections() > 0 ? SALMON : GREEN;
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, header, panelX, panelY + 2, hc);
+        panelY += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% " + det.totalBlockEntities + "te "
+                + det.totalHighValue + "hv";
+            if (line.length() > 35) line = line.substring(0, 35);
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Salmon beams
+        for (var det : detections) {
+            double dist = td.getDistanceTo(playerX, playerZ, det);
+            String l1 = "\u25A0 " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.totalBlockEntities + " tiles " + det.totalHighValue + " storage";
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, SALMON, 0x77FA8072);
         }
     }
 

@@ -11,6 +11,9 @@ import com.playermod.scanner.SunflowerBypass;
 import com.playermod.scanner.SheepBypass;
 import com.playermod.scanner.LeavesBypass;
 import com.playermod.scanner.TallGrassBypass;
+import com.playermod.scanner.ChunkPacketSizeBypass;
+import com.playermod.scanner.BlockPaletteEntropyBypass;
+import com.playermod.scanner.BlockEntityDensityBypass;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -30,7 +33,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v40.0 — Full Bypass Suite
+ * PlayerMod v41.0 — Full Bypass Suite + W1/W4 Exploits
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
@@ -38,7 +41,8 @@ import net.minecraft.sounds.SoundEvents;
  *   K = clear all data
  *
  * Bypasses: Sky Light, TallGrass, Amethyst, Heightmap, Packet Player Finder,
- *           Sunflower, Sheep, Leaves (persistent), ActivityFinder, Portal
+ *           Sunflower, Sheep, Leaves (persistent), ActivityFinder, Portal,
+ *           ChunkPacketSize (W4), BlockPaletteEntropy (W1), BlockEntityDensity (W1)
  * ActivityScore combines all into BEST SPOT / WORST SPOT
  */
 public class PlayerMod implements ClientModInitializer {
@@ -56,6 +60,9 @@ public class PlayerMod implements ClientModInitializer {
     private static final SheepBypass sheepBypass = SheepBypass.getInstance();
     private static final LeavesBypass leavesBypass = LeavesBypass.getInstance();
     private static final NetherPortalFinder portalFinder = NetherPortalFinder.getInstance();
+    private static final ChunkPacketSizeBypass chunkSizeBypass = ChunkPacketSizeBypass.getInstance();
+    private static final BlockPaletteEntropyBypass entropyBypass = BlockPaletteEntropyBypass.getInstance();
+    private static final BlockEntityDensityBypass entityDensityBypass = BlockEntityDensityBypass.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -143,6 +150,9 @@ public class PlayerMod implements ClientModInitializer {
                 sunflowerBypass.resetAll();
                 sheepBypass.resetAll();
                 leavesBypass.resetAll();
+                chunkSizeBypass.resetAll();
+                entropyBypass.resetAll();
+                entityDensityBypass.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -168,6 +178,8 @@ public class PlayerMod implements ClientModInitializer {
                     leavesBypass.scan();
                     activityFinder.scan();
                     portalFinder.scan();
+                    entropyBypass.scan();
+                    entityDensityBypass.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -184,6 +196,9 @@ public class PlayerMod implements ClientModInitializer {
                         leavesBypass.scan();
                         activityFinder.scan();
                         portalFinder.scan();
+                        chunkSizeBypass.scan();
+                        entropyBypass.scan();
+                        entityDensityBypass.scan();
                         activityScore.recalculate();
                     }
                 }

@@ -45,6 +45,9 @@ public class ActivityScore {
     private static final double WEIGHT_SUNFLOWER = 1.2;
     private static final double WEIGHT_SHEEP = 1.1;
     private static final double WEIGHT_LEAVES = 1.8;
+    private static final double WEIGHT_CHUNK_SIZE = 2.0;
+    private static final double WEIGHT_ENTROPY = 2.2;
+    private static final double WEIGHT_TILE_DENSITY = 2.5;
 
     /**
      * Recalculate all clusters from current scanner data.
@@ -69,6 +72,9 @@ public class ActivityScore {
         collectSunflowerPoints(allPoints);
         collectSheepPoints(allPoints);
         collectLeavesPoints(allPoints);
+        collectChunkSizePoints(allPoints);
+        collectEntropyPoints(allPoints);
+        collectTileDensityPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -213,6 +219,48 @@ public class ActivityScore {
         }
     }
 
+    private void collectChunkSizePoints(List<GradePoint> points) {
+        ChunkPacketSizeBypass cs = ChunkPacketSizeBypass.getInstance();
+        for (var det : cs.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.score * WEIGHT_CHUNK_SIZE);
+            p.source = "PACKET_SIZE";
+            p.detail = det.label + " " + det.chunkCount + "ch " + String.format("%.1f", det.avgSizeRatio) + "x";
+            points.add(p);
+        }
+    }
+
+    private void collectEntropyPoints(List<GradePoint> points) {
+        BlockPaletteEntropyBypass ep = BlockPaletteEntropyBypass.getInstance();
+        for (var det : ep.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.score * WEIGHT_ENTROPY);
+            p.source = "ENTROPY";
+            p.detail = det.label + " " + det.maxUniqueBlocks + "types " + det.totalNonNaturalBlocks + "blk";
+            points.add(p);
+        }
+    }
+
+    private void collectTileDensityPoints(List<GradePoint> points) {
+        BlockEntityDensityBypass td = BlockEntityDensityBypass.getInstance();
+        for (var det : td.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.score * WEIGHT_TILE_DENSITY);
+            p.source = "TILE_DENSITY";
+            p.detail = det.label + " " + det.totalBlockEntities + "tiles " + det.totalHighValue + "hv";
+            points.add(p);
+        }
+    }
+
     private void collectHeightmapPoints(List<GradePoint> points) {
         HeightmapBypass hmap = HeightmapBypass.getInstance();
         for (var anomaly : hmap.getAnomalies()) {
@@ -335,7 +383,10 @@ public class ActivityScore {
 
         public String getLabel() {
             if (sourceCount >= 3) return "MULTI-DETECT";
+            if (sources.contains("TILE_DENSITY")) return "STORAGE BASE";
             if (sources.contains("PORTAL")) return "PORTAL BASE";
+            if (sources.contains("ENTROPY")) return "BUILT AREA";
+            if (sources.contains("PACKET_SIZE")) return "HEAVY CHUNK";
             if (sources.contains("ACTIVITY_FIND")) return "ACTIVITY BASE";
             if (sources.contains("PLAYER")) return "PLAYER FOUND";
             if (sources.contains("LIGHT")) return "LIGHT BASE";

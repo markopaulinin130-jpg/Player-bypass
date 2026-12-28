@@ -1,6 +1,7 @@
 package com.playermod.mixin;
 
 import com.playermod.PlayerMod;
+import com.playermod.scanner.ChunkPacketSizeBypass;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.PacketPlayerFinder;
 import net.minecraft.client.Minecraft;
@@ -91,6 +92,9 @@ public class ClientPacketListenerMixin {
                     }
                 }
             } catch (Exception ignored) {}
+
+            // ===== CHUNK PACKET SIZE BYPASS: Feed raw metrics =====
+            ChunkPacketSizeBypass.getInstance().onChunkData(chunkX, chunkZ, dataSize, blockEntityCount);
 
             // ===== LIGHT BYPASS: Extract sky light data from chunk packet =====
             extractAndFeedLight(packet, chunkX, chunkZ);
