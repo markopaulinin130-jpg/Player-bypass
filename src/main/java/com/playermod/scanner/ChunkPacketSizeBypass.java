@@ -5,16 +5,24 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * ChunkPacketSizeBypass — W4 Exploit: Packet Metadata Transparency
+ * ChunkPacketSizeBypass v2.0 — Packet Void Detection
  *
- * Measures raw byte size of chunk data packets.
- * Chunks with player bases have MORE data (block entities, diverse palette, NBT).
- * A natural chunk ~8-14KB. A base chunk can be 18-30KB+.
+ * DonutSMP's AntiFreecam replaces chunk sections below the Y threshold
+ * with EMPTY DATA before sending to client. This means:
  *
- * Server CANNOT patch this — packet size is a physical property of the data.
- * Even compression can't hide the difference (more complex data = bigger compressed).
+ *   NATURAL chunk = stone + ores + caves = normal packet size
+ *   HIDDEN BASE chunk = sections replaced with AIR = SMALLER packet
  *
- * Debug label: "net_quality" (obfuscated — looks like network diagnostic)
+ * So we look for chunks that are UNUSUALLY SMALL — the server stripped
+ * underground data because a base exists there.
+ *
+ * Also detects:
+ *   - Chunks that are UNUSUALLY LARGE (block entities leaked through)
+ *   - Statistical outliers in both directions
+ *   - Void pockets (clusters of stripped chunks = large base)
+ *
+ * Server CANNOT patch this — it's a fundamental tradeoff:
+ *   hide data = chunk becomes smaller = detectable difference
  */
 public class ChunkPacketSizeBypass {
 
@@ -25,21 +33,30 @@ public class ChunkPacketSizeBypass {
     private final Map<Long, ChunkMetrics> chunkData = new ConcurrentHashMap<>();
     private final List<SizeDetection> detections = new CopyOnWriteArrayList<>();
 
-    // Rolling average for baseline
+    // Statistics for anomaly detection
     private double rollingAverage = 0;
+    private double rollingVariance = 0;
+    private double rollingStdDev = 0;
     private int totalChunksRecorded = 0;
     private double rollingSum = 0;
+    private double rollingSumSq = 0;
+
+    // Size distribution buckets for percentile analysis
+    private final List<Integer> allSizes = Collections.synchronizedList(new ArrayList<>());
 
     // Thresholds
-    private static final double SIZE_ANOMALY_MULTIPLIER = 1.6; // 60% above average
-    private static final double STRONG_ANOMALY_MULTIPLIER = 2.2; // 120% above average
-    private static final int MIN_SAMPLES = 20; // need baseline before flagging
-    private static final int BLOCK_ENTITY_THRESHOLD = 4; // 4+ block entities = suspicious
+    private static final int MIN_SAMPLES = 30;        // need good baseline
+    private static final double VOID_THRESHOLD = -1.5; // 1.5 stddev BELOW mean = stripped
+    private static final double STRONG_VOID = -2.5;    // 2.5 stddev below = definitely stripped
+    private static final double LARGE_THRESHOLD = 1.8;  // 1.8 stddev ABOVE mean = leaked data
+    private static final int BLOCK_ENTITY_THRESHOLD = 3;
     private static final double MERGE_DISTANCE = 48.0;
+
+    // Track per-biome/terrain type baselines
+    private final Map<String, BiomeBaseline> biomeBaselines = new ConcurrentHashMap<>();
 
     /**
      * Called from mixin when a chunk packet arrives.
-     * Feed raw data size + block entity count.
      */
     public void onChunkData(int chunkX, int chunkZ, int dataSize, int blockEntityCount) {
         if (dataSize <= 0) return;
@@ -53,32 +70,69 @@ public class ChunkPacketSizeBypass {
         metrics.timestamp = System.currentTimeMillis();
         chunkData.put(key, metrics);
 
-        // Update rolling average
+        // Update statistics
         totalChunksRecorded++;
         rollingSum += dataSize;
+        rollingSumSq += (double) dataSize * dataSize;
         rollingAverage = rollingSum / totalChunksRecorded;
+        allSizes.add(dataSize);
+
+        // Compute standard deviation
+        if (totalChunksRecorded > 1) {
+            rollingVariance = (rollingSumSq / totalChunksRecorded)
+                - (rollingAverage * rollingAverage);
+            rollingStdDev = Math.sqrt(Math.max(0, rollingVariance));
+        }
     }
 
     /**
-     * Scan all recorded chunks for anomalies.
-     * Call after RTP + delay when enough chunks are loaded.
+     * Enhanced version: also accepts section emptiness data from mixin.
+     */
+    public void onChunkDataDetailed(int chunkX, int chunkZ, int dataSize,
+                                     int blockEntityCount, int emptySections,
+                                     int totalSections, String biomeHint) {
+        onChunkData(chunkX, chunkZ, dataSize, blockEntityCount);
+
+        long key = chunkKey(chunkX, chunkZ);
+        ChunkMetrics m = chunkData.get(key);
+        if (m != null) {
+            m.emptySections = emptySections;
+            m.totalSections = totalSections;
+            m.emptyRatio = totalSections > 0 ? (double) emptySections / totalSections : 0;
+        }
+
+        // Track biome baseline
+        if (biomeHint != null && !biomeHint.isEmpty()) {
+            biomeBaselines.computeIfAbsent(biomeHint, k -> new BiomeBaseline())
+                .addSample(dataSize);
+        }
+    }
+
+    /**
+     * Scan for anomalies — both VOID (stripped) and LARGE (leaked) chunks.
      */
     public void scan() {
         detections.clear();
 
-        if (totalChunksRecorded < MIN_SAMPLES || rollingAverage <= 0) return;
+        if (totalChunksRecorded < MIN_SAMPLES || rollingStdDev <= 0) return;
 
-        // Find anomalous chunks
         List<ChunkMetrics> anomalous = new ArrayList<>();
-        for (ChunkMetrics m : chunkData.values()) {
-            double ratio = m.dataSize / rollingAverage;
-            boolean sizeAnomaly = ratio >= SIZE_ANOMALY_MULTIPLIER;
-            boolean entityAnomaly = m.blockEntityCount >= BLOCK_ENTITY_THRESHOLD;
 
-            if (sizeAnomaly || entityAnomaly) {
-                m.sizeRatio = ratio;
+        for (ChunkMetrics m : chunkData.values()) {
+            // Z-score: how many stddevs from mean
+            double zScore = (m.dataSize - rollingAverage) / rollingStdDev;
+            m.zScore = zScore;
+
+            boolean isVoid = zScore <= VOID_THRESHOLD;      // unusually SMALL
+            boolean isLarge = zScore >= LARGE_THRESHOLD;     // unusually LARGE
+            boolean entityAnomaly = m.blockEntityCount >= BLOCK_ENTITY_THRESHOLD;
+            boolean highEmptyRatio = m.emptyRatio > 0.6 && m.totalSections > 0;
+
+            if (isVoid || isLarge || entityAnomaly || highEmptyRatio) {
                 m.anomalyScore = calculateScore(m);
-                anomalous.add(m);
+                if (m.anomalyScore >= 15) {
+                    anomalous.add(m);
+                }
             }
         }
 
@@ -93,25 +147,39 @@ public class ChunkPacketSizeBypass {
 
     private int calculateScore(ChunkMetrics m) {
         int score = 0;
+        double z = m.zScore;
 
-        // Size-based scoring
-        double ratio = m.sizeRatio;
-        if (ratio >= STRONG_ANOMALY_MULTIPLIER) {
-            score += 50; // very large chunk = strong signal
-        } else if (ratio >= SIZE_ANOMALY_MULTIPLIER) {
-            score += 25;
+        // === VOID DETECTION (stripped chunks = base hidden) ===
+        if (z <= STRONG_VOID) {
+            score += 55;  // very small chunk = heavily stripped
+        } else if (z <= VOID_THRESHOLD) {
+            score += 30;  // somewhat smaller than normal
         }
 
-        // Block entity bonus
-        if (m.blockEntityCount >= 10) {
-            score += 40; // lots of chests/furnaces
-        } else if (m.blockEntityCount >= BLOCK_ENTITY_THRESHOLD) {
+        // === LARGE DETECTION (leaked data) ===
+        if (z >= LARGE_THRESHOLD * 1.5) {
+            score += 45;  // very large = lots of leaked block data
+        } else if (z >= LARGE_THRESHOLD) {
             score += 20;
         }
 
-        // Combined bonus — large chunk WITH block entities
-        if (ratio >= SIZE_ANOMALY_MULTIPLIER && m.blockEntityCount >= BLOCK_ENTITY_THRESHOLD) {
-            score += 30; // both = very likely base
+        // === EMPTY SECTION RATIO ===
+        if (m.emptyRatio > 0.8 && m.totalSections > 0) {
+            score += 25;  // most sections empty = stripped
+        } else if (m.emptyRatio > 0.6 && m.totalSections > 0) {
+            score += 15;
+        }
+
+        // === BLOCK ENTITIES (leaked through anti-ESP) ===
+        if (m.blockEntityCount >= 10) {
+            score += 35;
+        } else if (m.blockEntityCount >= BLOCK_ENTITY_THRESHOLD) {
+            score += 15;
+        }
+
+        // === COMBINED: void + entities = server stripped blocks but not entities ===
+        if (z <= VOID_THRESHOLD && m.blockEntityCount >= BLOCK_ENTITY_THRESHOLD) {
+            score += 40;  // jackpot — hidden base with leaked block entities
         }
 
         return score;
@@ -145,7 +213,7 @@ public class ChunkPacketSizeBypass {
                 }
             }
 
-            det.computeFinal();
+            det.computeFinalLabel();
             result.add(det);
         }
 
@@ -156,8 +224,13 @@ public class ChunkPacketSizeBypass {
         chunkData.clear();
         detections.clear();
         rollingAverage = 0;
+        rollingVariance = 0;
+        rollingStdDev = 0;
         rollingSum = 0;
+        rollingSumSq = 0;
         totalChunksRecorded = 0;
+        allSizes.clear();
+        biomeBaselines.clear();
     }
 
     private static long chunkKey(int cx, int cz) {
@@ -169,6 +242,7 @@ public class ChunkPacketSizeBypass {
     public int getTotalDetections() { return detections.size(); }
     public int getTotalChunksRecorded() { return totalChunksRecorded; }
     public double getRollingAverage() { return rollingAverage; }
+    public double getRollingStdDev() { return rollingStdDev; }
 
     public SizeDetection getBestDetection() {
         return detections.isEmpty() ? null : detections.get(0);
@@ -186,9 +260,24 @@ public class ChunkPacketSizeBypass {
         int chunkX, chunkZ;
         int dataSize;
         int blockEntityCount;
+        int emptySections;
+        int totalSections;
+        double emptyRatio;
         long timestamp;
-        double sizeRatio;
+        double zScore;
         int anomalyScore;
+    }
+
+    private static class BiomeBaseline {
+        double sum = 0;
+        int count = 0;
+        double average = 0;
+
+        void addSample(int size) {
+            sum += size;
+            count++;
+            average = sum / count;
+        }
     }
 
     public static class SizeDetection {
@@ -196,8 +285,11 @@ public class ChunkPacketSizeBypass {
         public int score;
         public int chunkCount;
         public int maxDataSize;
+        public int minDataSize = Integer.MAX_VALUE;
         public int totalBlockEntities;
-        public double avgSizeRatio;
+        public double avgZScore;
+        public int voidChunks;      // chunks smaller than expected
+        public int largeChunks;     // chunks larger than expected
         public String label = "";
 
         private final List<ChunkMetrics> chunks = new ArrayList<>();
@@ -207,32 +299,37 @@ public class ChunkPacketSizeBypass {
             score += m.anomalyScore;
             chunkCount++;
             if (m.dataSize > maxDataSize) maxDataSize = m.dataSize;
+            if (m.dataSize < minDataSize) minDataSize = m.dataSize;
             totalBlockEntities += m.blockEntityCount;
+            if (m.zScore <= VOID_THRESHOLD) voidChunks++;
+            if (m.zScore >= LARGE_THRESHOLD) largeChunks++;
         }
 
-        void computeFinal() {
+        void computeFinalLabel() {
             if (chunks.isEmpty()) return;
-            double sumX = 0, sumZ = 0, sumRatio = 0;
+            double sumX = 0, sumZ = 0, sumZ2 = 0;
             for (ChunkMetrics m : chunks) {
                 sumX += m.chunkX * 16 + 8;
                 sumZ += m.chunkZ * 16 + 8;
-                sumRatio += m.sizeRatio;
+                sumZ2 += m.zScore;
             }
             centerX = sumX / chunks.size();
             centerZ = sumZ / chunks.size();
-            avgSizeRatio = sumRatio / chunks.size();
+            avgZScore = sumZ2 / chunks.size();
 
-            // Label
-            if (totalBlockEntities >= 10 && avgSizeRatio >= STRONG_ANOMALY_MULTIPLIER) {
-                label = "HEAVY STORAGE";
+            // Label based on detection type
+            if (voidChunks > 0 && totalBlockEntities >= 5) {
+                label = "HIDDEN BASE";      // stripped + leaked entities
+            } else if (voidChunks >= 3) {
+                label = "VOID POCKET";       // large area of stripped chunks
+            } else if (voidChunks > 0) {
+                label = "STRIPPED";           // some chunks stripped
             } else if (totalBlockEntities >= 10) {
-                label = "STORAGE AREA";
-            } else if (avgSizeRatio >= STRONG_ANOMALY_MULTIPLIER) {
-                label = "DENSE BUILD";
-            } else if (chunkCount >= 3) {
-                label = "SPREAD BASE";
+                label = "STORAGE LEAK";      // block entities leaked
+            } else if (largeChunks >= 2) {
+                label = "DENSE BUILD";       // large chunks clustered
             } else {
-                label = "SUS CHUNK";
+                label = "SUS PACKET";
             }
         }
     }
