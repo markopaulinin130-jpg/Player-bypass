@@ -120,13 +120,16 @@ public class PacketPlayerFinder {
 
     /**
      * Called from mixin when entity packet arrives from beyond normal render.
-     * Any entity packet > 48 blocks = player loaded that area.
+     * Only flag PLAYER-RELATED entities — ignore common natural mob spawns.
      */
     public void onEntityPacket(double x, double y, double z, String entityType, int entityId) {
         if (!active) return;
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return;
+
+        // Ignore common natural mobs — these spawn everywhere and are NOT player indicators
+        if (isNaturalMob(entityType)) return;
 
         double dist = mc.player.position().distanceTo(new Vec3(x, y, z));
         if (dist < 5) return;
@@ -135,6 +138,39 @@ public class PacketPlayerFinder {
         if (dist > 48) {
             addFlag(x, y, z, "ENTITY", "Far entity: " + entityType + " id:" + entityId);
         }
+    }
+
+    /**
+     * Returns true for mobs that spawn naturally and do NOT indicate player activity.
+     */
+    private boolean isNaturalMob(String type) {
+        if (type == null) return false;
+        String t = type.toLowerCase();
+        // Hostile mobs — spawn in dark caves naturally
+        if (t.equals("skeleton") || t.equals("zombie") || t.equals("spider")
+            || t.equals("creeper") || t.equals("enderman") || t.equals("witch")
+            || t.equals("slime") || t.equals("phantom") || t.equals("drowned")
+            || t.equals("stray") || t.equals("husk") || t.equals("cave_spider")
+            || t.equals("silverfish") || t.equals("zombified_piglin")
+            || t.equals("magma_cube") || t.equals("ghast") || t.equals("blaze")
+            || t.equals("wither_skeleton") || t.equals("piglin")
+            || t.equals("hoglin") || t.equals("zoglin") || t.equals("guardian")
+            || t.equals("elder_guardian") || t.equals("warden") || t.equals("breeze")
+            || t.equals("bogged")) return true;
+
+        // Passive mobs — spawn naturally on surface/caves
+        if (t.equals("bat") || t.equals("chicken") || t.equals("cow")
+            || t.equals("pig") || t.equals("sheep") || t.equals("rabbit")
+            || t.equals("squid") || t.equals("glow_squid") || t.equals("cod")
+            || t.equals("salmon") || t.equals("tropical_fish") || t.equals("pufferfish")
+            || t.equals("dolphin") || t.equals("turtle") || t.equals("frog")
+            || t.equals("tadpole") || t.equals("goat") || t.equals("fox")
+            || t.equals("wolf") || t.equals("ocelot") || t.equals("parrot")
+            || t.equals("armadillo")) return true;
+
+        // Things that indicate player activity: item, item_frame, armor_stand,
+        // boat, minecart, tnt, falling_block, etc. — these return false
+        return false;
     }
 
     private void addFlag(double x, double y, double z, String type, String detail) {
