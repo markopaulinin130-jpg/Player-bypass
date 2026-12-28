@@ -963,29 +963,29 @@ public class BaseFinderHUD {
         double halfSize;
         int fillColor;
         if (dist > 500) {
-            halfSize = 24; // 48x48 blocks
-            fillColor = 0x55FF0000; // red, faint
+            halfSize = 12; // 24x24 blocks
+            fillColor = 0x55FF0000;
         } else if (dist > 200) {
-            halfSize = 16; // 32x32 blocks
-            fillColor = 0x66FF6600; // orange
+            halfSize = 8; // 16x16 blocks
+            fillColor = 0x66FF6600;
         } else if (dist > 100) {
-            halfSize = 8; // 16x16 (one chunk)
-            fillColor = 0x77FFFF00; // yellow
-        } else if (dist > 50) {
             halfSize = 4; // 8x8 blocks
-            fillColor = 0x8800FF00; // green
+            fillColor = 0x77FFFF00;
+        } else if (dist > 50) {
+            halfSize = 2; // 4x4 blocks
+            fillColor = 0x8800FF00;
         } else {
-            halfSize = 2; // 4x4 blocks — almost exact spot
-            fillColor = 0xAA00FF00; // bright green
+            halfSize = 1; // 2x2 blocks — exact spot
+            fillColor = 0xAA00FF00;
         }
 
         // Smooth interpolation for size transitions
         double smoothSize;
-        if (dist > 500) smoothSize = 24;
-        else if (dist > 200) smoothSize = 16 + (dist - 200) / 300.0 * 8;
-        else if (dist > 100) smoothSize = 8 + (dist - 100) / 100.0 * 8;
-        else if (dist > 50) smoothSize = 4 + (dist - 50) / 50.0 * 4;
-        else smoothSize = 2 + dist / 50.0 * 2;
+        if (dist > 500) smoothSize = 12;
+        else if (dist > 200) smoothSize = 8 + (dist - 200) / 300.0 * 4;
+        else if (dist > 100) smoothSize = 4 + (dist - 100) / 100.0 * 4;
+        else if (dist > 50) smoothSize = 2 + (dist - 50) / 50.0 * 2;
+        else smoothSize = 1 + dist / 50.0 * 1;
 
         // Build corners around pinpoint with smoothSize
         double bx1 = pinX - smoothSize;
