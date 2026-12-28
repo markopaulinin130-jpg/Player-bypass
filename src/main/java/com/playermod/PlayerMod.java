@@ -14,6 +14,7 @@ import com.playermod.scanner.TallGrassBypass;
 import com.playermod.scanner.ChunkPacketSizeBypass;
 import com.playermod.scanner.BlockPaletteEntropyBypass;
 import com.playermod.scanner.BlockEntityDensityBypass;
+import com.playermod.scanner.MobIdBypass;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -63,6 +64,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final ChunkPacketSizeBypass chunkSizeBypass = ChunkPacketSizeBypass.getInstance();
     private static final BlockPaletteEntropyBypass entropyBypass = BlockPaletteEntropyBypass.getInstance();
     private static final BlockEntityDensityBypass entityDensityBypass = BlockEntityDensityBypass.getInstance();
+    private static final MobIdBypass mobIdBypass = MobIdBypass.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -153,6 +155,7 @@ public class PlayerMod implements ClientModInitializer {
                 chunkSizeBypass.resetAll();
                 entropyBypass.resetAll();
                 entityDensityBypass.resetAll();
+                mobIdBypass.reset();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -180,6 +183,7 @@ public class PlayerMod implements ClientModInitializer {
                     portalFinder.scan();
                     entropyBypass.scan();
                     entityDensityBypass.scan();
+                    mobIdBypass.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -199,6 +203,7 @@ public class PlayerMod implements ClientModInitializer {
                         chunkSizeBypass.scan();
                         entropyBypass.scan();
                         entityDensityBypass.scan();
+                        mobIdBypass.scan();
                         activityScore.recalculate();
                     }
                 }

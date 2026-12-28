@@ -15,6 +15,7 @@ import com.playermod.scanner.TallGrassBypass;
 import com.playermod.scanner.ChunkPacketSizeBypass;
 import com.playermod.scanner.BlockPaletteEntropyBypass;
 import com.playermod.scanner.BlockEntityDensityBypass;
+import com.playermod.scanner.MobIdBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -68,9 +69,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v45";
-        gfx.fill(2, 2, font.width("PlayerBypass v45") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v45", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v46";
+        gfx.fill(2, 2, font.width("PlayerBypass v46") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v46", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -121,6 +122,8 @@ public class BaseFinderHUD {
 
         // === BLOCK ENTITY DENSITY — salmon beams ===
         renderTileDensityPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderMobIdPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -1198,6 +1201,57 @@ public class BaseFinderHUD {
             gfx.fill(labelX - maxW / 2 - 4, labelY - 3, labelX + maxW / 2 + 4, labelY + 23, BG);
             gfx.text(font, line1, labelX - w1 / 2, labelY, textColor);
             gfx.text(font, line2, labelX - w2 / 2, labelY + 11, GRAY);
+        }
+    }
+
+    // === MOB ID / ENTITY RATE PANEL ===
+    private void renderMobIdPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+            Minecraft mc, Camera camera, double camX, double camY, double camZ,
+            float yaw, float pitch, double playerX, double playerZ, int screenW, int screenH) {
+
+        MobIdBypass mobId = MobIdBypass.getInstance();
+        double rate = mobId.getAvgIdRate();
+        int maxId = mobId.getMaxIdSeen();
+        int flagged = mobId.getTotalFlagged();
+        int scanned = mobId.getTotalScanned();
+
+        if (scanned == 0 && mobId.getSampleCount() == 0) return;
+
+        // Panel position — bottom right, above other panels
+        int panelX = screenW - 170;
+        int panelY = screenH - 115;
+
+        // Rate color
+        int rateColor;
+        String rateLabel;
+        if (rate >= 40) {
+            rateColor = 0xFFFF3333; // red = farm
+            rateLabel = "FARM";
+        } else if (rate >= 15) {
+            rateColor = 0xFFFF8800; // orange = suspicious
+            rateLabel = "SUS";
+        } else {
+            rateColor = 0xFF44FF44; // green = normal
+            rateLabel = "OK";
+        }
+
+        gfx.fill(panelX - 4, panelY - 3, panelX + 164, panelY + 42, BG);
+        gfx.text(font, "EntityID " + rateLabel, panelX, panelY, rateColor);
+        gfx.text(font, String.format("%.1f/s max=%d", rate, maxId), panelX, panelY + 11, GRAY);
+
+        if (flagged > 0) {
+            gfx.text(font, flagged + " FLAGS " + scanned + " ent", panelX, panelY + 22, 0xFFFFFF00);
+        } else {
+            gfx.text(font, scanned + " entities", panelX, panelY + 22, GRAY);
+        }
+
+        // Render chunk highlights for density detections
+        for (var det : mobId.getDetections()) {
+            if (det.type == MobIdBypass.DetectionType.DENSITY) {
+                renderProjectedLabel(gfx, font, camera, camX, camY, camZ, yaw, pitch,
+                    screenW, screenH, det.chunkX, det.chunkZ,
+                    det.label, det.score, 0xFFFF8800);
+            }
         }
     }
 }

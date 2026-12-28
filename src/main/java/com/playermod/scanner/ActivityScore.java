@@ -46,6 +46,8 @@ public class ActivityScore {
     // LOW-confidence (too many false positives) = MINIMAL
     private static final double WEIGHT_TALLGRASS = 0.15;    // was 0.5 — CRUSHED, 99% false positive rate
     private static final double WEIGHT_HEIGHTMAP_SHAFT = 0.3; // shafts are usually natural caves
+    // MOB ID — medium confidence (farms = definite player activity)
+    private static final double WEIGHT_MOB_ID = 2.2;        // bred mobs = clear player sign
 
     // Multi-source bonus multiplier
     private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
@@ -76,6 +78,7 @@ public class ActivityScore {
         collectChunkSizePoints(allPoints);
         collectEntropyPoints(allPoints);
         collectTileDensityPoints(allPoints);
+        collectMobIdPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -88,7 +91,7 @@ public class ActivityScore {
         // High-confidence sources that actually indicate a base
         Set<String> HIGH_CONF = new HashSet<>(Arrays.asList(
             "TILE_DENSITY", "ENTROPY", "PACKET_SIZE", "PORTAL",
-            "ACTIVITY_FIND", "PLAYER", "LEAVES"
+            "ACTIVITY_FIND", "PLAYER", "LEAVES", "MOB_ID"
         ));
         // Low-confidence sources (surface/natural terrain)
         // "GRASS", "HEIGHTMAP", "SUNFLOWER", "SHEEP", "AMETHYST", "LIGHT"
@@ -329,6 +332,21 @@ public class ActivityScore {
             p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 50;
             p.score = (int)(anomaly.score * weight);
             p.source = "HEIGHTMAP"; p.detail = anomaly.type + " (" + anomaly.coveredColumns + " cols)";
+            points.add(p);
+        }
+    }
+
+    private void collectMobIdPoints(List<GradePoint> points) {
+        MobIdBypass mobId = MobIdBypass.getInstance();
+        for (var det : mobId.getDetections()) {
+            if (det.type == MobIdBypass.DetectionType.DENSITY) {
+                if (isChunkRaided(det.centerX, det.centerZ)) continue;
+            }
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = (int) det.centerY;
+            p.score = (int)(det.score * WEIGHT_MOB_ID);
+            p.source = "MOB_ID";
+            p.detail = det.label + " " + det.detail;
             points.add(p);
         }
     }
