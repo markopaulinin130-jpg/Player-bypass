@@ -5,6 +5,8 @@ import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BaseFinder.BypassState;
 import com.playermod.scanner.BlockESP;
 import com.playermod.scanner.LightBypass;
+import com.playermod.scanner.MobIdBypass;
+import com.playermod.scanner.TallGrassBypass;
 import com.playermod.scanner.SusChunkFinder;
 import com.playermod.scanner.SusChunkFinder.SusLocation;
 import com.playermod.scanner.SusChunkFinder.SusType;
@@ -45,6 +47,8 @@ public class BaseFinderHUD {
     private final SusChunkFinder susFinder = SusChunkFinder.getInstance();
     private final LightBypass lightBypass = LightBypass.getInstance();
     private final BlockESP blockESP = BlockESP.getInstance();
+    private final MobIdBypass mobIdBypass = MobIdBypass.getInstance();
+    private final TallGrassBypass tallGrassBypass = TallGrassBypass.getInstance();
     private long frameCount = 0;
 
     // Mode toggle
@@ -89,6 +93,13 @@ public class BaseFinderHUD {
 
         // ===== LIGHT BYPASS — always active, both modes =====
         renderLightBypass(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // ===== MOB ID BYPASS — right side panel =====
+        renderMobIdPanel(gfx, font, screenW, screenH);
+
+        // ===== TALL GRASS BYPASS — below mob ID =====
+        renderTallGrassPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // Block ESP rendering (always, when active)
@@ -1089,6 +1100,135 @@ public class BaseFinderHUD {
                 gfx.text(font, line1, sx - w1 / 2, sy, color);
                 gfx.text(font, line2, sx - w2 / 2, sy + 11, GRAY);
             }
+        }
+    }
+
+    // ==========================================
+    // MOB ID BYPASS PANEL
+    // ==========================================
+
+    private void renderMobIdPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                   int screenW, int screenH) {
+        var snap = mobIdBypass.getCurrentSnapshot();
+        if (snap == null) return;
+
+        int panelW = 140;
+        int panelX = screenW - panelW - 4;
+        int y = 18;
+
+        // Header
+        int score = mobIdBypass.getSuspicionScore();
+        int scoreColor = score > 60 ? RED : score > 30 ? ORANGE : score > 10 ? YELLOW : GREEN;
+        String header = "\u2609 MobID " + score + "%";
+        gfx.fill(panelX - 2, y, panelX + panelW, y + 12, BG);
+        gfx.text(font, header, panelX, y + 2, scoreColor);
+        y += 13;
+
+        // ID range
+        String range = "IDs: " + snap.minId + "-" + snap.maxId;
+        gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+        gfx.text(font, range, panelX, y + 2, GRAY);
+        y += 12;
+
+        // Entity count + gaps
+        String stats = snap.entityCount + " ent | " + snap.gapCount + " gaps";
+        gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+        gfx.text(font, stats, panelX, y + 2, GRAY);
+        y += 12;
+
+        // Density
+        String dens = String.format("Density: %.0f%%", snap.density * 100);
+        int densColor = snap.density < 0.3 ? RED : snap.density < 0.6 ? YELLOW : GREEN;
+        gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+        gfx.text(font, dens, panelX, y + 2, densColor);
+        y += 12;
+
+        // Largest gap
+        if (snap.largestGap > 5) {
+            String gapText = "Max gap: " + snap.largestGap;
+            gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+            gfx.text(font, gapText, panelX, y + 2, snap.largestGap > 20 ? ORANGE : GRAY);
+            y += 12;
+        }
+
+        // Anomalies
+        for (var a : mobIdBypass.getAnomalies()) {
+            if (y > screenH / 2) break;
+            int ac = a.score > 20 ? ORANGE : YELLOW;
+            String aText = a.description;
+            if (aText.length() > 22) aText = aText.substring(0, 22);
+            gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+            gfx.text(font, aText, panelX, y + 2, ac);
+            y += 12;
+        }
+    }
+
+    // ==========================================
+    // TALL GRASS BYPASS PANEL
+    // ==========================================
+
+    private void renderTallGrassPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        var anomalies = tallGrassBypass.getAnomalies();
+        if (anomalies.isEmpty() && tallGrassBypass.getTotalChunksScanned() == 0) return;
+
+        int panelW = 140;
+        int panelX = 4;
+        int y = screenH / 2 + 20;
+
+        // Header
+        String header = "\u2618 TallGrass " + tallGrassBypass.getSuspiciousChunks() + " sus";
+        gfx.fill(panelX - 2, y, panelX + panelW, y + 12, BG);
+        gfx.text(font, header, panelX, y + 2, tallGrassBypass.getSuspiciousChunks() > 0 ? ORANGE : GREEN);
+        y += 13;
+
+        // Stats
+        String stats = tallGrassBypass.getTotalChunksScanned() + " chunks scanned";
+        gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+        gfx.text(font, stats, panelX, y + 2, GRAY);
+        y += 12;
+
+        // Top anomalies
+        int shown = 0;
+        for (var anomaly : anomalies) {
+            if (shown >= 3 || y > screenH - 40) break;
+
+            int ac = anomaly.score > 50 ? RED : anomaly.score > 25 ? ORANGE : YELLOW;
+            String locText = "X:" + (int)anomaly.centerX + " Z:" + (int)anomaly.centerZ + " " + anomaly.score + "%";
+            gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+            gfx.text(font, locText, panelX, y + 2, ac);
+            y += 12;
+
+            // Show what was found
+            StringBuilder details = new StringBuilder();
+            if (anomaly.holeCount > 0) details.append(anomaly.holeCount).append("hole ");
+            if (anomaly.torchCount > 0) details.append(anomaly.torchCount).append("torch ");
+            if (anomaly.dirtCount > 0) details.append(anomaly.dirtCount).append("dirt ");
+            if (anomaly.placedBlockCount > 0) details.append(anomaly.placedBlockCount).append("placed ");
+            if (anomaly.pathCount > 0) details.append(anomaly.pathCount).append("path ");
+
+            if (details.length() > 0) {
+                String d = details.toString().trim();
+                if (d.length() > 22) d = d.substring(0, 22);
+                gfx.fill(panelX - 2, y, panelX + panelW, y + 11, BG);
+                gfx.text(font, d, panelX, y + 2, GRAY);
+                y += 12;
+            }
+            shown++;
+        }
+
+        // Render beams to best anomaly
+        var best = tallGrassBypass.getBestAnomaly();
+        if (best != null && best.score > 20) {
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                best.centerX, 70, best.centerZ, screenW, screenH,
+                "\u2618 GRASS X:" + (int)best.centerX + " Z:" + (int)best.centerZ,
+                best.score + "% | " + best.holeCount + " holes " + best.torchCount + " torches",
+                0xFF88FF88, 0x6688FF88);
         }
     }
 }

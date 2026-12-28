@@ -3,6 +3,8 @@ package com.playermod;
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BlockESP;
 import com.playermod.scanner.LightBypass;
+import com.playermod.scanner.MobIdBypass;
+import com.playermod.scanner.TallGrassBypass;
 import com.playermod.scanner.SusChunkFinder;
 import com.playermod.render.BaseFinderHUD;
 
@@ -44,6 +46,8 @@ public class PlayerMod implements ClientModInitializer {
     private static final SusChunkFinder susFinder = SusChunkFinder.getInstance();
     private static final LightBypass lightBypass = LightBypass.getInstance();
     private static final BlockESP blockESP = BlockESP.getInstance();
+    private static final MobIdBypass mobIdBypass = MobIdBypass.getInstance();
+    private static final TallGrassBypass tallGrassBypass = TallGrassBypass.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
     private static final KeyMapping.Category PLAYERMOD_CATEGORY =
@@ -202,6 +206,8 @@ public class PlayerMod implements ClientModInitializer {
                 susFinder.clearChunkLoads();
                 lightBypass.resetAll();
                 blockESP.clear();
+                mobIdBypass.resetAll();
+                tallGrassBypass.resetAll();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
                         Component.literal("\u00a7d[PlayerMod] \u00a7fCleared all data")
@@ -232,6 +238,8 @@ public class PlayerMod implements ClientModInitializer {
                         susRtpPending = true;
                         susScanDelay = 60; // 3 seconds to let chunks load
                         susFinder.resetForRtp();
+                        // Scan mob IDs immediately on RTP
+                        mobIdBypass.scan();
                     }
 
                     lastX = px;
@@ -242,6 +250,9 @@ public class PlayerMod implements ClientModInitializer {
                         if (susScanDelay <= 0) {
                             susRtpPending = false;
                             susFinder.startScan();
+                            // Also scan tall grass + mob IDs after chunks loaded
+                            tallGrassBypass.scan();
+                            mobIdBypass.scan();
                         }
                     }
 
