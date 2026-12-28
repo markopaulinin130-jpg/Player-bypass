@@ -7,6 +7,7 @@ import com.playermod.scanner.HeightmapBypass;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.NetherPortalFinder;
 import com.playermod.scanner.PacketPlayerFinder;
+import com.playermod.scanner.ActivityFinder;
 import com.playermod.scanner.TallGrassBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -29,6 +30,7 @@ public class BaseFinderHUD {
     private static final int CYAN     = 0xFF55FFFF;
     private static final int PURPLE   = 0xFFFF55FF;
     private static final int BG       = 0x88000000;
+    private static final int BLUE     = 0xFF5555FF;
 
     private final LightBypass lightBypass = LightBypass.getInstance();
     private final TallGrassBypass tallGrassBypass = TallGrassBypass.getInstance();
@@ -54,9 +56,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v37";
-        gfx.fill(2, 2, font.width("PlayerBypass v37") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v37", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v39";
+        gfx.fill(2, 2, font.width("PlayerBypass v39") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v39", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -79,6 +81,10 @@ public class BaseFinderHUD {
 
         // === NETHER PORTAL — beams + panel ===
         renderPortalPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === ACTIVITY FINDER — blue beams ===
+        renderActivityFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -387,6 +393,72 @@ public class BaseFinderHUD {
     }
 
     // ==========================================
+    // ACTIVITY FINDER — blue beams like Vasty
+    // ==========================================
+
+    private void renderActivityFinderPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                            Minecraft mc, Camera camera,
+                                            double camX, double camY, double camZ,
+                                            float yaw, float pitch,
+                                            double playerX, double playerZ,
+                                            int screenW, int screenH) {
+        ActivityFinder af = ActivityFinder.getInstance();
+        var detections = af.getDetections();
+
+        // Panel — left side below tallgrass
+        int panelW = 155;
+        int panelX = 4;
+        int y = screenH / 2 + 80;
+
+        int found = af.getTotalDetections();
+        String header = "\u25C6 ACTIVITY " + found + " found / " + af.getTotalChunksScanned() + " scanned";
+        int headerColor = found >= 3 ? RED : found >= 1 ? ORANGE : GREEN;
+        gfx.fill(panelX - 2, y, panelX + panelW + 20, y + 12, BG);
+        gfx.text(font, header, panelX, y + 2, headerColor);
+        y += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 4 || y > screenH - 50) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% X:" + (int)det.centerX + " Z:" + (int)det.centerZ;
+            if (line.length() > 38) line = line.substring(0, 38);
+            gfx.fill(panelX - 2, y, panelX + panelW + 20, y + 11, BG);
+            gfx.text(font, line, panelX, y + 2, color);
+            y += 12;
+
+            // Show what was found (1 line detail)
+            if (!det.foundTypes.isEmpty()) {
+                StringBuilder sb = new StringBuilder("  ");
+                int typeCount = 0;
+                for (String type : det.foundTypes) {
+                    if (typeCount >= 4) { sb.append("..."); break; }
+                    if (typeCount > 0) sb.append(",");
+                    sb.append(type);
+                    typeCount++;
+                }
+                String detail = sb.toString();
+                if (detail.length() > 40) detail = detail.substring(0, 40);
+                gfx.fill(panelX - 2, y, panelX + font.width(detail) + 10, y + 10, BG);
+                gfx.text(font, detail, panelX, y + 1, GRAY);
+                y += 11;
+            }
+            shown++;
+        }
+
+        // Blue beams to detections (like Vasty's blue diamond beams)
+        for (var det : detections) {
+            double dist = af.getDistanceTo(playerX, playerZ, det);
+            int beamColor = det.score >= 50 ? 0x995555FF : 0x775577FF; // blue beams
+            String l1 = "\u25C6 " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.totalBlocks + " blocks  Y:" + (int)det.centerY;
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, det.score >= 50 ? RED : BLUE, beamColor);
+        }
+    }
+
+    // ==========================================
     // NETHER PORTAL PANEL
     // ==========================================
 
@@ -417,6 +489,10 @@ public class BaseFinderHUD {
             String line = det.label + " X:" + (int)det.centerX + " Z:" + (int)det.centerZ
                 + " " + det.obsidianCount + "obs";
             if (det.portalCount > 0) line += " " + det.portalCount + "ptl";
+            if (!det.linkedDimension.isEmpty()) {
+                line += " \u2192" + det.linkedDimension.charAt(0)
+                    + ":" + (int)det.linkedX + "," + (int)det.linkedZ;
+            }
             gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
             gfx.text(font, line, panelX, panelY + 2, color);
             panelY += 12;
@@ -430,6 +506,9 @@ public class BaseFinderHUD {
             String l1 = "\u2593 " + det.label + " X:" + (int)det.centerX + " Z:" + (int)det.centerZ;
             String l2 = (int)dist + "m  " + det.obsidianCount + " obsidian Y:" + det.minY;
             if (det.portalCount > 0) l2 += " " + det.portalCount + " portal";
+            if (!det.linkedDimension.isEmpty()) {
+                l2 += " \u2192" + det.linkedDimension + " " + (int)det.linkedX + "," + (int)det.linkedZ;
+            }
             renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                 det.centerX, det.centerY, det.centerZ, screenW, screenH,
                 l1, l2, det.hasActivePortal ? RED : portalColor, beamColor);

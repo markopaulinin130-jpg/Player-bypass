@@ -6,6 +6,7 @@ import com.playermod.scanner.HeightmapBypass;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.NetherPortalFinder;
 import com.playermod.scanner.PacketPlayerFinder;
+import com.playermod.scanner.ActivityFinder;
 import com.playermod.scanner.TallGrassBypass;
 import com.playermod.render.BaseFinderHUD;
 
@@ -26,7 +27,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v37.0 — Clean Bypass: Light + Grass + Amethyst + Heightmap + PlayerFinder + ActivityScore
+ * PlayerMod v39.0 — Full Bypass: Light + Grass + Amethyst + Heightmap + PlayerFinder + Storage + Portal + ActivityScore
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
@@ -46,6 +47,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final AmethystBypass amethystBypass = AmethystBypass.getInstance();
     private static final HeightmapBypass heightmapBypass = HeightmapBypass.getInstance();
     private static final PacketPlayerFinder playerFinder = PacketPlayerFinder.getInstance();
+    private static final ActivityFinder activityFinder = ActivityFinder.getInstance();
     private static final NetherPortalFinder portalFinder = NetherPortalFinder.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
@@ -131,6 +133,7 @@ public class PlayerMod implements ClientModInitializer {
                 amethystBypass.resetAll();
                 heightmapBypass.resetAll();
                 playerFinder.resetAll();
+                activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
                 if (client.player != null) {
@@ -150,6 +153,7 @@ public class PlayerMod implements ClientModInitializer {
                     scanDelay = 60;
                     amethystBypass.scan();
                     heightmapBypass.scan();
+                    activityFinder.scan();
                     portalFinder.scan();
                 }
                 lastX = px;
@@ -162,6 +166,7 @@ public class PlayerMod implements ClientModInitializer {
                         tallGrassBypass.scan();
                         amethystBypass.scan();
                         heightmapBypass.scan();
+                        activityFinder.scan();
                         portalFinder.scan();
                         activityScore.recalculate();
                     }
@@ -172,8 +177,10 @@ public class PlayerMod implements ClientModInitializer {
                     activityScore.recalculate();
                     var bestActivity = activityScore.getBestCluster();
                     var bestPlayer = playerFinder.getBestCluster();
+                    var bestActivityFind = activityFinder.getBestDetection();
                     boolean found = (bestActivity != null && bestActivity.totalScore >= 50)
-                        || (bestPlayer != null && bestPlayer.flagCount >= 3);
+                        || (bestPlayer != null && bestPlayer.flagCount >= 3)
+                        || (bestActivityFind != null && bestActivityFind.score >= 40);
 
                     if (found) {
                         autoLoopFoundBase = true;

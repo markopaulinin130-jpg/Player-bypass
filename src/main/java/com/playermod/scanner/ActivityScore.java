@@ -41,6 +41,7 @@ public class ActivityScore {
     private static final double WEIGHT_HEIGHTMAP = 1.4;
     private static final double WEIGHT_PLAYER = 2.0;
     private static final double WEIGHT_PORTAL = 3.0;
+    private static final double WEIGHT_ACTIVITY = 2.5;
 
     /**
      * Recalculate all clusters from current scanner data.
@@ -60,6 +61,7 @@ public class ActivityScore {
         collectTallGrassPoints(allPoints);
         collectHeightmapPoints(allPoints);
         collectPlayerFinderPoints(allPoints);
+        collectActivityFinderPoints(allPoints);
         collectPortalPoints(allPoints);
 
         totalGrades = allPoints.size();
@@ -131,6 +133,20 @@ public class ActivityScore {
             p.score = (int)(cluster.flagCount * 15 * WEIGHT_PLAYER);
             p.source = "PLAYER";
             p.detail = cluster.getLabel() + " " + cluster.flagCount + " flags";
+            points.add(p);
+        }
+    }
+
+    private void collectActivityFinderPoints(List<GradePoint> points) {
+        ActivityFinder af = ActivityFinder.getInstance();
+        for (var det : af.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.score * WEIGHT_ACTIVITY);
+            p.source = "ACTIVITY_FIND";
+            p.detail = det.label + " " + det.totalBlocks + "blk";
             points.add(p);
         }
     }
@@ -272,6 +288,7 @@ public class ActivityScore {
         public String getLabel() {
             if (sourceCount >= 3) return "MULTI-DETECT";
             if (sources.contains("PORTAL")) return "PORTAL BASE";
+            if (sources.contains("ACTIVITY_FIND")) return "ACTIVITY BASE";
             if (sources.contains("PLAYER")) return "PLAYER FOUND";
             if (sources.contains("LIGHT")) return "LIGHT BASE";
             if (sources.contains("AMETHYST")) return "GEODE BASE";
