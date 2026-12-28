@@ -1,7 +1,6 @@
 package com.playermod.mixin;
 
 import com.playermod.PlayerMod;
-import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.PacketPlayerFinder;
 import net.minecraft.client.Minecraft;
@@ -92,11 +91,6 @@ public class ClientPacketListenerMixin {
                     }
                 }
             } catch (Exception ignored) {}
-
-            // Report to BaseFinder — timing is ALWAYS available
-            BaseFinder.getInstance().onChunkPacketReceived(
-                chunkX, chunkZ, dataSize, blockEntityCount, arrivalNano
-            );
 
             // ===== LIGHT BYPASS: Extract sky light data from chunk packet =====
             extractAndFeedLight(packet, chunkX, chunkZ);
@@ -297,8 +291,10 @@ public class ClientPacketListenerMixin {
                     blockZ = extractInt(blockPos, "getZ", "z");
                 } catch (Exception ignored) {}
 
-                // Report to BaseFinder — block destruction below y=0 is a HUGE signal
-                BaseFinder.getInstance().onBlockDestruction(blockX, blockY, blockZ, entityId, progress);
+                // Forward block destruction to PacketPlayerFinder as BLOCK_BREAK
+                if (blockY < 0 && progress >= 0) {
+                    PacketPlayerFinder.getInstance().onBlockUpdate(blockX, blockY, blockZ, "block_destruction", null);
+                }
             }
         } catch (Exception ignored) {
             // Safety — never crash
@@ -338,11 +334,6 @@ public class ClientPacketListenerMixin {
                         }
                     }
                 } catch (Exception ignored) {}
-            }
-
-            // Report sounds below y=50 to BaseFinder
-            if (soundY < 50 && (soundX != 0 || soundZ != 0)) {
-                BaseFinder.getInstance().onSoundBelowY50(soundX, soundY, soundZ);
             }
 
             // Forward ALL sounds to PacketPlayerFinder
