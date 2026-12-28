@@ -2,12 +2,19 @@ package com.playermod.mixin;
 
 import com.playermod.PlayerMod;
 import com.playermod.scanner.BaseFinder;
+import com.playermod.scanner.LightBypass;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.*;
+import net.minecraft.network.protocol.game.ClientboundLightUpdatePacketData;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.util.BitSet;
+import java.util.List;
 
 /**
  * v27.0 — 15-METHOD PACKET INTERCEPTION
@@ -89,9 +96,94 @@ public class ClientPacketListenerMixin {
             BaseFinder.getInstance().onChunkPacketReceived(
                 chunkX, chunkZ, dataSize, blockEntityCount, arrivalNano
             );
+
+            // ===== LIGHT BYPASS: Extract sky light data from chunk packet =====
+            extractAndFeedLight(packet, chunkX, chunkZ);
         } catch (Exception ignored) {
             // Safety — never crash from analysis
         }
+    }
+
+    // ===== LIGHT UPDATE PACKET (standalone light updates) =====
+    @Inject(method = "handleLightUpdatePacket", at = @At("TAIL"), require = 0)
+    private void playermod$onLightUpdate(ClientboundLightUpdatePacket packet, CallbackInfo ci) {
+        try {
+            int chunkX = extractInt(packet, "getX", "x");
+            int chunkZ = extractInt(packet, "getZ", "z");
+            feedLightData(packet, chunkX, chunkZ);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Extract light data from chunk+light packet and feed to LightBypass
+     */
+    private void extractAndFeedLight(ClientboundLevelChunkWithLightPacket packet, int chunkX, int chunkZ) {
+        try {
+            // Get the light data object
+            Object lightData = extractObject(packet, "getLightData", "lightData");
+            if (lightData == null) return;
+            feedLightDataFromObj(lightData, chunkX, chunkZ);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Extract light data from standalone light update packet
+     */
+    private void feedLightData(ClientboundLightUpdatePacket packet, int chunkX, int chunkZ) {
+        try {
+            Object lightData = extractObject(packet, "getLightData", "lightData");
+            if (lightData == null) return;
+            feedLightDataFromObj(lightData, chunkX, chunkZ);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Feed light data object to LightBypass scanner
+     */
+    @SuppressWarnings("unchecked")
+    private void feedLightDataFromObj(Object lightData, int chunkX, int chunkZ) {
+        try {
+            // Extract sky masks and updates from ClientboundLightUpdatePacketData
+            BitSet skyMask = null;
+            BitSet emptySkyMask = null;
+            List<byte[]> skyUpdates = null;
+
+            // getSkyYMask()
+            try {
+                Object obj = extractObject(lightData, "getSkyYMask", "skyYMask");
+                if (obj instanceof BitSet bs) skyMask = bs;
+            } catch (Exception ignored) {}
+
+            // getEmptySkyYMask()
+            try {
+                Object obj = extractObject(lightData, "getEmptySkyYMask", "emptySkyYMask");
+                if (obj instanceof BitSet bs) emptySkyMask = bs;
+            } catch (Exception ignored) {}
+
+            // getSkyUpdates()
+            try {
+                Object obj = extractObject(lightData, "getSkyUpdates", "skyUpdates");
+                if (obj instanceof List<?> list) skyUpdates = (List<byte[]>) list;
+            } catch (Exception ignored) {}
+
+            if (skyMask == null || skyUpdates == null) return;
+            if (emptySkyMask == null) emptySkyMask = new BitSet();
+
+            // Get world section info
+            Minecraft mc = Minecraft.getInstance();
+            ClientLevel level = mc.level;
+            if (level == null) return;
+
+            int sectionCount = level.getSectionsCount();
+            int bottomSectionY = level.getMinSectionY();
+
+            // Feed to LightBypass!
+            LightBypass.getInstance().onLightData(
+                chunkX, chunkZ,
+                skyMask, emptySkyMask, skyUpdates,
+                sectionCount, bottomSectionY
+            );
+        } catch (Exception ignored) {}
     }
 
     /**

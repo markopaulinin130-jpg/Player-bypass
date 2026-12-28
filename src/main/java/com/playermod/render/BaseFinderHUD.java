@@ -4,6 +4,7 @@ import com.playermod.PlayerMod;
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BaseFinder.BypassState;
 import com.playermod.scanner.BlockESP;
+import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.SusChunkFinder;
 import com.playermod.scanner.SusChunkFinder.SusLocation;
 import com.playermod.scanner.SusChunkFinder.SusType;
@@ -42,6 +43,7 @@ public class BaseFinderHUD {
 
     private final BaseFinder finder = BaseFinder.getInstance();
     private final SusChunkFinder susFinder = SusChunkFinder.getInstance();
+    private final LightBypass lightBypass = LightBypass.getInstance();
     private final BlockESP blockESP = BlockESP.getInstance();
     private long frameCount = 0;
 
@@ -84,6 +86,10 @@ public class BaseFinderHUD {
         int mw = font.width(mode);
         gfx.fill(screenW - mw - 8, 2, screenW - 2, 14, BG);
         gfx.text(font, mode, screenW - mw - 5, 4, modeColor);
+
+        // ===== LIGHT BYPASS — always active, both modes =====
+        renderLightBypass(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
 
         // Block ESP rendering (always, when active)
         if (blockESP.isActive()) {
@@ -643,6 +649,116 @@ public class BaseFinderHUD {
             int tw = font.width(turnMsg);
             gfx.fill(centerX - tw / 2 - 4, floorY - 2, centerX + tw / 2 + 4, floorY + 12, BG);
             gfx.text(font, turnMsg, centerX - tw / 2, floorY, ORANGE);
+        }
+    }
+
+    // ===== LIGHT BYPASS RENDERING =====
+    private static final int LIGHT_COLOR = 0xFFFF00FF; // magenta
+    private static final int LIGHT_BEAM  = 0x99FF00FF;
+
+    private void renderLightBypass(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                    Minecraft mc, Camera camera,
+                                    double camX, double camY, double camZ,
+                                    float yaw, float pitch,
+                                    double playerX, double playerZ,
+                                    int screenW, int screenH) {
+
+        if (!lightBypass.hasDetections()) return;
+
+        var detections = lightBypass.getDetections();
+
+        // Top-right light bypass counter (below mode indicator)
+        String lightLabel = "\u2600LIGHT " + lightBypass.getTotalFlagged() + "/" + lightBypass.getTotalAnalyzed();
+        int lw = font.width(lightLabel);
+        int ly = 16;
+        // If Block ESP is active, shift down
+        if (blockESP.isActive()) ly = 30;
+        gfx.fill(screenW - lw - 8, ly, screenW - 2, ly + 12, 0xAA440044);
+        gfx.text(font, lightLabel, screenW - lw - 5, ly + 2, LIGHT_COLOR);
+
+        // Render each light detection as beam + label
+        int rendered = 0;
+        for (var det : detections) {
+            if (rendered >= 10) break;
+
+            double dist = lightBypass.getDistanceTo(playerX, playerZ, det);
+            String line1 = "\u2620 LIGHT BASE X:" + det.centerX + " Z:" + det.centerZ;
+            String line2 = (int) dist + "m  " + det.flaggedSections + " sections";
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, 64, det.centerZ, screenW, screenH,
+                line1, line2, LIGHT_COLOR, LIGHT_BEAM);
+
+            // Target circle around light detection
+            renderTargetCircle(gfx, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerZ, screenW, screenH, 0x88FF00FF);
+
+            // Chunk highlight
+            renderChunkHighlight(gfx, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerZ, 1, screenW, screenH, 0x44FF00FF);
+
+            rendered++;
+        }
+
+        // Best light detection — show prominently at bottom
+        var best = lightBypass.getBestDetection();
+        if (best != null) {
+            double bestDist = lightBypass.getDistanceTo(playerX, playerZ, best);
+            String bottomMsg = "\u2600 LIGHT BASE: X:" + best.centerX + " Z:" + best.centerZ
+                + "  " + (int) bestDist + "m  (" + best.flaggedSections + " sections)";
+            int bmw = font.width(bottomMsg);
+            int by = screenH - 44;
+            gfx.fill(screenW / 2 - bmw / 2 - 4, by, screenW / 2 + bmw / 2 + 4, by + 12, 0xAA440044);
+            gfx.text(font, bottomMsg, screenW / 2 - bmw / 2, by + 2, LIGHT_COLOR);
+
+            // Floor arrows toward light base
+            renderSusFloorArrowsToPoint(gfx, mc, playerX, playerZ, yaw, screenW, screenH,
+                best.centerX, best.centerZ, LIGHT_COLOR);
+        }
+    }
+
+    // Helper — floor arrows to arbitrary point
+    private void renderSusFloorArrowsToPoint(GuiGraphicsExtractor gfx, Minecraft mc,
+                                              double playerX, double playerZ,
+                                              float playerYaw, int screenW, int screenH,
+                                              double targetX, double targetZ, int color) {
+        double dx = targetX - playerX;
+        double dz = targetZ - playerZ;
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 5) return;
+
+        double worldAngle = Math.toDegrees(Math.atan2(-dx, dz));
+        double relativeAngle = worldAngle - playerYaw;
+        while (relativeAngle > 180) relativeAngle -= 360;
+        while (relativeAngle < -180) relativeAngle += 360;
+
+        double animPhase = (frameCount % 40) / 40.0;
+        int floorY = screenH - 60; // higher up to not overlap other arrows
+        int centerX = screenW / 2;
+        var font = mc.font;
+
+        if (Math.abs(relativeAngle) <= 100) {
+            double screenOffset = (relativeAngle / 90.0) * (screenW / 3.0);
+            int arrowX = centerX + (int) screenOffset;
+            arrowX = Math.max(30, Math.min(arrowX, screenW - 30));
+
+            for (int i = 0; i < 5; i++) {
+                double t = (i + animPhase) / 5.0;
+                int chevY = floorY - (int)(t * 28);
+                double fade = 1.0 - (i * 0.18);
+                int alpha = (int)(200 * fade);
+                if (alpha < 40) alpha = 40;
+                int chevColor = (alpha << 24) | (color & 0x00FFFFFF);
+                int halfW = 8 - i;
+                if (halfW < 3) halfW = 3;
+                gfx.fill(arrowX - halfW, chevY + 3, arrowX - 1, chevY + 5, chevColor);
+                gfx.fill(arrowX + 1, chevY + 3, arrowX + halfW, chevY + 5, chevColor);
+                gfx.fill(arrowX - 1, chevY, arrowX + 1, chevY + 3, chevColor);
+            }
+
+            String distTxt = (int) dist + "m";
+            int tw = font.width(distTxt);
+            gfx.text(font, distTxt, arrowX - tw / 2, floorY + 4, (0xCC << 24) | (color & 0x00FFFFFF));
         }
     }
 

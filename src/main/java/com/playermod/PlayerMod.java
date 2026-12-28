@@ -2,6 +2,7 @@ package com.playermod;
 
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BlockESP;
+import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.SusChunkFinder;
 import com.playermod.render.BaseFinderHUD;
 
@@ -41,6 +42,7 @@ public class PlayerMod implements ClientModInitializer {
 
     private static final BaseFinder finder = BaseFinder.getInstance();
     private static final SusChunkFinder susFinder = SusChunkFinder.getInstance();
+    private static final LightBypass lightBypass = LightBypass.getInstance();
     private static final BlockESP blockESP = BlockESP.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -198,6 +200,7 @@ public class PlayerMod implements ClientModInitializer {
                 finder.resetAll();
                 susFinder.resetAll();
                 susFinder.clearChunkLoads();
+                lightBypass.resetAll();
                 blockESP.clear();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
