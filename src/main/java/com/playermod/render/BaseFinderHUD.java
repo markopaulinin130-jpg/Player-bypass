@@ -1248,9 +1248,10 @@ public class BaseFinderHUD {
         // Render chunk highlights for density detections
         for (var det : mobId.getDetections()) {
             if (det.type == MobIdBypass.DetectionType.DENSITY) {
-                renderProjectedLabel(gfx, font, camera, camX, camY, camZ, yaw, pitch,
-                    screenW, screenH, det.chunkX, det.chunkZ,
-                    det.label, det.score, 0xFFFF8800);
+                renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                    det.centerX, det.centerY, det.centerZ,
+                    screenW, screenH,
+                    det.label, det.detail, 0xFFFF8800, 0x80FF6600);
             }
         }
     }
