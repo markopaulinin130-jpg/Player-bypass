@@ -68,9 +68,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v41";
-        gfx.fill(2, 2, font.width("PlayerBypass v41") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v41", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v42";
+        gfx.fill(2, 2, font.width("PlayerBypass v42") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v42", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -842,62 +842,112 @@ public class BaseFinderHUD {
     // PROJECTED LABEL + BEAM
     // ==========================================
 
+    /**
+     * Project a world position to screen and render a chunk-sized colored highlight
+     * instead of a vertical beam column. The highlight covers the 16x16 chunk area.
+     */
     private void renderProjectedLabel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
                                        Minecraft mc, Camera camera,
                                        double camX, double camY, double camZ,
                                        float yaw, float pitch,
                                        double worldX, double worldY, double worldZ,
                                        int screenW, int screenH,
-                                       String line1, String line2, int color, int beamColor) {
-        double dx = worldX - camX;
-        double dy = worldY - camY;
-        double dz = worldZ - camZ;
+                                       String line1, String line2, int textColor, int fillColor) {
+        // Get chunk boundaries (16x16 area)
+        int cx = (int) Math.floor(worldX) >> 4;
+        int cz = (int) Math.floor(worldZ) >> 4;
+        double bx1 = cx * 16.0;
+        double bz1 = cz * 16.0;
+        double bx2 = bx1 + 16.0;
+        double bz2 = bz1 + 16.0;
 
         double yawRad = Math.toRadians(yaw);
         double pitchRad = Math.toRadians(pitch);
+        double fov = mc.options.fov().get();
+        double aspect = (double) screenW / screenH;
+        double tanHalfFov = Math.tan(Math.toRadians(fov / 2.0));
 
-        double rotX = dx * Math.cos(-yawRad) - dz * Math.sin(-yawRad);
-        double rotZ = dx * Math.sin(-yawRad) + dz * Math.cos(-yawRad);
-        double rotY = dy;
+        // Project all 4 corners of the chunk at detection Y level
+        double[][] corners = {
+            {bx1, worldY, bz1}, {bx2, worldY, bz1},
+            {bx2, worldY, bz2}, {bx1, worldY, bz2}
+        };
 
-        double viewZ = rotZ * Math.cos(-pitchRad) - rotY * Math.sin(-pitchRad);
-        double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
-        double viewX = rotX;
+        int minSX = Integer.MAX_VALUE, maxSX = Integer.MIN_VALUE;
+        int minSY = Integer.MAX_VALUE, maxSY = Integer.MIN_VALUE;
+        int validCorners = 0;
+        long sumSX = 0, sumSY = 0;
 
-        if (viewZ > 0) {
-            double fov = mc.options.fov().get();
-            double aspect = (double) screenW / screenH;
-            double tanHalfFov = Math.tan(Math.toRadians(fov / 2.0));
+        for (double[] corner : corners) {
+            double dx = corner[0] - camX;
+            double dy = corner[1] - camY;
+            double dz = corner[2] - camZ;
 
-            double ndcX = viewX / (viewZ * tanHalfFov * aspect);
-            double ndcY = viewY / (viewZ * tanHalfFov);
+            double rotX = dx * Math.cos(-yawRad) - dz * Math.sin(-yawRad);
+            double rotZ = dx * Math.sin(-yawRad) + dz * Math.cos(-yawRad);
+            double rotY = dy;
 
-            int sx = (int) ((1.0 - ndcX) * screenW / 2.0);
-            int sy = (int) ((1.0 - ndcY) * screenH / 2.0);
+            double viewZ = rotZ * Math.cos(-pitchRad) - rotY * Math.sin(-pitchRad);
+            double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
+            double viewX = rotX;
 
-            if (sx >= -50 && sx <= screenW + 50 && sy >= -50 && sy <= screenH + 50) {
-                sx = Math.max(10, Math.min(sx, screenW - 10));
-                sy = Math.max(20, Math.min(sy, screenH - 40));
+            if (viewZ > 0.5) {
+                double ndcX = viewX / (viewZ * tanHalfFov * aspect);
+                double ndcY = viewY / (viewZ * tanHalfFov);
 
-                double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.07);
-                int beamAlpha = (int)(((beamColor >> 24) & 0xFF) * pulse);
-                int pulsedBeam = (beamAlpha << 24) | (beamColor & 0x00FFFFFF);
+                int sx = (int) ((1.0 - ndcX) * screenW / 2.0);
+                int sy = (int) ((1.0 - ndcY) * screenH / 2.0);
 
-                double pX = mc.player != null ? mc.player.getX() : camX;
-                double pZ = mc.player != null ? mc.player.getZ() : camZ;
-                double bDist = Math.sqrt((worldX - pX) * (worldX - pX) + (worldZ - pZ) * (worldZ - pZ));
-                int beamW = bDist < 32 ? 3 : bDist < 64 ? 2 : 1;
-
-                gfx.fill(sx - beamW, 0, sx + beamW, screenH, pulsedBeam);
-
-                int w1 = font.width(line1);
-                int w2 = font.width(line2);
-                int maxW = Math.max(w1, w2);
-
-                gfx.fill(sx - maxW / 2 - 4, sy - 3, sx + maxW / 2 + 4, sy + 23, BG);
-                gfx.text(font, line1, sx - w1 / 2, sy, color);
-                gfx.text(font, line2, sx - w2 / 2, sy + 11, GRAY);
+                minSX = Math.min(minSX, sx);
+                maxSX = Math.max(maxSX, sx);
+                minSY = Math.min(minSY, sy);
+                maxSY = Math.max(maxSY, sy);
+                sumSX += sx;
+                sumSY += sy;
+                validCorners++;
             }
+        }
+
+        if (validCorners >= 2) {
+            // Clamp to screen with margin
+            minSX = Math.max(-20, minSX);
+            maxSX = Math.min(screenW + 20, maxSX);
+            minSY = Math.max(-20, minSY);
+            maxSY = Math.min(screenH + 20, maxSY);
+
+            // Ensure minimum visible size
+            if (maxSX - minSX < 6) { minSX -= 3; maxSX += 3; }
+            if (maxSY - minSY < 6) { minSY -= 3; maxSY += 3; }
+
+            // Pulsing chunk fill
+            double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.07);
+            int fillAlpha = (int) (((fillColor >> 24) & 0xFF) * pulse);
+            int pulsedFill = (fillAlpha << 24) | (fillColor & 0x00FFFFFF);
+
+            // Draw filled chunk rectangle (the main highlight)
+            gfx.fill(minSX, minSY, maxSX, maxSY, pulsedFill);
+
+            // Draw chunk border outline (brighter, thicker)
+            int borderAlpha = (int) (0xCC * pulse);
+            int borderColor = (borderAlpha << 24) | (textColor & 0x00FFFFFF);
+            gfx.fill(minSX, minSY, maxSX, minSY + 2, borderColor);     // top
+            gfx.fill(minSX, maxSY - 2, maxSX, maxSY, borderColor);     // bottom
+            gfx.fill(minSX, minSY, minSX + 2, maxSY, borderColor);     // left
+            gfx.fill(maxSX - 2, minSY, maxSX, maxSY, borderColor);     // right
+
+            // Label at projected center
+            int labelX = (int) (sumSX / validCorners);
+            int labelY = (int) (sumSY / validCorners);
+            labelX = Math.max(10, Math.min(labelX, screenW - 10));
+            labelY = Math.max(20, Math.min(labelY, screenH - 40));
+
+            int w1 = font.width(line1);
+            int w2 = font.width(line2);
+            int maxW = Math.max(w1, w2);
+
+            gfx.fill(labelX - maxW / 2 - 4, labelY - 3, labelX + maxW / 2 + 4, labelY + 23, BG);
+            gfx.text(font, line1, labelX - w1 / 2, labelY, textColor);
+            gfx.text(font, line2, labelX - w2 / 2, labelY + 11, GRAY);
         }
     }
 }
