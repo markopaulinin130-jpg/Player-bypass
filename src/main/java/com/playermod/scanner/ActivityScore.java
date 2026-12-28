@@ -4,22 +4,15 @@ import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * ActivityScore v1.0 — Combined Player Activity Scoring System
+ * ActivityScore v2.0 — v44 Full Upgrade
  *
- * Like Sus V3's "Grades & Clusters" system:
- * - Combines scores from ALL bypass methods
- * - Groups nearby suspicious chunks into CLUSTERS
- * - Ranks clusters from BEST (most likely base) to WORST
- *
- * Sources combined:
- *   1. LightBypass — sky light data anomalies
- *   2. TallGrassBypass — surface vegetation disturbance
- *   3. AmethystBypass — underground geode modification
- *   4. HeightmapBypass — covered column/shaft detection
- *   5. PacketPlayerFinder — real-time packet flags
- *
- * Each source contributes a weighted score per chunk area.
- * Clusters within 3 chunks of each other merge.
+ * Changes from v1.0:
+ *   1. SMART SCORING — TallGrass weight halved (too many false positives),
+ *      BlockEntity/Entropy/ChunkSize weights boosted, multi-source bonus
+ *   2. MULTI-CHUNK CLUSTERING — 3+ adjacent chunks = CONFIRMED flag
+ *   3. DISTANCE SORTING — nearest clusters shown first
+ *   4. PINPOINT Y — estimated depth of base from detection data
+ *   5. RAID FILTER — skip raided chunks in ALL scanners via shared RaidDetector
  */
 public class ActivityScore {
 
@@ -34,20 +27,26 @@ public class ActivityScore {
     // Cluster merge distance (in blocks)
     private static final double MERGE_DISTANCE = 48; // ~3 chunks
 
-    // Source weights
-    private static final double WEIGHT_LIGHT = 1.5;
-    private static final double WEIGHT_AMETHYST = 1.3;
-    private static final double WEIGHT_TALLGRASS = 1.0;
-    private static final double WEIGHT_HEIGHTMAP = 1.4;
-    private static final double WEIGHT_PLAYER = 2.0;
-    private static final double WEIGHT_PORTAL = 3.0;
-    private static final double WEIGHT_ACTIVITY = 2.5;
-    private static final double WEIGHT_SUNFLOWER = 1.2;
-    private static final double WEIGHT_SHEEP = 1.1;
-    private static final double WEIGHT_LEAVES = 1.8;
-    private static final double WEIGHT_CHUNK_SIZE = 2.0;
-    private static final double WEIGHT_ENTROPY = 2.2;
-    private static final double WEIGHT_TILE_DENSITY = 2.5;
+    // === SMART SCORING: v44 rebalanced weights ===
+    // High-confidence (packet/structural) = HIGH weight
+    private static final double WEIGHT_TILE_DENSITY = 3.0;  // was 2.5 — most reliable
+    private static final double WEIGHT_ENTROPY = 2.8;       // was 2.2 — very reliable
+    private static final double WEIGHT_CHUNK_SIZE = 2.5;    // was 2.0 — packet-based, hard to fake
+    private static final double WEIGHT_PORTAL = 3.0;        // unchanged — portals = player activity
+    private static final double WEIGHT_ACTIVITY = 2.5;      // unchanged
+    private static final double WEIGHT_PLAYER = 2.0;        // unchanged
+    private static final double WEIGHT_LEAVES = 2.0;        // was 1.8 — persistent leaves = definite
+    private static final double WEIGHT_LIGHT = 1.5;         // unchanged
+    private static final double WEIGHT_HEIGHTMAP = 1.4;     // unchanged
+    private static final double WEIGHT_AMETHYST = 1.3;      // unchanged
+    // Medium-confidence (surface scan) = LOWER weight
+    private static final double WEIGHT_SUNFLOWER = 1.0;     // was 1.2
+    private static final double WEIGHT_SHEEP = 0.8;         // was 1.1
+    // LOW-confidence (too many false positives) = HALVED
+    private static final double WEIGHT_TALLGRASS = 0.5;     // was 1.0 — HALVED, 99% false positive rate
+
+    // Multi-source bonus multiplier
+    private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
 
     /**
      * Recalculate all clusters from current scanner data.
@@ -61,7 +60,7 @@ public class ActivityScore {
 
         List<GradePoint> allPoints = new ArrayList<>();
 
-        // Collect grade points from each scanner
+        // Collect grade points from each scanner — with RAID FILTER
         collectLightPoints(allPoints);
         collectAmethystPoints(allPoints);
         collectTallGrassPoints(allPoints);
@@ -83,6 +82,29 @@ public class ActivityScore {
         // Cluster nearby points together
         List<ActivityCluster> rawClusters = clusterPoints(allPoints);
 
+        // === MULTI-CHUNK CLUSTERING BONUS ===
+        for (ActivityCluster cluster : rawClusters) {
+            // Count unique chunks in this cluster
+            Set<Long> uniqueChunks = new HashSet<>();
+            for (GradePoint p : cluster.points) {
+                int cx = (int) Math.floor(p.x) >> 4;
+                int cz = (int) Math.floor(p.z) >> 4;
+                uniqueChunks.add(((long) cx << 32) | (cz & 0xFFFFFFFFL));
+            }
+            cluster.chunkCount = uniqueChunks.size();
+
+            // Multi-source bonus: 3+ different sources = 30% score boost
+            if (cluster.sourceCount >= 3) {
+                cluster.totalScore = (int)(cluster.totalScore * MULTI_SOURCE_BONUS);
+            }
+
+            // Multi-chunk bonus: 3+ chunks = CONFIRMED, big bonus
+            if (cluster.chunkCount >= 3) {
+                cluster.confirmed = true;
+                cluster.totalScore = (int)(cluster.totalScore * 1.5); // 50% boost
+            }
+        }
+
         // Sort by total score descending
         rawClusters.sort((a, b) -> Integer.compare(b.totalScore, a.totalScore));
 
@@ -94,17 +116,36 @@ public class ActivityScore {
         }
     }
 
+    /**
+     * Get clusters sorted by distance to player (nearest first).
+     */
+    public List<ActivityCluster> getClustersByDistance(double playerX, double playerZ) {
+        List<ActivityCluster> sorted = new ArrayList<>(clusters);
+        sorted.sort((a, b) -> {
+            double da = a.getPinDistance(playerX, playerZ);
+            double db = b.getPinDistance(playerX, playerZ);
+            return Double.compare(da, db);
+        });
+        return sorted;
+    }
+
+    // === RAID-FILTERED COLLECTORS ===
+
+    private boolean isChunkRaided(double x, double z) {
+        int cx = (int) Math.floor(x) >> 4;
+        int cz = (int) Math.floor(z) >> 4;
+        return RaidDetector.isRaided(cx, cz);
+    }
+
     private void collectLightPoints(List<GradePoint> points) {
         LightBypass light = LightBypass.getInstance();
         if (!light.hasDetections()) return;
-
         for (var det : light.getDetections()) {
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = 40; // underground estimate
             p.score = (int)(det.flaggedSections * 15 * WEIGHT_LIGHT);
-            p.source = "LIGHT";
-            p.detail = det.flaggedSections + " sections";
+            p.source = "LIGHT"; p.detail = det.flaggedSections + " sections";
             points.add(p);
         }
     }
@@ -112,12 +153,11 @@ public class ActivityScore {
     private void collectAmethystPoints(List<GradePoint> points) {
         AmethystBypass amethyst = AmethystBypass.getInstance();
         for (var anomaly : amethyst.getAnomalies()) {
+            if (isChunkRaided(anomaly.centerX, anomaly.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = anomaly.centerX;
-            p.z = anomaly.centerZ;
+            p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 20; // geodes deep
             p.score = (int)(anomaly.score * WEIGHT_AMETHYST);
-            p.source = "AMETHYST";
-            p.detail = anomaly.reasons.isEmpty() ? "" : anomaly.reasons.get(0);
+            p.source = "AMETHYST"; p.detail = anomaly.reasons.isEmpty() ? "" : anomaly.reasons.get(0);
             points.add(p);
         }
     }
@@ -125,13 +165,12 @@ public class ActivityScore {
     private void collectTallGrassPoints(List<GradePoint> points) {
         TallGrassBypass grass = TallGrassBypass.getInstance();
         for (var anomaly : grass.getAnomalies()) {
-            if (anomaly.score < 10) continue; // skip weak
+            if (anomaly.score < 15) continue; // raised threshold from 10 to 15
+            if (isChunkRaided(anomaly.centerX, anomaly.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = anomaly.centerX;
-            p.z = anomaly.centerZ;
+            p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 60; // surface
             p.score = (int)(anomaly.score * WEIGHT_TALLGRASS);
-            p.source = "GRASS";
-            p.detail = anomaly.holeCount + "h " + anomaly.torchCount + "t";
+            p.source = "GRASS"; p.detail = anomaly.holeCount + "h " + anomaly.torchCount + "t";
             points.add(p);
         }
     }
@@ -140,11 +179,9 @@ public class ActivityScore {
         PacketPlayerFinder pf = PacketPlayerFinder.getInstance();
         for (var cluster : pf.getClusters()) {
             GradePoint p = new GradePoint();
-            p.x = cluster.centerX;
-            p.z = cluster.centerZ;
+            p.x = cluster.centerX; p.z = cluster.centerZ; p.y = cluster.centerY;
             p.score = (int)(cluster.flagCount * 15 * WEIGHT_PLAYER);
-            p.source = "PLAYER";
-            p.detail = cluster.getLabel() + " " + cluster.flagCount + " flags";
+            p.source = "PLAYER"; p.detail = cluster.getLabel() + " " + cluster.flagCount + " flags";
             points.add(p);
         }
     }
@@ -153,12 +190,11 @@ public class ActivityScore {
         ActivityFinder af = ActivityFinder.getInstance();
         for (var det : af.getDetections()) {
             if (det.score < 10) continue;
+            // ActivityFinder already has its own raid filter, no double-check needed
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_ACTIVITY);
-            p.source = "ACTIVITY_FIND";
-            p.detail = det.label + " " + det.totalBlocks + "blk";
+            p.source = "ACTIVITY_FIND"; p.detail = det.label + " " + det.totalBlocks + "blk";
             points.add(p);
         }
     }
@@ -166,12 +202,11 @@ public class ActivityScore {
     private void collectPortalPoints(List<GradePoint> points) {
         NetherPortalFinder nf = NetherPortalFinder.getInstance();
         for (var det : nf.getDetections()) {
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_PORTAL);
-            p.source = "PORTAL";
-            p.detail = det.label + " " + det.obsidianCount + "obs";
+            p.source = "PORTAL"; p.detail = det.label + " " + det.obsidianCount + "obs";
             if (det.portalCount > 0) p.detail += " " + det.portalCount + "ptl";
             points.add(p);
         }
@@ -181,12 +216,11 @@ public class ActivityScore {
         SunflowerBypass sf = SunflowerBypass.getInstance();
         for (var det : sf.getDetections()) {
             if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_SUNFLOWER);
-            p.source = "SUNFLOWER";
-            p.detail = det.label + " " + det.sunflowerCount + "sf";
+            p.source = "SUNFLOWER"; p.detail = det.label + " " + det.sunflowerCount + "sf";
             points.add(p);
         }
     }
@@ -195,12 +229,11 @@ public class ActivityScore {
         SheepBypass sh = SheepBypass.getInstance();
         for (var det : sh.getDetections()) {
             if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_SHEEP);
-            p.source = "SHEEP";
-            p.detail = det.label + " " + det.sheepCount + "sheep";
+            p.source = "SHEEP"; p.detail = det.label + " " + det.sheepCount + "sheep";
             points.add(p);
         }
     }
@@ -209,12 +242,11 @@ public class ActivityScore {
         LeavesBypass lv = LeavesBypass.getInstance();
         for (var det : lv.getDetections()) {
             if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_LEAVES);
-            p.source = "LEAVES";
-            p.detail = det.label + " " + det.persistentCount + "pst";
+            p.source = "LEAVES"; p.detail = det.label + " " + det.persistentCount + "pst";
             points.add(p);
         }
     }
@@ -223,12 +255,11 @@ public class ActivityScore {
         ChunkPacketSizeBypass cs = ChunkPacketSizeBypass.getInstance();
         for (var det : cs.getDetections()) {
             if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = 30; // deep underground
             p.score = (int)(det.score * WEIGHT_CHUNK_SIZE);
-            p.source = "PACKET_SIZE";
-            p.detail = det.label + " " + det.chunkCount + "ch " + String.format("%.1f", det.avgSizeRatio) + "x";
+            p.source = "PACKET_SIZE"; p.detail = det.label + " " + det.chunkCount + "ch " + String.format("%.1f", det.avgSizeRatio) + "x";
             points.add(p);
         }
     }
@@ -237,12 +268,11 @@ public class ActivityScore {
         BlockPaletteEntropyBypass ep = BlockPaletteEntropyBypass.getInstance();
         for (var det : ep.getDetections()) {
             if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_ENTROPY);
-            p.source = "ENTROPY";
-            p.detail = det.label + " " + det.maxUniqueBlocks + "types " + det.totalNonNaturalBlocks + "blk";
+            p.source = "ENTROPY"; p.detail = det.label + " " + det.maxUniqueBlocks + "types " + det.totalNonNaturalBlocks + "blk";
             points.add(p);
         }
     }
@@ -251,12 +281,11 @@ public class ActivityScore {
         BlockEntityDensityBypass td = BlockEntityDensityBypass.getInstance();
         for (var det : td.getDetections()) {
             if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = det.centerX;
-            p.z = det.centerZ;
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_TILE_DENSITY);
-            p.source = "TILE_DENSITY";
-            p.detail = det.label + " " + det.totalBlockEntities + "tiles " + det.totalHighValue + "hv";
+            p.source = "TILE_DENSITY"; p.detail = det.label + " " + det.totalBlockEntities + "tiles " + det.totalHighValue + "hv";
             points.add(p);
         }
     }
@@ -264,12 +293,11 @@ public class ActivityScore {
     private void collectHeightmapPoints(List<GradePoint> points) {
         HeightmapBypass hmap = HeightmapBypass.getInstance();
         for (var anomaly : hmap.getAnomalies()) {
+            if (isChunkRaided(anomaly.centerX, anomaly.centerZ)) continue; // RAID FILTER
             GradePoint p = new GradePoint();
-            p.x = anomaly.centerX;
-            p.z = anomaly.centerZ;
+            p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 50; // covered = underground
             p.score = (int)(anomaly.score * WEIGHT_HEIGHTMAP);
-            p.source = "HEIGHTMAP";
-            p.detail = anomaly.type + " (" + anomaly.coveredColumns + " cols)";
+            p.source = "HEIGHTMAP"; p.detail = anomaly.type + " (" + anomaly.coveredColumns + " cols)";
             points.add(p);
         }
     }
@@ -290,7 +318,6 @@ public class ActivityScore {
             cluster.addPoint(seed);
             merged[i] = true;
 
-            // Find all points near this cluster
             boolean changed = true;
             while (changed) {
                 changed = false;
@@ -328,27 +355,31 @@ public class ActivityScore {
 
     // ======= DATA CLASSES =======
 
-    private static class GradePoint {
-        double x, z;
+    static class GradePoint {
+        double x, z, y; // y = estimated depth
         int score;
-        String source; // LIGHT, AMETHYST, GRASS, HEIGHTMAP, PLAYER
+        String source;
         String detail;
     }
 
     public static class ActivityCluster {
         public double centerX, centerZ;
         public int totalScore;
-        public int gradeCount; // number of grade points in cluster
-        public int sourceCount; // number of different sources
+        public int gradeCount;
+        public int sourceCount;
         public Set<String> sources = new HashSet<>();
         public List<String> details = new ArrayList<>();
 
-        // PINPOINT — precise weighted coordinates
-        public double pinX, pinZ;
+        // PINPOINT — precise weighted coordinates + Y depth
+        public double pinX, pinZ, pinY; // pinY = estimated base depth
         public int confidence; // 0-100
 
-        // Track all points for centroid calculation
-        private final List<GradePoint> points = new ArrayList<>();
+        // MULTI-CHUNK
+        public int chunkCount = 1;
+        public boolean confirmed = false; // 3+ chunks = confirmed base
+
+        // Track all points
+        final List<GradePoint> points = new ArrayList<>();
 
         void addPoint(GradePoint p) {
             points.add(p);
@@ -364,31 +395,31 @@ public class ActivityScore {
             if (points.isEmpty()) return;
             // Simple centroid
             double sumX = 0, sumZ = 0;
-            for (GradePoint p : points) {
-                sumX += p.x;
-                sumZ += p.z;
-            }
+            for (GradePoint p : points) { sumX += p.x; sumZ += p.z; }
             centerX = sumX / points.size();
             centerZ = sumZ / points.size();
             sourceCount = sources.size();
 
             // PINPOINT: score-weighted centroid (higher score = more influence)
-            double wSum = 0, wX = 0, wZ = 0;
+            double wSum = 0, wX = 0, wZ = 0, wY = 0;
             for (GradePoint p : points) {
                 double w = (double) p.score * p.score; // square for precision
                 wX += p.x * w;
                 wZ += p.z * w;
+                wY += p.y * w;
                 wSum += w;
             }
             if (wSum > 0) {
                 pinX = wX / wSum;
                 pinZ = wZ / wSum;
+                pinY = wY / wSum; // estimated Y depth
             } else {
                 pinX = centerX;
                 pinZ = centerZ;
+                pinY = 40; // default underground estimate
             }
 
-            // Confidence: more sources + higher score + tighter spread = more confident
+            // Confidence calculation — v44 upgraded
             double spread = 0;
             for (GradePoint p : points) {
                 double dx = p.x - pinX, dz = p.z - pinZ;
@@ -396,7 +427,16 @@ public class ActivityScore {
             }
             spread = points.size() > 1 ? spread / points.size() : 0;
             int spreadBonus = spread < 16 ? 30 : spread < 32 ? 20 : spread < 64 ? 10 : 0;
-            confidence = Math.min(100, sourceCount * 18 + Math.min(40, totalScore / 5) + spreadBonus);
+
+            // Base confidence
+            int conf = sourceCount * 18 + Math.min(40, totalScore / 5) + spreadBonus;
+            // Multi-chunk bonus
+            if (chunkCount >= 3) conf += 15;
+            else if (chunkCount >= 2) conf += 8;
+            // Confirmed bonus
+            if (confirmed) conf += 10;
+
+            confidence = Math.min(100, conf);
         }
 
         double distanceTo(double x, double z) {
@@ -410,15 +450,11 @@ public class ActivityScore {
             return minDist;
         }
 
-        /**
-         * Get compass direction from player to pinpoint.
-         */
         public String getCompass(double playerX, double playerZ) {
             double dx = pinX - playerX;
             double dz = pinZ - playerZ;
-            double angle = Math.toDegrees(Math.atan2(dx, -dz)); // MC: -Z = north
+            double angle = Math.toDegrees(Math.atan2(dx, -dz));
             if (angle < 0) angle += 360;
-
             if (angle < 22.5 || angle >= 337.5) return "N";
             if (angle < 67.5) return "NE";
             if (angle < 112.5) return "E";
@@ -430,8 +466,31 @@ public class ActivityScore {
         }
 
         /**
-         * Get bearing in degrees from player to pinpoint.
+         * Get animated compass arrow that ROTATES with player yaw.
+         * Returns unicode arrow pointing toward the base relative to player facing.
          */
+        public String getRotatingArrow(double playerX, double playerZ, float playerYaw) {
+            double dx = pinX - playerX;
+            double dz = pinZ - playerZ;
+            // World bearing to target
+            double worldAngle = Math.toDegrees(Math.atan2(dx, -dz));
+            if (worldAngle < 0) worldAngle += 360;
+            // Relative to player facing
+            double relAngle = worldAngle - playerYaw;
+            while (relAngle < 0) relAngle += 360;
+            while (relAngle >= 360) relAngle -= 360;
+
+            // 8-direction arrow
+            if (relAngle < 22.5 || relAngle >= 337.5) return "\u2191"; // ahead
+            if (relAngle < 67.5) return "\u2197"; // front-right
+            if (relAngle < 112.5) return "\u2192"; // right
+            if (relAngle < 157.5) return "\u2198"; // back-right
+            if (relAngle < 202.5) return "\u2193"; // behind
+            if (relAngle < 247.5) return "\u2199"; // back-left
+            if (relAngle < 292.5) return "\u2190"; // left
+            return "\u2196"; // front-left
+        }
+
         public int getBearing(double playerX, double playerZ) {
             double dx = pinX - playerX;
             double dz = pinZ - playerZ;
@@ -440,16 +499,27 @@ public class ActivityScore {
             return (int) angle;
         }
 
-        /**
-         * Get distance from player to pinpoint.
-         */
         public double getPinDistance(double playerX, double playerZ) {
             double dx = pinX - playerX;
             double dz = pinZ - playerZ;
             return Math.sqrt(dx * dx + dz * dz);
         }
 
+        /**
+         * Get narrowing radius indicator.
+         * Returns how "close" you are to the base, from FAR to HERE.
+         */
+        public String getNarrowingRadius(double playerX, double playerZ) {
+            double dist = getPinDistance(playerX, playerZ);
+            if (dist > 500) return "\u25CB\u25CB\u25CB\u25CB"; // ○○○○ FAR
+            if (dist > 200) return "\u25CF\u25CB\u25CB\u25CB"; // ●○○○
+            if (dist > 100) return "\u25CF\u25CF\u25CB\u25CB"; // ●●○○
+            if (dist > 50)  return "\u25CF\u25CF\u25CF\u25CB"; // ●●●○
+            return "\u25CF\u25CF\u25CF\u25CF"; // ●●●● HERE
+        }
+
         public String getLabel() {
+            if (confirmed) return "CONFIRMED";
             if (sourceCount >= 3) return "MULTI-DETECT";
             if (sources.contains("TILE_DENSITY")) return "STORAGE BASE";
             if (sources.contains("PORTAL")) return "PORTAL BASE";
@@ -468,7 +538,7 @@ public class ActivityScore {
         }
 
         public int getRank() {
-            return totalScore + (sourceCount * 20);
+            return totalScore + (sourceCount * 20) + (confirmed ? 100 : 0);
         }
     }
 }

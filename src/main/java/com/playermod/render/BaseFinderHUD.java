@@ -68,9 +68,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v43";
-        gfx.fill(2, 2, font.width("PlayerBypass v43") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v43", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v44";
+        gfx.fill(2, 2, font.width("PlayerBypass v44") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v44", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -402,33 +402,57 @@ public class BaseFinderHUD {
 
     private void renderActivityScore(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
                                       int screenW, int screenH) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return;
+        double playerX = mc.player.getX();
+        double playerZ = mc.player.getZ();
+
         ActivityScore activity = ActivityScore.getInstance();
         var clusters = activity.getClusters();
         if (clusters.isEmpty()) return;
 
         var best = activity.getBestCluster();
         if (best != null && best.totalScore > 20) {
-            String bestLabel = "BEST SPOT " + activity.getTotalGrades() + " GRADES "
+            // CONFIRMED tag if 3+ chunks
+            String confirmedTag = best.confirmed ? "\u2605 CONFIRMED " : "";
+            String bestLabel = confirmedTag + "BEST SPOT " + activity.getTotalGrades() + " GRADES "
                 + clusters.size() + " CLUSTERS";
             int bw = font.width(bestLabel);
             int bx = (screenW - bw) / 2;
             int by = 20;
-            gfx.fill(bx - 4, by - 2, bx + bw + 4, by + 12, 0x88005500);
-            gfx.text(font, bestLabel, bx, by, GREEN);
+            int bgCol = best.confirmed ? 0xAA004400 : 0x88005500;
+            gfx.fill(bx - 4, by - 2, bx + bw + 4, by + 12, bgCol);
+            gfx.text(font, bestLabel, bx, by, best.confirmed ? LIME : GREEN);
 
-            String info = best.getLabel() + " X:" + (int)best.centerX + " Z:" + (int)best.centerZ
-                + " (" + best.totalScore + "pts " + best.sourceCount + "src)";
+            // Distance sorted: show nearest distance
+            double bestDist = best.getPinDistance(playerX, playerZ);
+            String info = best.getLabel() + " X:" + (int)best.pinX + " Z:" + (int)best.pinZ
+                + " (" + best.totalScore + "pts " + best.sourceCount + "src "
+                + (int)bestDist + "m)";
             int iw = font.width(info);
             gfx.fill((screenW - iw) / 2 - 4, by + 13, (screenW + iw) / 2 + 4, by + 25, BG);
             gfx.text(font, info, (screenW - iw) / 2, by + 15, YELLOW);
+        }
+
+        // Show NEAREST cluster (distance-sorted), if different from best
+        var nearestClusters = activity.getClustersByDistance(playerX, playerZ);
+        if (!nearestClusters.isEmpty() && nearestClusters.get(0) != best) {
+            var nearest = nearestClusters.get(0);
+            double nearDist = nearest.getPinDistance(playerX, playerZ);
+            String nearLabel = "NEAREST: " + nearest.getLabel() + " "
+                + (int)nearDist + "m  " + nearest.totalScore + "pts";
+            int nw = font.width(nearLabel);
+            gfx.fill((screenW - nw) / 2 - 4, 50, (screenW + nw) / 2 + 4, 62, 0x88003355);
+            gfx.text(font, nearLabel, (screenW - nw) / 2, 52, CYAN);
         }
 
         var worst = activity.getWorstCluster();
         if (worst != null && clusters.size() > 1) {
             String worstLabel = "WORST SPOT " + worst.gradeCount + " GRADES " + worst.totalScore + " " + worst.getLabel();
             int ww = font.width(worstLabel);
-            gfx.fill((screenW - ww) / 2 - 4, 38, (screenW + ww) / 2 + 4, 52, 0x88550000);
-            gfx.text(font, worstLabel, (screenW - ww) / 2, 40, RED);
+            int wy = nearestClusters.size() > 0 && nearestClusters.get(0) != best ? 65 : 38;
+            gfx.fill((screenW - ww) / 2 - 4, wy, (screenW + ww) / 2 + 4, wy + 14, 0x88550000);
+            gfx.text(font, worstLabel, (screenW - ww) / 2, wy + 2, RED);
         }
     }
 
@@ -863,54 +887,61 @@ public class BaseFinderHUD {
         double dist = best.getPinDistance(playerX, playerZ);
         String compass = best.getCompass(playerX, playerZ);
         int bearing = best.getBearing(playerX, playerZ);
+        // ROTATING arrow — follows player yaw!
+        String rotArrow = best.getRotatingArrow(playerX, playerZ, yaw);
+        // NARROWING radius
+        String radius = best.getNarrowingRadius(playerX, playerZ);
 
-        // Pinpoint panel — bottom center, above hotbar
-        int panelW = 200;
+        // Pinpoint panel — bottom center, above hotbar — WIDER for more info
+        int panelW = 220;
         int panelX = (screenW - panelW) / 2;
-        int panelY = screenH - 72;
+        int panelY = screenH - 84; // slightly higher for 3 lines
 
         // Background
         int bgColor = best.confidence >= 70 ? 0xBB003300 : best.confidence >= 40 ? 0xBB333300 : 0xBB330000;
-        gfx.fill(panelX, panelY, panelX + panelW, panelY + 32, bgColor);
+        gfx.fill(panelX, panelY, panelX + panelW, panelY + 44, bgColor);
 
-        // Border based on confidence
-        int borderColor = best.confidence >= 70 ? 0xFF00FF00 : best.confidence >= 40 ? 0xFFFFFF00 : 0xFFFF5500;
-        gfx.fill(panelX, panelY, panelX + panelW, panelY + 1, borderColor);
-        gfx.fill(panelX, panelY + 31, panelX + panelW, panelY + 32, borderColor);
-        gfx.fill(panelX, panelY, panelX + 1, panelY + 32, borderColor);
-        gfx.fill(panelX + panelW - 1, panelY, panelX + panelW, panelY + 32, borderColor);
-
-        // Line 1: PINPOINT + compass arrow + distance
-        String compassArrow;
-        switch (compass) {
-            case "N": compassArrow = "\u2191"; break;
-            case "NE": compassArrow = "\u2197"; break;
-            case "E": compassArrow = "\u2192"; break;
-            case "SE": compassArrow = "\u2198"; break;
-            case "S": compassArrow = "\u2193"; break;
-            case "SW": compassArrow = "\u2199"; break;
-            case "W": compassArrow = "\u2190"; break;
-            case "NW": compassArrow = "\u2196"; break;
-            default: compassArrow = "\u2022"; break;
+        // Border based on confidence — pulsing for CONFIRMED
+        double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.1);
+        int borderColor;
+        if (best.confirmed) {
+            // Pulsing bright green for confirmed bases
+            int alpha = (int)(0xCC + 0x33 * pulse);
+            borderColor = (alpha << 24) | 0x00FF00;
+        } else {
+            borderColor = best.confidence >= 70 ? 0xFF00FF00 : best.confidence >= 40 ? 0xFFFFFF00 : 0xFFFF5500;
         }
+        gfx.fill(panelX, panelY, panelX + panelW, panelY + 1, borderColor);
+        gfx.fill(panelX, panelY + 43, panelX + panelW, panelY + 44, borderColor);
+        gfx.fill(panelX, panelY, panelX + 1, panelY + 44, borderColor);
+        gfx.fill(panelX + panelW - 1, panelY, panelX + panelW, panelY + 44, borderColor);
 
-        String line1 = "\u25CE PINPOINT " + compassArrow + " " + compass + " " + bearing
+        // Line 1: PINPOINT + rotating arrow + compass + bearing + distance + confidence
+        String confirmed = best.confirmed ? "\u2605 " : "\u25CE ";
+        String line1 = confirmed + "PINPOINT " + rotArrow + " " + compass + " " + bearing
             + "\u00B0  " + (int)dist + "m  " + best.confidence + "%";
         int l1w = font.width(line1);
         gfx.text(font, line1, panelX + (panelW - l1w) / 2, panelY + 3, borderColor);
 
-        // Line 2: exact coordinates
-        String line2 = "X:" + (int)best.pinX + " Z:" + (int)best.pinZ
-            + "  " + best.getLabel() + " " + best.sourceCount + "src";
+        // Line 2: exact coordinates + Y depth + label
+        String line2 = "X:" + (int)best.pinX + " Y:" + (int)best.pinY + " Z:" + (int)best.pinZ
+            + "  " + best.getLabel();
         int l2w = font.width(line2);
         gfx.text(font, line2, panelX + (panelW - l2w) / 2, panelY + 16, WHITE);
 
-        // Also render a chunk highlight at the pinpoint location
+        // Line 3: narrowing radius + source count + chunk count
+        String line3 = radius + "  " + best.sourceCount + "src  "
+            + best.chunkCount + "chunks  " + best.gradeCount + "grades";
+        int l3w = font.width(line3);
+        int radiusColor = dist < 50 ? LIME : dist < 100 ? GREEN : dist < 200 ? YELLOW : GRAY;
+        gfx.text(font, line3, panelX + (panelW - l3w) / 2, panelY + 29, radiusColor);
+
+        // Chunk highlight at the pinpoint location
         renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
-            best.pinX, 64, best.pinZ, screenW, screenH,
-            "\u25CE PINPOINT " + best.confidence + "%",
-            (int)dist + "m " + compass + " " + bearing + "\u00B0",
-            borderColor, best.confidence >= 70 ? 0x6600FF00 : 0x55FFFF00);
+            best.pinX, best.pinY, best.pinZ, screenW, screenH,
+            confirmed + "PINPOINT " + best.confidence + "%",
+            (int)dist + "m " + compass + " Y:" + (int)best.pinY,
+            borderColor, best.confirmed ? 0x7700FF00 : best.confidence >= 70 ? 0x6600FF00 : 0x55FFFF00);
     }
 
     /**
