@@ -102,6 +102,8 @@ public class TallGrassBypass {
         int grassBlockCount = 0;   // normal grass blocks (for ratio)
         int surfaceBlockCount = 0; // total surface blocks checked
         int placedBlockCount = 0;  // obviously player-placed blocks on surface
+        int farmCount = 0;         // farmland, crops, sugar cane, etc.
+        int plantCount = 0;        // player-planted vegetation
         Set<String> susBlocks = new HashSet<>();
 
         for (int x = 0; x < 16; x++) {
@@ -228,6 +230,53 @@ public class TallGrassBypass {
                     placedBlockCount++;
                     susBlocks.add(surfaceName);
                 }
+
+                // === FARM / CROP DETECTION ===
+                // Farmland = tilled soil = player farming
+                if (surfaceName.equals("farmland")) {
+                    farmCount++;
+                    susBlocks.add("farmland");
+                }
+                // Crops on surface or one above
+                if (surfaceName.equals("wheat") || surfaceName.equals("carrots")
+                    || surfaceName.equals("potatoes") || surfaceName.equals("beetroots")
+                    || surfaceName.equals("melon_stem") || surfaceName.equals("pumpkin_stem")
+                    || surfaceName.equals("attached_melon_stem") || surfaceName.equals("attached_pumpkin_stem")
+                    || surfaceName.equals("sweet_berry_bush") || surfaceName.equals("torchflower")
+                    || surfaceName.equals("pitcher_plant") || surfaceName.equals("pitcher_crop")) {
+                    farmCount++;
+                    susBlocks.add(surfaceName);
+                }
+                // Sugar cane, bamboo, cactus = player-placed farms
+                if (surfaceName.equals("sugar_cane") || surfaceName.equals("bamboo")
+                    || surfaceName.equals("cactus") || surfaceName.equals("kelp")
+                    || surfaceName.equals("kelp_plant")) {
+                    plantCount++;
+                    susBlocks.add(surfaceName);
+                }
+                // Melon/pumpkin blocks = harvested farm nearby
+                if (surfaceName.equals("melon") || surfaceName.equals("pumpkin")) {
+                    plantCount++;
+                    susBlocks.add(surfaceName);
+                }
+                // Composters, hoppers, water = farm infrastructure
+                if (surfaceName.equals("composter") || surfaceName.equals("hopper")
+                    || surfaceName.equals("water") || surfaceName.equals("dispenser")) {
+                    farmCount++;
+                    susBlocks.add(surfaceName + "_farm");
+                }
+                // Check one block above surface for crops too
+                pos.setY(surfaceY + 1);
+                try {
+                    String aboveName2 = getBlockName(chunk.getBlockState(pos).getBlock());
+                    if (aboveName2.equals("wheat") || aboveName2.equals("carrots")
+                        || aboveName2.equals("potatoes") || aboveName2.equals("beetroots")
+                        || aboveName2.equals("sugar_cane") || aboveName2.equals("bamboo")
+                        || aboveName2.equals("sweet_berry_bush")) {
+                        farmCount++;
+                        susBlocks.add(aboveName2 + "_above");
+                    }
+                } catch (Exception ignored) {}
             }
         }
 
@@ -252,6 +301,15 @@ public class TallGrassBypass {
         // Player-placed blocks
         score += placedBlockCount * 10;
 
+        // === FARM / PLANT SCORING ===
+        // Farmland + crops = 100% player activity
+        if (farmCount >= 3) score += farmCount * 12;  // very sus
+        if (farmCount >= 10) score += 30;              // definite farm
+        if (farmCount >= 20) score += 50;              // massive farm
+        // Sugar cane, bamboo, cactus farms
+        if (plantCount >= 3) score += plantCount * 10;
+        if (plantCount >= 10) score += 25;             // big plant farm
+
         // Missing grass ratio — if most grass blocks have no vegetation,
         // it could be natural. Only suspicious if localized
         if (grassBlockCount > 50 && missingGrassCount > grassBlockCount * 0.8) {
@@ -272,6 +330,8 @@ public class TallGrassBypass {
         anomaly.pathCount = pathCount;
         anomaly.coarseDirtCount = coarseDirtCount;
         anomaly.placedBlockCount = placedBlockCount;
+        anomaly.farmCount = farmCount;
+        anomaly.plantCount = plantCount;
         anomaly.score = Math.min(99, score);
         anomaly.susBlocks = susBlocks;
         return anomaly;
@@ -322,6 +382,8 @@ public class TallGrassBypass {
         public int pathCount;
         public int coarseDirtCount;
         public int placedBlockCount;
+        public int farmCount;
+        public int plantCount;
         public int score;
         public Set<String> susBlocks = new HashSet<>();
     }

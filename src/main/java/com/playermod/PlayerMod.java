@@ -1,7 +1,10 @@
 package com.playermod;
 
+import com.playermod.scanner.ActivityScore;
+import com.playermod.scanner.AmethystBypass;
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BlockESP;
+import com.playermod.scanner.HeightmapBypass;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.MobIdBypass;
 import com.playermod.scanner.TallGrassBypass;
@@ -25,7 +28,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v24.0 — Dual mode: Player Bypass + SusChunk Finder
+ * PlayerMod v36.0 — Full Bypass Suite: Light + MobID + TallGrass + Amethyst + Heightmap + ActivityScore
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
@@ -48,6 +51,9 @@ public class PlayerMod implements ClientModInitializer {
     private static final BlockESP blockESP = BlockESP.getInstance();
     private static final MobIdBypass mobIdBypass = MobIdBypass.getInstance();
     private static final TallGrassBypass tallGrassBypass = TallGrassBypass.getInstance();
+    private static final AmethystBypass amethystBypass = AmethystBypass.getInstance();
+    private static final HeightmapBypass heightmapBypass = HeightmapBypass.getInstance();
+    private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
     private static final KeyMapping.Category PLAYERMOD_CATEGORY =
@@ -208,6 +214,9 @@ public class PlayerMod implements ClientModInitializer {
                 blockESP.clear();
                 mobIdBypass.resetAll();
                 tallGrassBypass.resetAll();
+                amethystBypass.resetAll();
+                heightmapBypass.resetAll();
+                activityScore.resetAll();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
                         Component.literal("\u00a7d[PlayerMod] \u00a7fCleared all data")
@@ -238,8 +247,10 @@ public class PlayerMod implements ClientModInitializer {
                         susRtpPending = true;
                         susScanDelay = 60; // 3 seconds to let chunks load
                         susFinder.resetForRtp();
-                        // Scan mob IDs immediately on RTP
+                        // Scan mob IDs + amethyst + heightmap immediately on RTP
                         mobIdBypass.scan();
+                        amethystBypass.scan();
+                        heightmapBypass.scan();
                     }
 
                     lastX = px;
@@ -250,9 +261,13 @@ public class PlayerMod implements ClientModInitializer {
                         if (susScanDelay <= 0) {
                             susRtpPending = false;
                             susFinder.startScan();
-                            // Also scan tall grass + mob IDs after chunks loaded
+                            // Also scan tall grass + mob IDs + amethyst after chunks loaded
                             tallGrassBypass.scan();
                             mobIdBypass.scan();
+                            amethystBypass.scan();
+                            heightmapBypass.scan();
+                            // Recalculate combined activity score
+                            activityScore.recalculate();
                         }
                     }
 
@@ -263,11 +278,14 @@ public class PlayerMod implements ClientModInitializer {
                             if (susFinder.isScanComplete()) {
                                 // Also scan mobs every tick during auto-loop
                                 susFinder.scanMobIndicators();
+                                activityScore.recalculate();
 
-                                // Check if we found a good base OR mob indicators
+                                // Check if we found a good base OR mob indicators OR activity cluster
                                 var best = susFinder.getBestUnraided();
-                                if (best != null && (best.unraidedConfidence >= SUS_LOOP_MIN_CONFIDENCE
-                                    || best.hasMobIndicator || best.hasOrphanChunks)) {
+                                var bestActivity = activityScore.getBestCluster();
+                                boolean activityHit = bestActivity != null && bestActivity.totalScore >= 50;
+                                if (activityHit || (best != null && (best.unraidedConfidence >= SUS_LOOP_MIN_CONFIDENCE
+                                    || best.hasMobIndicator || best.hasOrphanChunks))) {
                                     // FOUND BASE! Stop loop, alert player
                                     susAutoLoopFoundBase = true;
                                     susAutoLoop = false;

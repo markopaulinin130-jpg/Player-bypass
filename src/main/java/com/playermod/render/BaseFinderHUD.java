@@ -1,9 +1,12 @@
 package com.playermod.render;
 
 import com.playermod.PlayerMod;
+import com.playermod.scanner.ActivityScore;
+import com.playermod.scanner.AmethystBypass;
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.BaseFinder.BypassState;
 import com.playermod.scanner.BlockESP;
+import com.playermod.scanner.HeightmapBypass;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.MobIdBypass;
 import com.playermod.scanner.TallGrassBypass;
@@ -101,6 +104,16 @@ public class BaseFinderHUD {
         // ===== TALL GRASS BYPASS — below mob ID =====
         renderTallGrassPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
+
+        // ===== AMETHYST BYPASS — below tall grass =====
+        renderAmethystPanel(gfx, font, screenW, screenH);
+
+        // ===== HEIGHTMAP BYPASS — below amethyst =====
+        renderHeightmapPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // ===== ACTIVITY SCORE — top center =====
+        renderActivityScore(gfx, font, screenW, screenH);
 
         // Block ESP rendering (always, when active)
         if (blockESP.isActive()) {
@@ -1224,11 +1237,143 @@ public class BaseFinderHUD {
         // Render beams to best anomaly
         var best = tallGrassBypass.getBestAnomaly();
         if (best != null && best.score > 20) {
+            String grassLabel = "\u2618 GRASS X:" + (int)best.centerX + " Z:" + (int)best.centerZ;
+            String grassInfo = best.score + "% | " + best.holeCount + " holes " + best.torchCount + " torches";
+            if (best.farmCount > 0) grassInfo += " " + best.farmCount + " farm";
+            if (best.plantCount > 0) grassInfo += " " + best.plantCount + " plants";
             renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                 best.centerX, 70, best.centerZ, screenW, screenH,
-                "\u2618 GRASS X:" + (int)best.centerX + " Z:" + (int)best.centerZ,
-                best.score + "% | " + best.holeCount + " holes " + best.torchCount + " torches",
-                0xFF88FF88, 0x6688FF88);
+                grassLabel, grassInfo, 0xFF88FF88, 0x6688FF88);
+        }
+    }
+
+    // ==========================================
+    // AMETHYST BYPASS PANEL
+    // ==========================================
+
+    private void renderAmethystPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+            int screenW, int screenH) {
+        AmethystBypass amethyst = AmethystBypass.getInstance();
+        var anomalies = amethyst.getAnomalies();
+        if (anomalies.isEmpty()) return;
+
+        int panelW = 160;
+        int panelX = screenW - panelW - 4;
+        // Position below mob ID and tall grass panels (approximate)
+        int panelY = screenH / 2 + 60;
+
+        // Header
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, "\u2666 AMETHYST BYPASS", panelX, panelY + 2, PURPLE);
+        panelY += 14;
+
+        int shown = 0;
+        for (var a : anomalies) {
+            if (shown >= 5) break;
+            String line = "X:" + (int)a.centerX + " Z:" + (int)a.centerZ
+                + " " + a.score + "% " + a.type;
+            int color = a.score >= 50 ? RED : a.score >= 30 ? ORANGE : YELLOW;
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+    }
+
+    // ==========================================
+    // HEIGHTMAP BYPASS PANEL
+    // ==========================================
+
+    private void renderHeightmapPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+            Minecraft mc, Camera camera,
+            double camX, double camY, double camZ,
+            float yaw, float pitch,
+            double playerX, double playerZ,
+            int screenW, int screenH) {
+        HeightmapBypass hmap = HeightmapBypass.getInstance();
+        var anomalies = hmap.getAnomalies();
+        if (anomalies.isEmpty()) return;
+
+        int panelW = 170;
+        int panelX = screenW - panelW - 4;
+        // Position below amethyst panel
+        int panelY = screenH / 2 + 140;
+
+        // Header
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, "\u25A6 HEIGHTMAP (" + hmap.getTotalCoveredColumns() + " cols)", panelX, panelY + 2, CYAN);
+        panelY += 14;
+
+        int shown = 0;
+        for (var a : anomalies) {
+            if (shown >= 5) break;
+            String line = a.type + " X:" + (int)a.centerX + " Z:" + (int)a.centerZ;
+            int color = a.score >= 60 ? RED : a.score >= 30 ? ORANGE : YELLOW;
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+
+            String detail = a.coveredColumns + " covered " + a.shaftColumns + " shaft " + a.score + "%";
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, detail, panelX + 4, panelY + 2, GRAY);
+            panelY += 12;
+            shown++;
+        }
+
+        // Beam to best heightmap anomaly
+        var best = hmap.getBestAnomaly();
+        if (best != null && best.score > 25) {
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                best.centerX, 60, best.centerZ, screenW, screenH,
+                "\u25A6 " + best.type + " X:" + (int)best.centerX + " Z:" + (int)best.centerZ,
+                best.coveredColumns + " covered " + best.shaftColumns + " shaft " + best.score + "%",
+                0xFF55FFFF, 0x6655FFFF);
+        }
+    }
+
+    // ==========================================
+    // ACTIVITY SCORE — TOP CENTER (BEST/WORST SPOT)
+    // ==========================================
+
+    private void renderActivityScore(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+            int screenW, int screenH) {
+        ActivityScore activity = ActivityScore.getInstance();
+        var clusters = activity.getClusters();
+        if (clusters.isEmpty()) return;
+
+        // === BEST SPOT — top center ===
+        var best = activity.getBestCluster();
+        if (best != null && best.totalScore > 20) {
+            String bestLabel = "BEST SPOT - " + activity.getTotalGrades() + " GRADES "
+                + best.gradeCount + " " + clusters.size() + " CLUSTERS";
+            int bw = font.width(bestLabel);
+            int bx = (screenW - bw) / 2;
+            int by = 20;
+
+            // Green background box
+            gfx.fill(bx - 4, by - 2, bx + bw + 4, by + 12, 0x88005500);
+            gfx.text(font, bestLabel, bx, by, GREEN);
+
+            // Label underneath with cluster info
+            String info = best.getLabel() + " X:" + (int)best.centerX + " Z:" + (int)best.centerZ
+                + " (" + best.totalScore + " pts, " + best.sourceCount + " sources)";
+            int iw = font.width(info);
+            int ix = (screenW - iw) / 2;
+            gfx.fill(ix - 4, by + 13, ix + iw + 4, by + 25, BG);
+            gfx.text(font, info, ix, by + 15, YELLOW);
+        }
+
+        // === WORST SPOT — below best ===
+        var worst = activity.getWorstCluster();
+        if (worst != null && clusters.size() > 1) {
+            String worstLabel = "WORST SPOT - " + worst.gradeCount + " GRADES "
+                + worst.totalScore + " " + worst.getLabel();
+            int ww = font.width(worstLabel);
+            int wx = (screenW - ww) / 2;
+            int wy = 40;
+
+            gfx.fill(wx - 4, wy - 2, wx + ww + 4, wy + 12, 0x88550000);
+            gfx.text(font, worstLabel, wx, wy, RED);
         }
     }
 }

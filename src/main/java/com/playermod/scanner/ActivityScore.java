@@ -1,0 +1,294 @@
+package com.playermod.scanner;
+
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * ActivityScore v1.0 — Combined Player Activity Scoring System
+ *
+ * Like Sus V3's "Grades & Clusters" system:
+ * - Combines scores from ALL bypass methods
+ * - Groups nearby suspicious chunks into CLUSTERS
+ * - Ranks clusters from BEST (most likely base) to WORST
+ *
+ * Sources combined:
+ *   1. LightBypass — sky light data anomalies
+ *   2. TallGrassBypass — surface vegetation disturbance
+ *   3. AmethystBypass — underground geode modification
+ *   4. MobIdBypass — entity ID gap analysis
+ *   5. SusChunkFinder — mob indicators + block scanning
+ *
+ * Each source contributes a weighted score per chunk area.
+ * Clusters within 3 chunks of each other merge.
+ */
+public class ActivityScore {
+
+    private static final ActivityScore INSTANCE = new ActivityScore();
+    public static ActivityScore getInstance() { return INSTANCE; }
+
+    private final List<ActivityCluster> clusters = new CopyOnWriteArrayList<>();
+    private ActivityCluster bestCluster = null;
+    private ActivityCluster worstCluster = null;
+    private int totalGrades = 0;
+
+    // Cluster merge distance (in blocks)
+    private static final double MERGE_DISTANCE = 48; // ~3 chunks
+
+    // Source weights
+    private static final double WEIGHT_LIGHT = 1.5;
+    private static final double WEIGHT_AMETHYST = 1.3;
+    private static final double WEIGHT_TALLGRASS = 1.0;
+    private static final double WEIGHT_MOBID = 0.8;
+    private static final double WEIGHT_SUSCHUNK = 1.2;
+    private static final double WEIGHT_HEIGHTMAP = 1.4;
+
+    /**
+     * Recalculate all clusters from current scanner data.
+     * Call after all scanners have completed their scans.
+     */
+    public void recalculate() {
+        clusters.clear();
+        bestCluster = null;
+        worstCluster = null;
+        totalGrades = 0;
+
+        List<GradePoint> allPoints = new ArrayList<>();
+
+        // Collect grade points from each scanner
+        collectLightPoints(allPoints);
+        collectAmethystPoints(allPoints);
+        collectTallGrassPoints(allPoints);
+        collectMobIdPoints(allPoints);
+        collectSusChunkPoints(allPoints);
+        collectHeightmapPoints(allPoints);
+
+        totalGrades = allPoints.size();
+
+        if (allPoints.isEmpty()) return;
+
+        // Cluster nearby points together
+        List<ActivityCluster> rawClusters = clusterPoints(allPoints);
+
+        // Sort by total score descending
+        rawClusters.sort((a, b) -> Integer.compare(b.totalScore, a.totalScore));
+
+        clusters.addAll(rawClusters);
+
+        if (!clusters.isEmpty()) {
+            bestCluster = clusters.get(0);
+            worstCluster = clusters.get(clusters.size() - 1);
+        }
+    }
+
+    private void collectLightPoints(List<GradePoint> points) {
+        LightBypass light = LightBypass.getInstance();
+        if (!light.hasDetections()) return;
+
+        for (var det : light.getDetections()) {
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.flaggedSections * 15 * WEIGHT_LIGHT);
+            p.source = "LIGHT";
+            p.detail = det.flaggedSections + " sections";
+            points.add(p);
+        }
+    }
+
+    private void collectAmethystPoints(List<GradePoint> points) {
+        AmethystBypass amethyst = AmethystBypass.getInstance();
+        for (var anomaly : amethyst.getAnomalies()) {
+            GradePoint p = new GradePoint();
+            p.x = anomaly.centerX;
+            p.z = anomaly.centerZ;
+            p.score = (int)(anomaly.score * WEIGHT_AMETHYST);
+            p.source = "AMETHYST";
+            p.detail = anomaly.reasons.isEmpty() ? "" : anomaly.reasons.get(0);
+            points.add(p);
+        }
+    }
+
+    private void collectTallGrassPoints(List<GradePoint> points) {
+        TallGrassBypass grass = TallGrassBypass.getInstance();
+        for (var anomaly : grass.getAnomalies()) {
+            if (anomaly.score < 10) continue; // skip weak
+            GradePoint p = new GradePoint();
+            p.x = anomaly.centerX;
+            p.z = anomaly.centerZ;
+            p.score = (int)(anomaly.score * WEIGHT_TALLGRASS);
+            p.source = "GRASS";
+            p.detail = anomaly.holeCount + "h " + anomaly.torchCount + "t";
+            points.add(p);
+        }
+    }
+
+    private void collectMobIdPoints(List<GradePoint> points) {
+        MobIdBypass mobId = MobIdBypass.getInstance();
+        int suspicion = mobId.getSuspicionScore();
+        if (suspicion < 15) return;
+
+        // MobID is area-wide, so place it at player location
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc.player == null) return;
+
+        GradePoint p = new GradePoint();
+        p.x = mc.player.getX();
+        p.z = mc.player.getZ();
+        p.score = (int)(suspicion * WEIGHT_MOBID);
+        p.source = "MOBID";
+        p.detail = suspicion + "% suspicion";
+        points.add(p);
+    }
+
+    private void collectSusChunkPoints(List<GradePoint> points) {
+        SusChunkFinder sus = SusChunkFinder.getInstance();
+        if (!sus.isScanComplete()) return;
+
+        for (var loc : sus.getSusLocations()) {
+            GradePoint p = new GradePoint();
+            p.x = loc.centerX;
+            p.z = loc.centerZ;
+            p.score = (int)(loc.unraidedConfidence * WEIGHT_SUSCHUNK);
+            p.source = "BLOCKS";
+            p.detail = loc.type.name();
+            points.add(p);
+        }
+    }
+
+    private void collectHeightmapPoints(List<GradePoint> points) {
+        HeightmapBypass hmap = HeightmapBypass.getInstance();
+        for (var anomaly : hmap.getAnomalies()) {
+            GradePoint p = new GradePoint();
+            p.x = anomaly.centerX;
+            p.z = anomaly.centerZ;
+            p.score = (int)(anomaly.score * WEIGHT_HEIGHTMAP);
+            p.source = "HEIGHTMAP";
+            p.detail = anomaly.type + " (" + anomaly.coveredColumns + " cols)";
+            points.add(p);
+        }
+    }
+
+    /**
+     * Cluster nearby grade points into ActivityClusters.
+     * Points within MERGE_DISTANCE blocks merge.
+     */
+    private List<ActivityCluster> clusterPoints(List<GradePoint> points) {
+        List<ActivityCluster> result = new ArrayList<>();
+        boolean[] merged = new boolean[points.size()];
+
+        for (int i = 0; i < points.size(); i++) {
+            if (merged[i]) continue;
+
+            ActivityCluster cluster = new ActivityCluster();
+            GradePoint seed = points.get(i);
+            cluster.addPoint(seed);
+            merged[i] = true;
+
+            // Find all points near this cluster
+            boolean changed = true;
+            while (changed) {
+                changed = false;
+                for (int j = i + 1; j < points.size(); j++) {
+                    if (merged[j]) continue;
+                    GradePoint candidate = points.get(j);
+                    if (cluster.distanceTo(candidate.x, candidate.z) <= MERGE_DISTANCE) {
+                        cluster.addPoint(candidate);
+                        merged[j] = true;
+                        changed = true;
+                    }
+                }
+            }
+
+            cluster.finalize();
+            result.add(cluster);
+        }
+
+        return result;
+    }
+
+    public void resetAll() {
+        clusters.clear();
+        bestCluster = null;
+        worstCluster = null;
+        totalGrades = 0;
+    }
+
+    // ======= GETTERS =======
+    public List<ActivityCluster> getClusters() { return clusters; }
+    public ActivityCluster getBestCluster() { return bestCluster; }
+    public ActivityCluster getWorstCluster() { return worstCluster; }
+    public int getTotalGrades() { return totalGrades; }
+    public int getClusterCount() { return clusters.size(); }
+
+    // ======= DATA CLASSES =======
+
+    private static class GradePoint {
+        double x, z;
+        int score;
+        String source; // LIGHT, AMETHYST, GRASS, MOBID, BLOCKS
+        String detail;
+    }
+
+    public static class ActivityCluster {
+        public double centerX, centerZ;
+        public int totalScore;
+        public int gradeCount; // number of grade points in cluster
+        public int sourceCount; // number of different sources
+        public Set<String> sources = new HashSet<>();
+        public List<String> details = new ArrayList<>();
+
+        // Track all points for centroid calculation
+        private final List<GradePoint> points = new ArrayList<>();
+
+        void addPoint(GradePoint p) {
+            points.add(p);
+            totalScore += p.score;
+            gradeCount++;
+            sources.add(p.source);
+            if (p.detail != null && !p.detail.isEmpty()) {
+                details.add(p.source + ":" + p.detail);
+            }
+        }
+
+        void finalize() {
+            if (points.isEmpty()) return;
+            // Calculate centroid
+            double sumX = 0, sumZ = 0;
+            for (GradePoint p : points) {
+                sumX += p.x;
+                sumZ += p.z;
+            }
+            centerX = sumX / points.size();
+            centerZ = sumZ / points.size();
+            sourceCount = sources.size();
+        }
+
+        double distanceTo(double x, double z) {
+            if (points.isEmpty()) return Double.MAX_VALUE;
+            // Distance to nearest point in cluster
+            double minDist = Double.MAX_VALUE;
+            for (GradePoint p : points) {
+                double dx = p.x - x, dz = p.z - z;
+                double dist = Math.sqrt(dx * dx + dz * dz);
+                if (dist < minDist) minDist = dist;
+            }
+            return minDist;
+        }
+
+        public String getLabel() {
+            if (sourceCount >= 3) return "MULTI-DETECT";
+            if (sources.contains("LIGHT")) return "LIGHT BASE";
+            if (sources.contains("AMETHYST")) return "GEODE BASE";
+            if (sources.contains("HEIGHTMAP")) return "COVERED BASE";
+            if (sources.contains("BLOCKS")) return "BLOCK BASE";
+            if (sources.contains("GRASS")) return "SURFACE";
+            if (sources.contains("MOBID")) return "ENTITY SUS";
+            return "ACTIVITY";
+        }
+
+        public int getRank() {
+            // Higher score + more sources = better rank
+            return totalScore + (sourceCount * 20);
+        }
+    }
+}
