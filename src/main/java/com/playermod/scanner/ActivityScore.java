@@ -343,6 +343,10 @@ public class ActivityScore {
         public Set<String> sources = new HashSet<>();
         public List<String> details = new ArrayList<>();
 
+        // PINPOINT — precise weighted coordinates
+        public double pinX, pinZ;
+        public int confidence; // 0-100
+
         // Track all points for centroid calculation
         private final List<GradePoint> points = new ArrayList<>();
 
@@ -358,7 +362,7 @@ public class ActivityScore {
 
         void computeFinal() {
             if (points.isEmpty()) return;
-            // Calculate centroid
+            // Simple centroid
             double sumX = 0, sumZ = 0;
             for (GradePoint p : points) {
                 sumX += p.x;
@@ -367,11 +371,36 @@ public class ActivityScore {
             centerX = sumX / points.size();
             centerZ = sumZ / points.size();
             sourceCount = sources.size();
+
+            // PINPOINT: score-weighted centroid (higher score = more influence)
+            double wSum = 0, wX = 0, wZ = 0;
+            for (GradePoint p : points) {
+                double w = (double) p.score * p.score; // square for precision
+                wX += p.x * w;
+                wZ += p.z * w;
+                wSum += w;
+            }
+            if (wSum > 0) {
+                pinX = wX / wSum;
+                pinZ = wZ / wSum;
+            } else {
+                pinX = centerX;
+                pinZ = centerZ;
+            }
+
+            // Confidence: more sources + higher score + tighter spread = more confident
+            double spread = 0;
+            for (GradePoint p : points) {
+                double dx = p.x - pinX, dz = p.z - pinZ;
+                spread += Math.sqrt(dx * dx + dz * dz);
+            }
+            spread = points.size() > 1 ? spread / points.size() : 0;
+            int spreadBonus = spread < 16 ? 30 : spread < 32 ? 20 : spread < 64 ? 10 : 0;
+            confidence = Math.min(100, sourceCount * 18 + Math.min(40, totalScore / 5) + spreadBonus);
         }
 
         double distanceTo(double x, double z) {
             if (points.isEmpty()) return Double.MAX_VALUE;
-            // Distance to nearest point in cluster
             double minDist = Double.MAX_VALUE;
             for (GradePoint p : points) {
                 double dx = p.x - x, dz = p.z - z;
@@ -379,6 +408,45 @@ public class ActivityScore {
                 if (dist < minDist) minDist = dist;
             }
             return minDist;
+        }
+
+        /**
+         * Get compass direction from player to pinpoint.
+         */
+        public String getCompass(double playerX, double playerZ) {
+            double dx = pinX - playerX;
+            double dz = pinZ - playerZ;
+            double angle = Math.toDegrees(Math.atan2(dx, -dz)); // MC: -Z = north
+            if (angle < 0) angle += 360;
+
+            if (angle < 22.5 || angle >= 337.5) return "N";
+            if (angle < 67.5) return "NE";
+            if (angle < 112.5) return "E";
+            if (angle < 157.5) return "SE";
+            if (angle < 202.5) return "S";
+            if (angle < 247.5) return "SW";
+            if (angle < 292.5) return "W";
+            return "NW";
+        }
+
+        /**
+         * Get bearing in degrees from player to pinpoint.
+         */
+        public int getBearing(double playerX, double playerZ) {
+            double dx = pinX - playerX;
+            double dz = pinZ - playerZ;
+            double angle = Math.toDegrees(Math.atan2(dx, -dz));
+            if (angle < 0) angle += 360;
+            return (int) angle;
+        }
+
+        /**
+         * Get distance from player to pinpoint.
+         */
+        public double getPinDistance(double playerX, double playerZ) {
+            double dx = pinX - playerX;
+            double dz = pinZ - playerZ;
+            return Math.sqrt(dx * dx + dz * dz);
         }
 
         public String getLabel() {
@@ -400,7 +468,6 @@ public class ActivityScore {
         }
 
         public int getRank() {
-            // Higher score + more sources = better rank
             return totalScore + (sourceCount * 20);
         }
     }

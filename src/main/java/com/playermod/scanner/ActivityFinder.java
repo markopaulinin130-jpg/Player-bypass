@@ -134,6 +134,11 @@ public class ActivityFinder {
         double avgX = 0, avgY = 0, avgZ = 0;
         List<String> foundTypes = new ArrayList<>();
 
+        // Raid detection counters
+        int airInBaseSections = 0;
+        int solidInBaseSections = 0;
+        int waterLavaInBase = 0;
+
         int minSection = level.getMinSectionY();
 
         for (int sectionIdx = 0; sectionIdx < level.getSectionsCount(); sectionIdx++) {
@@ -147,6 +152,9 @@ public class ActivityFinder {
                 LevelChunkSection section = chunk.getSection(sectionIdx);
                 if (section == null || section.hasOnlyAir()) continue;
 
+                boolean sectionHasPlayerBlocks = false;
+                int secAir = 0, secSolid = 0, secWater = 0;
+
                 for (int x = 0; x < 16; x++) {
                     for (int y = 0; y < 16; y++) {
                         int worldY = baseY + y;
@@ -155,14 +163,30 @@ public class ActivityFinder {
                         for (int z = 0; z < 16; z++) {
                             try {
                                 var state = section.getBlockState(x, y, z);
-                                if (state == null || state.isAir()) continue;
+                                if (state == null) continue;
+
+                                if (state.isAir()) {
+                                    secAir++;
+                                    continue;
+                                }
 
                                 var block = state.getBlock();
                                 var regKey = BuiltInRegistries.BLOCK.getKey(block);
-                                if (regKey == null) continue;
+                                if (regKey == null) { secSolid++; continue; }
                                 String name = regKey.getPath();
 
+                                // Count fluids (raid indicator: flooding)
+                                if (name.equals("water") || name.equals("lava")
+                                    || name.equals("flowing_water") || name.equals("flowing_lava")) {
+                                    secWater++;
+                                    secSolid++;
+                                    continue;
+                                }
+
+                                secSolid++;
+
                                 if (isPlayerBlock(name)) {
+                                    sectionHasPlayerBlocks = true;
                                     int val = getBlockValue(name);
                                     totalValue += val;
                                     totalBlocks++;
@@ -183,43 +207,99 @@ public class ActivityFinder {
                         }
                     }
                 }
+
+                // Track air/solid only for sections with player blocks
+                if (sectionHasPlayerBlocks) {
+                    airInBaseSections += secAir;
+                    solidInBaseSections += secSolid;
+                    waterLavaInBase += secWater;
+                }
             } catch (Exception ignored) {}
         }
 
         // Need at least 2 player blocks to flag
-        if (totalBlocks >= 2) {
-            avgX /= totalBlocks;
-            avgY /= totalBlocks;
-            avgZ /= totalBlocks;
+        if (totalBlocks < 2) return;
 
-            ActivityDetection det = new ActivityDetection();
-            det.chunkX = cx;
-            det.chunkZ = cz;
-            det.centerX = avgX;
-            det.centerY = avgY;
-            det.centerZ = avgZ;
-            det.totalBlocks = totalBlocks;
-            det.highCount = highCount;
-            det.medCount = medCount;
-            det.lowCount = lowCount;
-            det.foundTypes = foundTypes;
+        // === RAID DETECTION ===
+        int totalInSections = airInBaseSections + solidInBaseSections;
+        double airRatio = totalInSections > 0 ? (double) airInBaseSections / totalInSections : 0;
 
-            // Score: weighted sum, capped at 100
-            det.score = Math.min(100, totalValue);
+        boolean raided = false;
+        String raidReason = "";
 
-            // Label
-            if (highCount >= 10) det.label = "MEGA BASE";
-            else if (highCount >= 5) det.label = "BASE FOUND";
-            else if (highCount >= 2) det.label = "PLAYER BASE";
-            else if (totalBlocks >= 10) det.label = "ACTIVITY";
-            else if (medCount >= 2) det.label = "UTILITY";
-            else if (totalBlocks >= 3) det.label = "TRACES";
-            else det.label = "MINOR";
-
-            detections.add(det);
-            totalDetections++;
-            detections.sort((a, b) -> Integer.compare(b.score, a.score));
+        // High air ratio = blown up / mined out (normal underground: 5-15%, room: 20-35%, raided: 50%+)
+        if (airRatio > 0.50) {
+            raided = true;
+            raidReason = "BLOWN_UP";
         }
+        // Massive water/lava flooding at base level = griefed
+        if (waterLavaInBase > 25) {
+            raided = true;
+            raidReason = "FLOODED";
+        }
+
+        // Check for vertical exposure: sample columns above base,
+        // if many are open to sky = exposed from above = raided
+        if (!raided && totalBlocks > 0) {
+            int exposedColumns = 0;
+            int sampledColumns = 0;
+            int baseAvgY = (int)(avgY / totalBlocks);
+            for (int sx = 2; sx < 16; sx += 4) {
+                for (int sz = 2; sz < 16; sz += 4) {
+                    sampledColumns++;
+                    int consecutiveAir = 0;
+                    for (int checkY = baseAvgY; checkY < baseAvgY + 40 && checkY < 120; checkY++) {
+                        try {
+                            var pos = new net.minecraft.core.BlockPos(cx * 16 + sx, checkY, cz * 16 + sz);
+                            var bs = level.getBlockState(pos);
+                            if (bs != null && bs.isAir()) consecutiveAir++;
+                            else consecutiveAir = 0;
+                        } catch (Exception e) { break; }
+                    }
+                    if (consecutiveAir >= 15) exposedColumns++;
+                }
+            }
+            // If 3+ of 16 sampled columns are exposed = raided (dug/blown open)
+            if (exposedColumns >= 3) {
+                raided = true;
+                raidReason = "EXPOSED";
+            }
+        }
+
+        // Skip raided bases entirely
+        if (raided) return;
+
+        avgX /= totalBlocks;
+        avgY /= totalBlocks;
+        avgZ /= totalBlocks;
+
+        ActivityDetection det = new ActivityDetection();
+        det.chunkX = cx;
+        det.chunkZ = cz;
+        det.centerX = avgX;
+        det.centerY = avgY;
+        det.centerZ = avgZ;
+        det.totalBlocks = totalBlocks;
+        det.highCount = highCount;
+        det.medCount = medCount;
+        det.lowCount = lowCount;
+        det.foundTypes = foundTypes;
+
+        // Score: weighted sum, capped at 100
+        det.score = Math.min(100, totalValue);
+
+        // Label
+        if (highCount >= 10) det.label = "MEGA BASE";
+        else if (highCount >= 5) det.label = "BASE FOUND";
+        else if (highCount >= 2) det.label = "PLAYER BASE";
+        else if (totalBlocks >= 10) det.label = "ACTIVITY";
+        else if (medCount >= 2) det.label = "UTILITY";
+        else if (totalBlocks >= 3) det.label = "TRACES";
+        else det.label = "MINOR";
+
+        detections.add(det);
+        totalDetections++;
+        detections.sort((a, b) -> Integer.compare(b.score, a.score));
     }
 
     public void resetAll() {

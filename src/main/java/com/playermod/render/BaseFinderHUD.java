@@ -68,9 +68,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v42";
-        gfx.fill(2, 2, font.width("PlayerBypass v42") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v42", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v43";
+        gfx.fill(2, 2, font.width("PlayerBypass v43") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v43", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -125,6 +125,10 @@ public class BaseFinderHUD {
 
         // === ACTIVITY SCORE — top center ===
         renderActivityScore(gfx, font, screenW, screenH);
+
+        // === PINPOINT — precise base location ===
+        renderPinpoint(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
 
         // === AUTO-LOOP indicator ===
         PlayerMod pm = PlayerMod.getInstance();
@@ -841,6 +845,73 @@ public class BaseFinderHUD {
     // ==========================================
     // PROJECTED LABEL + BEAM
     // ==========================================
+
+    // ==========================================
+    // PINPOINT — precise base location with compass
+    // ==========================================
+
+    private void renderPinpoint(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                 Minecraft mc, Camera camera,
+                                 double camX, double camY, double camZ,
+                                 float yaw, float pitch,
+                                 double playerX, double playerZ,
+                                 int screenW, int screenH) {
+        ActivityScore activity = ActivityScore.getInstance();
+        var best = activity.getBestCluster();
+        if (best == null || best.totalScore < 30) return;
+
+        double dist = best.getPinDistance(playerX, playerZ);
+        String compass = best.getCompass(playerX, playerZ);
+        int bearing = best.getBearing(playerX, playerZ);
+
+        // Pinpoint panel — bottom center, above hotbar
+        int panelW = 200;
+        int panelX = (screenW - panelW) / 2;
+        int panelY = screenH - 72;
+
+        // Background
+        int bgColor = best.confidence >= 70 ? 0xBB003300 : best.confidence >= 40 ? 0xBB333300 : 0xBB330000;
+        gfx.fill(panelX, panelY, panelX + panelW, panelY + 32, bgColor);
+
+        // Border based on confidence
+        int borderColor = best.confidence >= 70 ? 0xFF00FF00 : best.confidence >= 40 ? 0xFFFFFF00 : 0xFFFF5500;
+        gfx.fill(panelX, panelY, panelX + panelW, panelY + 1, borderColor);
+        gfx.fill(panelX, panelY + 31, panelX + panelW, panelY + 32, borderColor);
+        gfx.fill(panelX, panelY, panelX + 1, panelY + 32, borderColor);
+        gfx.fill(panelX + panelW - 1, panelY, panelX + panelW, panelY + 32, borderColor);
+
+        // Line 1: PINPOINT + compass arrow + distance
+        String compassArrow;
+        switch (compass) {
+            case "N": compassArrow = "\u2191"; break;
+            case "NE": compassArrow = "\u2197"; break;
+            case "E": compassArrow = "\u2192"; break;
+            case "SE": compassArrow = "\u2198"; break;
+            case "S": compassArrow = "\u2193"; break;
+            case "SW": compassArrow = "\u2199"; break;
+            case "W": compassArrow = "\u2190"; break;
+            case "NW": compassArrow = "\u2196"; break;
+            default: compassArrow = "\u2022"; break;
+        }
+
+        String line1 = "\u25CE PINPOINT " + compassArrow + " " + compass + " " + bearing
+            + "\u00B0  " + (int)dist + "m  " + best.confidence + "%";
+        int l1w = font.width(line1);
+        gfx.text(font, line1, panelX + (panelW - l1w) / 2, panelY + 3, borderColor);
+
+        // Line 2: exact coordinates
+        String line2 = "X:" + (int)best.pinX + " Z:" + (int)best.pinZ
+            + "  " + best.getLabel() + " " + best.sourceCount + "src";
+        int l2w = font.width(line2);
+        gfx.text(font, line2, panelX + (panelW - l2w) / 2, panelY + 16, WHITE);
+
+        // Also render a chunk highlight at the pinpoint location
+        renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            best.pinX, 64, best.pinZ, screenW, screenH,
+            "\u25CE PINPOINT " + best.confidence + "%",
+            (int)dist + "m " + compass + " " + bearing + "\u00B0",
+            borderColor, best.confidence >= 70 ? 0x6600FF00 : 0x55FFFF00);
+    }
 
     /**
      * Project a world position to screen and render a chunk-sized colored highlight
