@@ -86,7 +86,7 @@ public class SunflowerBypass {
                                 // Check biome at this position
                                 Holder<Biome> biomeHolder = level.getBiome(pos);
                                 String biomeName = biomeHolder.unwrapKey()
-                                    .map(key -> key.location().getPath())
+                                    .map(key -> (String) key.identifier().getPath())
                                     .orElse("unknown");
 
                                 boolean isWrongBiome = !biomeName.contains(SUNFLOWER_PLAINS);

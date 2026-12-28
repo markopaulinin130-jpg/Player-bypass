@@ -4,27 +4,24 @@ import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.animal.Sheep;
-import net.minecraft.world.item.DyeColor;
 
 /**
  * SheepBypass v1.0 — Detects player activity via sheep anomalies
  *
- * Logic:
- *   - Dyed sheep (non-white, non-natural colors) = player dyed them
- *   - Named sheep (custom name tag) = player activity
+ * Uses entity type registry + reflection to avoid direct Sheep class import
+ * (class path varies across MC versions).
+ *
+ * Detection:
+ *   - Dyed sheep (non-natural colors) = player dyed them
+ *   - Named sheep = player activity
  *   - Sheared sheep = player has been there
  *   - Sheep underground (below Y=50) = player farm/base
- *   - Baby sheep underground = breeding farm
  *   - Multiple sheep in small area = player pen/farm
  *
- * Natural sheep colors (spawn naturally):
- *   WHITE (81.836%), LIGHT_GRAY (5%), GRAY (5%), BLACK (5%), BROWN (3%)
- *   PINK (0.164%) — very rare but natural
- *
- * Unnatural colors (100% player-dyed):
- *   ORANGE, MAGENTA, LIGHT_BLUE, YELLOW, LIME, CYAN, PURPLE, BLUE, GREEN, RED
+ * Natural sheep colors: white, light_gray, gray, black, brown
+ * Unnatural: orange, magenta, light_blue, yellow, lime, cyan, purple, blue, green, red
  */
 public class SheepBypass {
 
@@ -35,20 +32,11 @@ public class SheepBypass {
     private int totalSheepScanned = 0;
     private int totalSuspiciousSheep = 0;
 
-    // Natural sheep colors that can spawn without player interaction
-    private static final Set<DyeColor> NATURAL_COLORS = Set.of(
-        DyeColor.WHITE,
-        DyeColor.LIGHT_GRAY,
-        DyeColor.GRAY,
-        DyeColor.BLACK,
-        DyeColor.BROWN
-        // PINK excluded — too rare, often player-dyed
+    private static final Set<String> NATURAL_COLORS = Set.of(
+        "white", "light_gray", "gray", "black", "brown"
     );
 
-    // Underground threshold
     private static final int UNDERGROUND_Y = 50;
-
-    // Cluster distance for grouping sheep (blocks)
     private static final double CLUSTER_DISTANCE = 32;
 
     public void scan() {
@@ -60,40 +48,70 @@ public class SheepBypass {
         totalSheepScanned = 0;
         totalSuspiciousSheep = 0;
 
-        // Collect all suspicious sheep info
         List<SheepInfo> suspiciousSheep = new ArrayList<>();
 
         for (Entity entity : level.entitiesForRendering()) {
-            if (!(entity instanceof Sheep sheep)) continue;
+            // Check if entity is a sheep via registry
+            String entityType = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath();
+            if (!entityType.equals("sheep")) continue;
             totalSheepScanned++;
 
-            double sx = sheep.getX();
-            double sy = sheep.getY();
-            double sz = sheep.getZ();
+            double sx = entity.getX();
+            double sy = entity.getY();
+            double sz = entity.getZ();
 
-            DyeColor color = sheep.getColor();
-            boolean hasCustomName = sheep.hasCustomName();
-            boolean isSheared = sheep.isSheared();
+            // Use reflection to get sheep-specific data
+            String colorName = "white";
+            boolean isSheared = false;
+            boolean isBaby = false;
+
+            try {
+                // Try getColor() which returns DyeColor
+                var getColorMethod = entity.getClass().getMethod("getColor");
+                Object dyeColor = getColorMethod.invoke(entity);
+                if (dyeColor != null) {
+                    // DyeColor has getName() or name()
+                    try {
+                        var getNameMethod = dyeColor.getClass().getMethod("getName");
+                        colorName = (String) getNameMethod.invoke(dyeColor);
+                    } catch (Exception e) {
+                        try {
+                            var nameMethod = dyeColor.getClass().getMethod("name");
+                            colorName = ((String) nameMethod.invoke(dyeColor)).toLowerCase();
+                        } catch (Exception ignored) {}
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            try {
+                var isShearedMethod = entity.getClass().getMethod("isSheared");
+                isSheared = (boolean) isShearedMethod.invoke(entity);
+            } catch (Exception ignored) {}
+
+            try {
+                var isBabyMethod = entity.getClass().getMethod("isBaby");
+                isBaby = (boolean) isBabyMethod.invoke(entity);
+            } catch (Exception ignored) {}
+
+            boolean hasCustomName = entity.hasCustomName();
             boolean isUnderground = sy < UNDERGROUND_Y;
-            boolean isBaby = sheep.isBaby();
-            boolean isDyed = !NATURAL_COLORS.contains(color);
-            boolean isPink = color == DyeColor.PINK; // rare natural but suspicious
+            boolean isDyed = !NATURAL_COLORS.contains(colorName);
+            boolean isPink = colorName.equals("pink");
 
-            // Calculate suspicion flags
             int flags = 0;
             List<String> reasons = new ArrayList<>();
 
             if (isDyed) {
                 flags += 3;
-                reasons.add("DYED:" + color.getName());
+                reasons.add("DYED:" + colorName);
             }
             if (isPink) {
-                flags += 1; // Could be natural but rare
+                flags += 1;
                 reasons.add("PINK");
             }
             if (hasCustomName) {
                 flags += 3;
-                String name = sheep.getCustomName() != null ? sheep.getCustomName().getString() : "?";
+                String name = entity.getCustomName() != null ? entity.getCustomName().getString() : "?";
                 reasons.add("NAMED:" + name);
             }
             if (isSheared) {
@@ -114,7 +132,7 @@ public class SheepBypass {
                 info.x = sx;
                 info.y = sy;
                 info.z = sz;
-                info.color = color;
+                info.colorName = colorName;
                 info.flags = flags;
                 info.reasons = reasons;
                 info.isDyed = isDyed;
@@ -140,14 +158,12 @@ public class SheepBypass {
             cluster.add(seed);
             merged[i] = true;
 
-            // Find nearby sheep
             boolean changed = true;
             while (changed) {
                 changed = false;
                 for (int j = i + 1; j < suspiciousSheep.size(); j++) {
                     if (merged[j]) continue;
                     SheepInfo candidate = suspiciousSheep.get(j);
-                    // Check distance to any sheep in cluster
                     for (SheepInfo member : cluster) {
                         double dx = candidate.x - member.x;
                         double dz = candidate.z - member.z;
@@ -173,7 +189,7 @@ public class SheepBypass {
                 sumY += s.y;
                 sumZ += s.z;
                 totalFlags += s.flags;
-                if (s.isDyed) { dyedCount++; colors.add(s.color.getName()); }
+                if (s.isDyed) { dyedCount++; colors.add(s.colorName); }
                 if (s.isNamed) namedCount++;
                 if (s.isSheared) shearedCount++;
                 if (s.isUnderground) undergroundCount++;
@@ -191,13 +207,11 @@ public class SheepBypass {
             det.reasons = allReasons;
             det.colors = colors;
 
-            // Score: based on flags + cluster size bonus
             int score = totalFlags * 5;
-            if (cluster.size() >= 5) score += 30; // big pen
+            if (cluster.size() >= 5) score += 30;
             else if (cluster.size() >= 3) score += 15;
             det.score = Math.min(score, 100);
 
-            // Label
             if (undergroundCount > 0 && cluster.size() >= 3) {
                 det.label = "SHEEP FARM";
             } else if (dyedCount >= 2) {
@@ -217,7 +231,6 @@ public class SheepBypass {
             detections.add(det);
         }
 
-        // Sort by score descending
         detections.sort((a, b) -> Integer.compare(b.score, a.score));
     }
 
@@ -227,7 +240,6 @@ public class SheepBypass {
         totalSuspiciousSheep = 0;
     }
 
-    // Getters
     public List<SheepDetection> getDetections() { return detections; }
     public SheepDetection getBestDetection() { return detections.isEmpty() ? null : detections.get(0); }
     public int getTotalSheepScanned() { return totalSheepScanned; }
@@ -240,10 +252,9 @@ public class SheepBypass {
         return Math.sqrt(dx * dx + dz * dz);
     }
 
-    // Data classes
     private static class SheepInfo {
         double x, y, z;
-        DyeColor color;
+        String colorName;
         int flags;
         List<String> reasons;
         boolean isDyed, isNamed, isSheared, isUnderground, isBaby;
