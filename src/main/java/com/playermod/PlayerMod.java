@@ -4,6 +4,7 @@ import com.playermod.scanner.ActivityScore;
 import com.playermod.scanner.AmethystBypass;
 import com.playermod.scanner.HeightmapBypass;
 import com.playermod.scanner.LightBypass;
+import com.playermod.scanner.NetherPortalFinder;
 import com.playermod.scanner.PacketPlayerFinder;
 import com.playermod.scanner.TallGrassBypass;
 import com.playermod.render.BaseFinderHUD;
@@ -45,6 +46,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final AmethystBypass amethystBypass = AmethystBypass.getInstance();
     private static final HeightmapBypass heightmapBypass = HeightmapBypass.getInstance();
     private static final PacketPlayerFinder playerFinder = PacketPlayerFinder.getInstance();
+    private static final NetherPortalFinder portalFinder = NetherPortalFinder.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -129,6 +131,7 @@ public class PlayerMod implements ClientModInitializer {
                 amethystBypass.resetAll();
                 heightmapBypass.resetAll();
                 playerFinder.resetAll();
+                portalFinder.resetAll();
                 activityScore.resetAll();
                 if (client.player != null) {
                     client.player.sendSystemMessage(
@@ -147,6 +150,7 @@ public class PlayerMod implements ClientModInitializer {
                     scanDelay = 60;
                     amethystBypass.scan();
                     heightmapBypass.scan();
+                    portalFinder.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -158,6 +162,7 @@ public class PlayerMod implements ClientModInitializer {
                         tallGrassBypass.scan();
                         amethystBypass.scan();
                         heightmapBypass.scan();
+                        portalFinder.scan();
                         activityScore.recalculate();
                     }
                 }

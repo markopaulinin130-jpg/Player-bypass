@@ -5,6 +5,7 @@ import com.playermod.scanner.ActivityScore;
 import com.playermod.scanner.AmethystBypass;
 import com.playermod.scanner.HeightmapBypass;
 import com.playermod.scanner.LightBypass;
+import com.playermod.scanner.NetherPortalFinder;
 import com.playermod.scanner.PacketPlayerFinder;
 import com.playermod.scanner.TallGrassBypass;
 import net.minecraft.client.Camera;
@@ -74,6 +75,10 @@ public class BaseFinderHUD {
 
         // === HEIGHTMAP — right side below amethyst ===
         renderHeightmapPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === NETHER PORTAL — beams + panel ===
+        renderPortalPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -378,6 +383,56 @@ public class BaseFinderHUD {
             int ww = font.width(worstLabel);
             gfx.fill((screenW - ww) / 2 - 4, 38, (screenW + ww) / 2 + 4, 52, 0x88550000);
             gfx.text(font, worstLabel, (screenW - ww) / 2, 40, RED);
+        }
+    }
+
+    // ==========================================
+    // NETHER PORTAL PANEL
+    // ==========================================
+
+    private void renderPortalPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                    Minecraft mc, Camera camera,
+                                    double camX, double camY, double camZ,
+                                    float yaw, float pitch,
+                                    double playerX, double playerZ,
+                                    int screenW, int screenH) {
+        NetherPortalFinder portal = NetherPortalFinder.getInstance();
+        var detections = portal.getDetections();
+        if (detections.isEmpty()) return;
+
+        // Panel on right side, below heightmap area
+        int panelW = 170;
+        int panelX = screenW - panelW - 4;
+        int panelY = screenH / 2 + 100;
+
+        int portalColor = 0xFF9955FF; // Purple for portals
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, "\u2593 PORTALS " + portal.getTotalPortalsFound() + " found", panelX, panelY + 2, portalColor);
+        panelY += 14;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 4) break;
+            int color = det.hasActivePortal ? RED : det.obsidianCount >= 10 ? ORANGE : YELLOW;
+            String line = det.label + " X:" + (int)det.centerX + " Z:" + (int)det.centerZ
+                + " " + det.obsidianCount + "obs";
+            if (det.portalCount > 0) line += " " + det.portalCount + "ptl";
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Beams to portal detections
+        for (var det : detections) {
+            double dist = portal.getDistanceTo(playerX, playerZ, det);
+            int beamColor = det.hasActivePortal ? 0x99FF55FF : 0x779955FF;
+            String l1 = "\u2593 " + det.label + " X:" + (int)det.centerX + " Z:" + (int)det.centerZ;
+            String l2 = (int)dist + "m  " + det.obsidianCount + " obsidian Y:" + det.minY;
+            if (det.portalCount > 0) l2 += " " + det.portalCount + " portal";
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, det.hasActivePortal ? RED : portalColor, beamColor);
         }
     }
 
