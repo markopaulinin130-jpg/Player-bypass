@@ -285,7 +285,7 @@ public class ActivityScore {
             GradePoint p = new GradePoint();
             p.x = det.centerX; p.z = det.centerZ; p.y = 30; // deep underground
             p.score = (int)(det.score * WEIGHT_CHUNK_SIZE);
-            p.source = "PACKET_SIZE"; p.detail = det.label + " " + det.chunkCount + "ch " + String.format("%.1f", det.avgSizeRatio) + "x";
+            p.source = "PACKET_SIZE"; p.detail = det.label + " " + det.chunkCount + "ch z=" + String.format("%.1f", det.avgZScore);
             points.add(p);
         }
     }

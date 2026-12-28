@@ -752,7 +752,7 @@ public class BaseFinderHUD {
         for (var det : detections) {
             if (shown >= 3) break;
             int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
-            String line = det.label + " " + det.score + "% " + String.format("%.1f", det.avgSizeRatio) + "x "
+            String line = det.label + " " + det.score + "% z=" + String.format("%.1f", det.avgZScore) + " "
                 + det.totalBlockEntities + "te";
             if (line.length() > 35) line = line.substring(0, 35);
             gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
@@ -765,7 +765,7 @@ public class BaseFinderHUD {
         for (var det : detections) {
             double dist = cs.getDistanceTo(playerX, playerZ, det);
             String l1 = "\u25CF " + det.label + " " + det.score + "%";
-            String l2 = (int)dist + "m  " + String.format("%.1f", det.avgSizeRatio) + "x size "
+            String l2 = (int)dist + "m  z=" + String.format("%.1f", det.avgZScore) + " "
                 + det.totalBlockEntities + " tiles";
             renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                 det.centerX, 40, det.centerZ, screenW, screenH,
