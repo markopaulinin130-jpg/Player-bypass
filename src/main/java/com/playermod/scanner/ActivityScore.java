@@ -1,6 +1,7 @@
 package com.playermod.scanner;
 
 import java.util.*;
+import java.util.Arrays;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -42,8 +43,9 @@ public class ActivityScore {
     // Medium-confidence (surface scan) = LOWER weight
     private static final double WEIGHT_SUNFLOWER = 1.0;     // was 1.2
     private static final double WEIGHT_SHEEP = 0.8;         // was 1.1
-    // LOW-confidence (too many false positives) = HALVED
-    private static final double WEIGHT_TALLGRASS = 0.5;     // was 1.0 — HALVED, 99% false positive rate
+    // LOW-confidence (too many false positives) = MINIMAL
+    private static final double WEIGHT_TALLGRASS = 0.15;    // was 0.5 — CRUSHED, 99% false positive rate
+    private static final double WEIGHT_HEIGHTMAP_SHAFT = 0.3; // shafts are usually natural caves
 
     // Multi-source bonus multiplier
     private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
@@ -82,9 +84,17 @@ public class ActivityScore {
         // Cluster nearby points together
         List<ActivityCluster> rawClusters = clusterPoints(allPoints);
 
-        // === MULTI-CHUNK CLUSTERING BONUS ===
+        // === v45: STRICT CONFIRMATION LOGIC ===
+        // High-confidence sources that actually indicate a base
+        Set<String> HIGH_CONF = new HashSet<>(Arrays.asList(
+            "TILE_DENSITY", "ENTROPY", "PACKET_SIZE", "PORTAL",
+            "ACTIVITY_FIND", "PLAYER", "LEAVES"
+        ));
+        // Low-confidence sources (surface/natural terrain)
+        // "GRASS", "HEIGHTMAP", "SUNFLOWER", "SHEEP", "AMETHYST", "LIGHT"
+
         for (ActivityCluster cluster : rawClusters) {
-            // Count unique chunks in this cluster
+            // Count unique chunks
             Set<Long> uniqueChunks = new HashSet<>();
             for (GradePoint p : cluster.points) {
                 int cx = (int) Math.floor(p.x) >> 4;
@@ -93,15 +103,26 @@ public class ActivityScore {
             }
             cluster.chunkCount = uniqueChunks.size();
 
-            // Multi-source bonus: 3+ different sources = 30% score boost
-            if (cluster.sourceCount >= 3) {
+            // Count HIGH-confidence sources in this cluster
+            int highConfCount = 0;
+            for (String src : cluster.sources) {
+                if (HIGH_CONF.contains(src)) highConfCount++;
+            }
+            cluster.highConfSources = highConfCount;
+
+            // Multi-source bonus: 3+ different HIGH-CONF sources = 30% boost
+            if (highConfCount >= 3) {
                 cluster.totalScore = (int)(cluster.totalScore * MULTI_SOURCE_BONUS);
             }
 
-            // Multi-chunk bonus: 3+ chunks = CONFIRMED, big bonus
-            if (cluster.chunkCount >= 3) {
+            // CONFIRMED requires BOTH: 3+ chunks AND 2+ high-confidence sources
+            if (cluster.chunkCount >= 3 && highConfCount >= 2) {
                 cluster.confirmed = true;
-                cluster.totalScore = (int)(cluster.totalScore * 1.5); // 50% boost
+                cluster.totalScore = (int)(cluster.totalScore * 1.5);
+            }
+            // Weak clusters with ONLY low-conf sources get PENALIZED
+            else if (highConfCount == 0 && cluster.sourceCount <= 2) {
+                cluster.totalScore = (int)(cluster.totalScore * 0.4); // 60% penalty
             }
         }
 
@@ -165,10 +186,12 @@ public class ActivityScore {
     private void collectTallGrassPoints(List<GradePoint> points) {
         TallGrassBypass grass = TallGrassBypass.getInstance();
         for (var anomaly : grass.getAnomalies()) {
-            if (anomaly.score < 15) continue; // raised threshold from 10 to 15
-            if (isChunkRaided(anomaly.centerX, anomaly.centerZ)) continue; // RAID FILTER
+            // v45: MUCH stricter — need holes AND torches to count, not just missing grass
+            if (anomaly.score < 50) continue; // raised from 15 to 50
+            if (anomaly.holeCount < 3 && anomaly.torchCount < 1) continue; // need actual player signs
+            if (isChunkRaided(anomaly.centerX, anomaly.centerZ)) continue;
             GradePoint p = new GradePoint();
-            p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 60; // surface
+            p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 60;
             p.score = (int)(anomaly.score * WEIGHT_TALLGRASS);
             p.source = "GRASS"; p.detail = anomaly.holeCount + "h " + anomaly.torchCount + "t";
             points.add(p);
@@ -293,10 +316,18 @@ public class ActivityScore {
     private void collectHeightmapPoints(List<GradePoint> points) {
         HeightmapBypass hmap = HeightmapBypass.getInstance();
         for (var anomaly : hmap.getAnomalies()) {
-            if (isChunkRaided(anomaly.centerX, anomaly.centerZ)) continue; // RAID FILTER
+            if (isChunkRaided(anomaly.centerX, anomaly.centerZ)) continue;
+            // v45: Filter natural cave shafts — need 40%+ covered columns to count
+            if (anomaly.coveredColumns < 100) continue; // 256 total columns, need ~40%
+            // Shafts (narrow openings) get reduced weight
+            double weight = WEIGHT_HEIGHTMAP;
+            if (anomaly.type != null && anomaly.type.contains("SHAFT")) {
+                weight = WEIGHT_HEIGHTMAP_SHAFT; // natural caves often show as shafts
+                if (anomaly.coveredColumns < 150) continue; // shafts need even more coverage
+            }
             GradePoint p = new GradePoint();
-            p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 50; // covered = underground
-            p.score = (int)(anomaly.score * WEIGHT_HEIGHTMAP);
+            p.x = anomaly.centerX; p.z = anomaly.centerZ; p.y = 50;
+            p.score = (int)(anomaly.score * weight);
             p.source = "HEIGHTMAP"; p.detail = anomaly.type + " (" + anomaly.coveredColumns + " cols)";
             points.add(p);
         }
@@ -376,7 +407,8 @@ public class ActivityScore {
 
         // MULTI-CHUNK
         public int chunkCount = 1;
-        public boolean confirmed = false; // 3+ chunks = confirmed base
+        public boolean confirmed = false; // 3+ chunks + 2+ high-conf sources
+        public int highConfSources = 0;   // count of high-confidence source types
 
         // Track all points
         final List<GradePoint> points = new ArrayList<>();

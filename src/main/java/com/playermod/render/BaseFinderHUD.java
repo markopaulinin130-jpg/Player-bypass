@@ -68,9 +68,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v44";
-        gfx.fill(2, 2, font.width("PlayerBypass v44") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v44", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v45";
+        gfx.fill(2, 2, font.width("PlayerBypass v45") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v45", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -412,8 +412,8 @@ public class BaseFinderHUD {
         if (clusters.isEmpty()) return;
 
         var best = activity.getBestCluster();
-        if (best != null && best.totalScore > 20) {
-            // CONFIRMED tag if 3+ chunks
+        if (best != null && best.totalScore > 50) { // v45: raised from 20 to 50
+            // CONFIRMED tag only if high-conf sources agree
             String confirmedTag = best.confirmed ? "\u2605 CONFIRMED " : "";
             String bestLabel = confirmedTag + "BEST SPOT " + activity.getTotalGrades() + " GRADES "
                 + clusters.size() + " CLUSTERS";
