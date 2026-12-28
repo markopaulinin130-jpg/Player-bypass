@@ -3,6 +3,7 @@ package com.playermod.mixin;
 import com.playermod.PlayerMod;
 import com.playermod.scanner.BaseFinder;
 import com.playermod.scanner.LightBypass;
+import com.playermod.scanner.PacketPlayerFinder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -343,12 +344,69 @@ public class ClientPacketListenerMixin {
             if (soundY < 50 && (soundX != 0 || soundZ != 0)) {
                 BaseFinder.getInstance().onSoundBelowY50(soundX, soundY, soundZ);
             }
+
+            // Forward ALL sounds to PacketPlayerFinder
+            if (soundX != 0 || soundZ != 0) {
+                String soundId = "unknown";
+                try {
+                    // Get sound event ID
+                    var soundMethod = packet.getClass().getMethod("getSound");
+                    var soundObj = soundMethod.invoke(packet);
+                    if (soundObj != null) {
+                        // Try to get the location/key from the sound event
+                        try {
+                            var locMethod = soundObj.getClass().getMethod("location");
+                            var loc = locMethod.invoke(soundObj);
+                            if (loc != null) soundId = loc.toString();
+                        } catch (Exception e2) {
+                            try {
+                                var keyMethod = soundObj.getClass().getMethod("getLocation");
+                                var key = keyMethod.invoke(soundObj);
+                                if (key != null) soundId = key.toString();
+                            } catch (Exception ignored2) {
+                                soundId = soundObj.toString();
+                            }
+                        }
+                    }
+                } catch (Exception ignored3) {}
+                PacketPlayerFinder.getInstance().onSoundPacket(soundX, soundY, soundZ, soundId);
+            }
         } catch (Exception ignored) {}
     }
 
-    // Block update hooks kept for anti-cheat stealth
+    // Block update — forward to PacketPlayerFinder
     @Inject(method = "handleBlockUpdate", at = @At("TAIL"), require = 0)
-    private void playermod$onBlockUpdate(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {}
+    private void playermod$onBlockUpdate(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {
+        try {
+            var posMethod = packet.getClass().getMethod("getPos");
+            var pos = posMethod.invoke(packet);
+            if (pos != null) {
+                var xMethod = pos.getClass().getMethod("getX");
+                var yMethod = pos.getClass().getMethod("getY");
+                var zMethod = pos.getClass().getMethod("getZ");
+                int bx = ((Number) xMethod.invoke(pos)).intValue();
+                int by = ((Number) yMethod.invoke(pos)).intValue();
+                int bz = ((Number) zMethod.invoke(pos)).intValue();
+
+                var stateMethod = packet.getClass().getMethod("getBlockState");
+                var state = stateMethod.invoke(packet);
+                String blockName = "unknown";
+                if (state != null) {
+                    try {
+                        var blockMethod = state.getClass().getMethod("getBlock");
+                        var block = blockMethod.invoke(state);
+                        if (block != null) {
+                            var regKey = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(
+                                (net.minecraft.world.level.block.Block) block);
+                            if (regKey != null) blockName = regKey.getPath();
+                        }
+                    } catch (Exception ignored2) {}
+                }
+
+                PacketPlayerFinder.getInstance().onBlockUpdate(bx, by, bz, blockName, null);
+            }
+        } catch (Exception ignored) {}
+    }
 
     @Inject(method = "handleChunkBlocksUpdate", at = @At("TAIL"), require = 0)
     private void playermod$onMultiBlockUpdate(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {}

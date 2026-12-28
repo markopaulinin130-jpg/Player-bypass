@@ -15,8 +15,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *   1. LightBypass — sky light data anomalies
  *   2. TallGrassBypass — surface vegetation disturbance
  *   3. AmethystBypass — underground geode modification
- *   4. MobIdBypass — entity ID gap analysis
- *   5. SusChunkFinder — mob indicators + block scanning
+ *   4. HeightmapBypass — covered column/shaft detection
+ *   5. PacketPlayerFinder — real-time packet flags
  *
  * Each source contributes a weighted score per chunk area.
  * Clusters within 3 chunks of each other merge.
@@ -38,9 +38,8 @@ public class ActivityScore {
     private static final double WEIGHT_LIGHT = 1.5;
     private static final double WEIGHT_AMETHYST = 1.3;
     private static final double WEIGHT_TALLGRASS = 1.0;
-    private static final double WEIGHT_MOBID = 0.8;
-    private static final double WEIGHT_SUSCHUNK = 1.2;
     private static final double WEIGHT_HEIGHTMAP = 1.4;
+    private static final double WEIGHT_PLAYER = 2.0;
 
     /**
      * Recalculate all clusters from current scanner data.
@@ -58,9 +57,8 @@ public class ActivityScore {
         collectLightPoints(allPoints);
         collectAmethystPoints(allPoints);
         collectTallGrassPoints(allPoints);
-        collectMobIdPoints(allPoints);
-        collectSusChunkPoints(allPoints);
         collectHeightmapPoints(allPoints);
+        collectPlayerFinderPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -122,35 +120,15 @@ public class ActivityScore {
         }
     }
 
-    private void collectMobIdPoints(List<GradePoint> points) {
-        MobIdBypass mobId = MobIdBypass.getInstance();
-        int suspicion = mobId.getSuspicionScore();
-        if (suspicion < 15) return;
-
-        // MobID is area-wide, so place it at player location
-        var mc = net.minecraft.client.Minecraft.getInstance();
-        if (mc.player == null) return;
-
-        GradePoint p = new GradePoint();
-        p.x = mc.player.getX();
-        p.z = mc.player.getZ();
-        p.score = (int)(suspicion * WEIGHT_MOBID);
-        p.source = "MOBID";
-        p.detail = suspicion + "% suspicion";
-        points.add(p);
-    }
-
-    private void collectSusChunkPoints(List<GradePoint> points) {
-        SusChunkFinder sus = SusChunkFinder.getInstance();
-        if (!sus.isScanComplete()) return;
-
-        for (var loc : sus.getSusLocations()) {
+    private void collectPlayerFinderPoints(List<GradePoint> points) {
+        PacketPlayerFinder pf = PacketPlayerFinder.getInstance();
+        for (var cluster : pf.getClusters()) {
             GradePoint p = new GradePoint();
-            p.x = loc.centerX;
-            p.z = loc.centerZ;
-            p.score = (int)(loc.unraidedConfidence * WEIGHT_SUSCHUNK);
-            p.source = "BLOCKS";
-            p.detail = loc.type.name();
+            p.x = cluster.centerX;
+            p.z = cluster.centerZ;
+            p.score = (int)(cluster.flagCount * 15 * WEIGHT_PLAYER);
+            p.source = "PLAYER";
+            p.detail = cluster.getLabel() + " " + cluster.flagCount + " flags";
             points.add(p);
         }
     }
@@ -225,7 +203,7 @@ public class ActivityScore {
     private static class GradePoint {
         double x, z;
         int score;
-        String source; // LIGHT, AMETHYST, GRASS, MOBID, BLOCKS
+        String source; // LIGHT, AMETHYST, GRASS, HEIGHTMAP, PLAYER
         String detail;
     }
 
@@ -277,12 +255,11 @@ public class ActivityScore {
 
         public String getLabel() {
             if (sourceCount >= 3) return "MULTI-DETECT";
+            if (sources.contains("PLAYER")) return "PLAYER FOUND";
             if (sources.contains("LIGHT")) return "LIGHT BASE";
             if (sources.contains("AMETHYST")) return "GEODE BASE";
             if (sources.contains("HEIGHTMAP")) return "COVERED BASE";
-            if (sources.contains("BLOCKS")) return "BLOCK BASE";
             if (sources.contains("GRASS")) return "SURFACE";
-            if (sources.contains("MOBID")) return "ENTITY SUS";
             return "ACTIVITY";
         }
 
