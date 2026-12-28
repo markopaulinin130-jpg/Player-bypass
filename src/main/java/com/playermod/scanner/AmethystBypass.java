@@ -258,6 +258,7 @@ public class AmethystBypass {
         anomaly.buddingCount = data.buddingCount;
         anomaly.score = Math.min(99, score);
         anomaly.reasons = reasons;
+        anomaly.type = reasons.isEmpty() ? "GEODE" : reasons.get(0);
         anomaly.playerBlocks = data.playerBlocks;
         return anomaly;
     }
@@ -315,6 +316,7 @@ public class AmethystBypass {
         public int playerBlockCount;
         public int buddingCount;
         public int score;
+        public String type = "GEODE"; // MINED_GEODE, PARTIAL_GEODE, BASE_IN_GEODE, etc.
         public List<String> reasons = new ArrayList<>();
         public Set<String> playerBlocks = new HashSet<>();
     }

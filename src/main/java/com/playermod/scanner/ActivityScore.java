@@ -199,7 +199,7 @@ public class ActivityScore {
                 }
             }
 
-            cluster.finalize();
+            cluster.computeFinal();
             result.add(cluster);
         }
 
@@ -250,7 +250,7 @@ public class ActivityScore {
             }
         }
 
-        void finalize() {
+        void computeFinal() {
             if (points.isEmpty()) return;
             // Calculate centroid
             double sumX = 0, sumZ = 0;
