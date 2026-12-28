@@ -146,67 +146,25 @@ public class BaseFinderHUD {
                 double dist = susFinder.getDistanceTo(playerX, playerZ, best);
                 int conf = best.unraidedConfidence;
 
-                // Type label & color
-                String typeLabel;
-                int labelColor;
-                switch (best.type) {
-                    case MOB_INDICATOR:
-                        typeLabel = "\u2620 PLAYER NEARBY";
-                        labelColor = 0xFFFF4444; // bright red
-                        break;
-                    case CHUNK_LOAD:
-                        typeLabel = "\u26a1 UNDERGROUND";
-                        labelColor = 0xFF44FFFF; // bright cyan
-                        break;
-                    case UNRAIDED_BASE:
-                        typeLabel = "UNRAIDED";
-                        labelColor = GREEN;
-                        break;
-                    case HIDDEN_BASE:
-                        typeLabel = "HIDDEN";
-                        labelColor = PURPLE;
-                        break;
-                    case POSSIBLE_BASE:
-                        typeLabel = "BASE?";
-                        labelColor = YELLOW;
-                        break;
-                    case LIKELY_RAIDED:
-                        typeLabel = "RAIDED";
-                        labelColor = RED;
-                        break;
-                    case ENTRANCE:
-                        typeLabel = "ENTRANCE";
-                        labelColor = CYAN;
-                        break;
-                    default:
-                        typeLabel = "STRUCTURE";
-                        labelColor = GRAY;
-                }
+                // BASE LOCATION label — show coords prominently
+                int labelColor = 0xFFFF4444; // red
+                String info1 = "\u2620 BASE X:" + (int)best.centerX + " Z:" + (int)best.centerZ;
+                String info2 = (int) dist + "m  " + conf + "%";
 
-                // Top info line
-                String info1 = typeLabel + " " + conf + "%";
-                if (best.methodsTriggered > 1) info1 += " [" + best.methodsTriggered + "M]";
-                if (best.hasShulker) info1 += " \u2606SHULKER";
-                if (best.hasBed) info1 += " \u263A";
-                if (best.memoryHits > 0) info1 += " x" + (best.memoryHits + 1);
-                if (best.hasMobIndicator) info1 += " \u2620MOB";
-                if (best.hasOrphanChunks) info1 += " \u26a1LOAD";
-
-                String info2 = (int) dist + "m";
-                if (best.playerOnlyBlocks > 0) info2 += "  " + best.playerOnlyBlocks + " blocks";
+                // Show which mobs detected
                 if (best.nearbyMobs != null && !best.nearbyMobs.isEmpty()) {
-                    int pillagers = 0, traders = 0, llamas = 0;
+                    int pillagers = 0, traders = 0, llamas = 0, golems = 0;
                     for (MobIndicator m : best.nearbyMobs) {
-                        if (m.type == MobType.PILLAGER || m.type == MobType.VINDICATOR || m.type == MobType.EVOKER) pillagers++;
+                        if (m.type == MobType.PILLAGER || m.type == MobType.VINDICATOR || m.type == MobType.EVOKER || m.type == MobType.RAVAGER) pillagers++;
                         else if (m.type == MobType.WANDERING_TRADER) traders++;
                         else if (m.type == MobType.TRADER_LLAMA) llamas++;
+                        else if (m.type == MobType.IRON_GOLEM) golems++;
                     }
                     if (pillagers > 0) info2 += "  " + pillagers + "\u2694pill";
-                    if (traders > 0) info2 += "  " + traders + "\u263C trader";
+                    if (traders > 0) info2 += "  " + traders + "\u263Ctrader";
                     if (llamas > 0) info2 += "  " + llamas + "\u2655llama";
+                    if (golems > 0) info2 += "  " + golems + "\u2694golem";
                 }
-                if (best.orphanChunkCount > 0) info2 += "  " + best.orphanChunkCount + "\u25a3orphan";
-                if (best.chunkCount > 1) info2 += "  " + best.chunkCount + "ch";
 
                 // Projected label toward target
                 int beamC = best.type == SusType.UNRAIDED_BASE ? BEAM_UNRAID : BEAM_SUS;
@@ -218,18 +176,9 @@ public class BaseFinderHUD {
                 renderSusFloorArrows(gfx, mc, playerX, playerZ, yaw, screenW, screenH,
                     best, labelColor);
 
-                // Bottom status — show all method hits
-                String bottomInfo = best.blockTypes.size() + " types";
-                if (best.oldChunkCount > 0) bottomInfo += "  OLD:" + best.oldChunkCount;
-                if (best.maxInhabitedTime > 0) {
-                    long secs = best.maxInhabitedTime / 20;
-                    if (secs > 3600) bottomInfo += "  \u231A" + (secs / 3600) + "h";
-                    else if (secs > 60) bottomInfo += "  \u231A" + (secs / 60) + "m";
-                }
-                if (best.lightLeaks > 0) bottomInfo += "  \u2600LIGHT:" + best.lightLeaks;
-                if (best.belowZeroSections > 4) bottomInfo += "  \u25BC" + best.belowZeroSections + "sec";
-                if (best.hasWaterColumn) bottomInfo += "  \u2193WATER";
-                if (best.hasSmallHole) bottomInfo += "  HOLE";
+                // Bottom status — base coords + mob summary
+                String bottomInfo = "BASE: X:" + (int)best.centerX + " Z:" + (int)best.centerZ;
+                bottomInfo += "  (" + best.nearbyMobs.size() + " mobs nearby)";
                 int bw = font.width(bottomInfo);
                 gfx.fill(screenW / 2 - bw / 2 - 4, screenH - 30, screenW / 2 + bw / 2 + 4, screenH - 16, BG);
                 gfx.text(font, bottomInfo, screenW / 2 - bw / 2, screenH - 28, GRAY);
@@ -265,42 +214,27 @@ public class BaseFinderHUD {
             if (total > 0 || susFinder.getMobIndicatorCount() > 0) {
                 int y = 2;
 
-                // Mob indicators — HIGHEST PRIORITY
+                // Show base locations found
                 int totalMobs = susFinder.getMobIndicatorCount();
                 if (totalMobs > 0) {
-                    String mobMsg = "\u2620 " + totalMobs + " indicator mobs";
+                    String mobMsg = "\u2620 " + totalMobs + " mobs = BASE NEARBY";
                     gfx.fill(2, y, font.width(mobMsg) + 8, y + 12, 0xAA440000);
                     gfx.text(font, mobMsg, 5, y + 2, 0xFFFF4444);
                     y += 14;
                 }
 
-                // Orphan chunk clusters
-                if (chunkLoadCount > 0) {
-                    String chunkMsg = "\u26a1 " + chunkLoadCount + " chunk load";
-                    gfx.fill(2, y, font.width(chunkMsg) + 8, y + 12, 0xAA004444);
-                    gfx.text(font, chunkMsg, 5, y + 2, CYAN);
+                // Show each base location with coords
+                int locIdx = 0;
+                for (var loc : allLocs) {
+                    if (locIdx >= 5) break; // max 5
+                    String locMsg = "#" + (locIdx + 1) + " X:" + (int)loc.centerX + " Z:" + (int)loc.centerZ
+                        + "  " + loc.unraidedConfidence + "%"
+                        + "  (" + loc.nearbyMobs.size() + " mobs)";
+                    gfx.fill(2, y, font.width(locMsg) + 8, y + 12, BG);
+                    gfx.text(font, locMsg, 5, y + 2, locIdx == 0 ? GREEN : YELLOW);
                     y += 14;
+                    locIdx++;
                 }
-
-                // Good spots
-                if (goodCount > 0) {
-                    String good = goodCount + " unraided";
-                    gfx.fill(2, y, font.width(good) + 8, y + 12, BG);
-                    gfx.text(font, good, 5, y + 2, GREEN);
-                    y += 14;
-                }
-                // Filtered raided
-                if (raidedCount > 0) {
-                    String raided = raidedCount + " raided (skip)";
-                    gfx.fill(2, y, font.width(raided) + 8, y + 12, BG);
-                    gfx.text(font, raided, 5, y + 2, RED);
-                    y += 14;
-                }
-                // RTP count
-                String rtp = "RTP #" + susFinder.getRtpCount() + "  mem:" + susFinder.getMemorySize();
-                gfx.fill(2, y, font.width(rtp) + 8, y + 12, BG);
-                gfx.text(font, rtp, 5, y + 2, GRAY);
-                y += 14;
             }
 
             // ===== CHUNK HIGHLIGHT + TARGET CIRCLE =====
@@ -311,25 +245,14 @@ public class BaseFinderHUD {
                     bestLoc.centerX, bestLoc.centerZ, screenW, screenH,
                     bestLoc.type == SusType.UNRAIDED_BASE ? 0x88FF55FF : 0x88FFAA00);
             }
-            // Render mob indicator beams (red beams toward pillagers/traders)
-            for (MobIndicator mob : susFinder.getMobIndicators()) {
-                int mobColor;
-                String mobLabel;
-                switch (mob.type) {
-                    case PILLAGER: case VINDICATOR: case EVOKER: case RAVAGER:
-                        mobColor = 0xFFFF4444; mobLabel = "\u2620 PILLAGER"; break;
-                    case WANDERING_TRADER:
-                        mobColor = 0xFF44FF44; mobLabel = "\u263C TRADER"; break;
-                    case TRADER_LLAMA:
-                        mobColor = 0xFFFFCC44; mobLabel = "\u2655 LLAMA"; break;
-                    case IRON_GOLEM:
-                        mobColor = 0xFFCCCCCC; mobLabel = "\u2694 GOLEM"; break;
-                    default:
-                        mobColor = 0xFFAAAA44; mobLabel = "MOB"; break;
-                }
+            // Render beams toward each base location (not individual mobs)
+            for (var loc : susFinder.getSusLocations()) {
+                String baseLabel = "\u2620 BASE X:" + (int)loc.centerX + " Z:" + (int)loc.centerZ;
+                double locDist = susFinder.getDistanceTo(playerX, playerZ, loc);
+                String baseDist = (int) locDist + "m  " + loc.nearbyMobs.size() + " mobs";
                 renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
-                    mob.x, mob.y + 2, mob.z, screenW, screenH,
-                    mobLabel, (int) mob.distance + "m", mobColor, (0x77 << 24) | (mobColor & 0x00FFFFFF));
+                    loc.centerX, 64, loc.centerZ, screenW, screenH,
+                    baseLabel, baseDist, 0xFFFF4444, 0x77FF4444);
             }
 
             // Highlight all sus chunk areas
