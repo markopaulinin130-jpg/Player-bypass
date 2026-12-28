@@ -936,12 +936,160 @@ public class BaseFinderHUD {
         int radiusColor = dist < 50 ? LIME : dist < 100 ? GREEN : dist < 200 ? YELLOW : GRAY;
         gfx.text(font, line3, panelX + (panelW - l3w) / 2, panelY + 29, radiusColor);
 
-        // Chunk highlight at the pinpoint location
-        renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
-            best.pinX, best.pinY, best.pinZ, screenW, screenH,
+        // NARROWING chunk highlight — size and color change with distance
+        renderNarrowingPinpoint(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            best.pinX, best.pinY, best.pinZ, dist, screenW, screenH,
             confirmed + "PINPOINT " + best.confidence + "%",
             (int)dist + "m " + compass + " Y:" + (int)best.pinY,
-            borderColor, best.confirmed ? 0x7700FF00 : best.confidence >= 70 ? 0x6600FF00 : 0x55FFFF00);
+            borderColor);
+    }
+
+    /**
+     * Render a NARROWING highlight around the pinpoint.
+     * - FAR (500m+): full 48x48 block area, RED
+     * - MEDIUM (200-500m): 32x32 area, ORANGE
+     * - CLOSE (100-200m): 16x16 area (1 chunk), YELLOW
+     * - NEAR (50-100m): 8x8 area, GREEN
+     * - HERE (<50m): 4x4 area, BRIGHT GREEN pulsing
+     */
+    private void renderNarrowingPinpoint(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                          Minecraft mc, Camera camera,
+                                          double camX, double camY, double camZ,
+                                          float yaw, float pitch,
+                                          double pinX, double pinY, double pinZ,
+                                          double dist, int screenW, int screenH,
+                                          String line1, String line2, int textColor) {
+        // Determine area size and color based on distance
+        double halfSize;
+        int fillColor;
+        if (dist > 500) {
+            halfSize = 24; // 48x48 blocks
+            fillColor = 0x55FF0000; // red, faint
+        } else if (dist > 200) {
+            halfSize = 16; // 32x32 blocks
+            fillColor = 0x66FF6600; // orange
+        } else if (dist > 100) {
+            halfSize = 8; // 16x16 (one chunk)
+            fillColor = 0x77FFFF00; // yellow
+        } else if (dist > 50) {
+            halfSize = 4; // 8x8 blocks
+            fillColor = 0x8800FF00; // green
+        } else {
+            halfSize = 2; // 4x4 blocks — almost exact spot
+            fillColor = 0xAA00FF00; // bright green
+        }
+
+        // Smooth interpolation for size transitions
+        double smoothSize;
+        if (dist > 500) smoothSize = 24;
+        else if (dist > 200) smoothSize = 16 + (dist - 200) / 300.0 * 8;
+        else if (dist > 100) smoothSize = 8 + (dist - 100) / 100.0 * 8;
+        else if (dist > 50) smoothSize = 4 + (dist - 50) / 50.0 * 4;
+        else smoothSize = 2 + dist / 50.0 * 2;
+
+        // Build corners around pinpoint with smoothSize
+        double bx1 = pinX - smoothSize;
+        double bz1 = pinZ - smoothSize;
+        double bx2 = pinX + smoothSize;
+        double bz2 = pinZ + smoothSize;
+
+        double yawRad = Math.toRadians(yaw);
+        double pitchRad = Math.toRadians(pitch);
+        double fov = mc.options.fov().get();
+        double aspect = (double) screenW / screenH;
+        double tanHalfFov = Math.tan(Math.toRadians(fov / 2.0));
+
+        double[][] corners = {
+            {bx1, pinY, bz1}, {bx2, pinY, bz1},
+            {bx2, pinY, bz2}, {bx1, pinY, bz2}
+        };
+
+        int minSX = Integer.MAX_VALUE, maxSX = Integer.MIN_VALUE;
+        int minSY = Integer.MAX_VALUE, maxSY = Integer.MIN_VALUE;
+        int validCorners = 0;
+        long sumSX = 0, sumSY = 0;
+
+        for (double[] corner : corners) {
+            double dx = corner[0] - camX;
+            double dy = corner[1] - camY;
+            double dz = corner[2] - camZ;
+
+            double rotX = dx * Math.cos(-yawRad) - dz * Math.sin(-yawRad);
+            double rotZ = dx * Math.sin(-yawRad) + dz * Math.cos(-yawRad);
+            double rotY = dy;
+
+            double viewZ = rotZ * Math.cos(-pitchRad) - rotY * Math.sin(-pitchRad);
+            double viewY = rotZ * Math.sin(-pitchRad) + rotY * Math.cos(-pitchRad);
+            double viewX = rotX;
+
+            if (viewZ > 0.5) {
+                double ndcX = viewX / (viewZ * tanHalfFov * aspect);
+                double ndcY = viewY / (viewZ * tanHalfFov);
+
+                int sx = (int) ((1.0 - ndcX) * screenW / 2.0);
+                int sy = (int) ((1.0 - ndcY) * screenH / 2.0);
+
+                minSX = Math.min(minSX, sx);
+                maxSX = Math.max(maxSX, sx);
+                minSY = Math.min(minSY, sy);
+                maxSY = Math.max(maxSY, sy);
+                sumSX += sx;
+                sumSY += sy;
+                validCorners++;
+            }
+        }
+
+        if (validCorners >= 2) {
+            minSX = Math.max(-20, minSX);
+            maxSX = Math.min(screenW + 20, maxSX);
+            minSY = Math.max(-20, minSY);
+            maxSY = Math.min(screenH + 20, maxSY);
+
+            if (maxSX - minSX < 6) { minSX -= 3; maxSX += 3; }
+            if (maxSY - minSY < 6) { minSY -= 3; maxSY += 3; }
+
+            // Pulsing — faster when closer
+            double pulseSpeed = dist < 50 ? 0.2 : dist < 100 ? 0.12 : 0.07;
+            double pulse = 0.5 + 0.5 * Math.sin(frameCount * pulseSpeed);
+            int fillAlpha = (int) (((fillColor >> 24) & 0xFF) * pulse);
+            int pulsedFill = (fillAlpha << 24) | (fillColor & 0x00FFFFFF);
+
+            // Filled area
+            gfx.fill(minSX, minSY, maxSX, maxSY, pulsedFill);
+
+            // Border — color matches distance
+            int borderAlpha = (int) (0xDD * pulse);
+            int brdColor = (borderAlpha << 24) | (textColor & 0x00FFFFFF);
+            gfx.fill(minSX, minSY, maxSX, minSY + 2, brdColor);
+            gfx.fill(minSX, maxSY - 2, maxSX, maxSY, brdColor);
+            gfx.fill(minSX, minSY, minSX + 2, maxSY, brdColor);
+            gfx.fill(maxSX - 2, minSY, maxSX, maxSY, brdColor);
+
+            // Crosshair at exact pinpoint center when close
+            if (dist < 100) {
+                int cxS = (int) (sumSX / validCorners);
+                int cyS = (int) (sumSY / validCorners);
+                cxS = Math.max(10, Math.min(cxS, screenW - 10));
+                cyS = Math.max(10, Math.min(cyS, screenH - 10));
+                int crossColor = (borderAlpha << 24) | 0x00FFFFFF;
+                gfx.fill(cxS - 6, cyS, cxS + 6, cyS + 1, crossColor); // horizontal
+                gfx.fill(cxS, cyS - 6, cxS + 1, cyS + 6, crossColor); // vertical
+            }
+
+            // Label
+            int labelX = (int) (sumSX / validCorners);
+            int labelY = (int) (sumSY / validCorners);
+            labelX = Math.max(10, Math.min(labelX, screenW - 10));
+            labelY = Math.max(20, Math.min(labelY, screenH - 40));
+
+            int w1 = font.width(line1);
+            int w2 = font.width(line2);
+            int maxW = Math.max(w1, w2);
+
+            gfx.fill(labelX - maxW / 2 - 4, labelY - 14, labelX + maxW / 2 + 4, labelY + 12, BG);
+            gfx.text(font, line1, labelX - w1 / 2, labelY - 11, textColor);
+            gfx.text(font, line2, labelX - w2 / 2, labelY, GRAY);
+        }
     }
 
     /**
