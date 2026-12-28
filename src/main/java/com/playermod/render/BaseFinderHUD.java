@@ -8,6 +8,9 @@ import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.NetherPortalFinder;
 import com.playermod.scanner.PacketPlayerFinder;
 import com.playermod.scanner.ActivityFinder;
+import com.playermod.scanner.SunflowerBypass;
+import com.playermod.scanner.SheepBypass;
+import com.playermod.scanner.LeavesBypass;
 import com.playermod.scanner.TallGrassBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -31,6 +34,9 @@ public class BaseFinderHUD {
     private static final int PURPLE   = 0xFFFF55FF;
     private static final int BG       = 0x88000000;
     private static final int BLUE     = 0xFF5555FF;
+    private static final int GOLD     = 0xFFFFD700;
+    private static final int LIME     = 0xFF00FF00;
+    private static final int DARKGREEN = 0xFF228B22;
 
     private final LightBypass lightBypass = LightBypass.getInstance();
     private final TallGrassBypass tallGrassBypass = TallGrassBypass.getInstance();
@@ -56,9 +62,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v39";
-        gfx.fill(2, 2, font.width("PlayerBypass v39") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v39", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v40";
+        gfx.fill(2, 2, font.width("PlayerBypass v40") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v40", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -85,6 +91,18 @@ public class BaseFinderHUD {
 
         // === ACTIVITY FINDER — blue beams ===
         renderActivityFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === SUNFLOWER BYPASS — gold beams ===
+        renderSunflowerPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === SHEEP BYPASS — green beams ===
+        renderSheepPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === LEAVES BYPASS — dark green beams ===
+        renderLeavesPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -512,6 +530,147 @@ public class BaseFinderHUD {
             renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                 det.centerX, det.centerY, det.centerZ, screenW, screenH,
                 l1, l2, det.hasActivePortal ? RED : portalColor, beamColor);
+        }
+    }
+
+    // ==========================================
+    // SUNFLOWER BYPASS — gold beams
+    // ==========================================
+
+    private void renderSunflowerPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        SunflowerBypass sf = SunflowerBypass.getInstance();
+        var detections = sf.getDetections();
+        if (detections.isEmpty() && sf.getTotalChunksScanned() == 0) return;
+
+        int panelW = 155;
+        int panelX = screenW - panelW - 4;
+        int panelY = screenH / 2 + 55;
+
+        String header = "\u2740 SUNFLOWER " + sf.getTotalDetections() + " / " + sf.getTotalChunksScanned();
+        int hc = sf.getTotalDetections() > 0 ? GOLD : GREEN;
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, header, panelX, panelY + 2, hc);
+        panelY += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% X:" + (int)det.centerX + " Z:" + (int)det.centerZ;
+            if (line.length() > 35) line = line.substring(0, 35);
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Gold beams
+        for (var det : detections) {
+            double dist = sf.getDistanceTo(playerX, playerZ, det);
+            String l1 = "\u2740 " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.sunflowerCount + " sunflowers";
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, GOLD, 0x88FFD700);
+        }
+    }
+
+    // ==========================================
+    // SHEEP BYPASS — green beams
+    // ==========================================
+
+    private void renderSheepPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                   Minecraft mc, Camera camera,
+                                   double camX, double camY, double camZ,
+                                   float yaw, float pitch,
+                                   double playerX, double playerZ,
+                                   int screenW, int screenH) {
+        SheepBypass sh = SheepBypass.getInstance();
+        var detections = sh.getDetections();
+        if (detections.isEmpty() && sh.getTotalSheepScanned() == 0) return;
+
+        int panelW = 155;
+        int panelX = 4;
+        int y = screenH / 2 - 40;
+
+        String header = "\u2638 SHEEP " + sh.getTotalDetections() + " / " + sh.getTotalSheepScanned() + " scanned";
+        int hc = sh.getTotalDetections() > 0 ? LIME : GREEN;
+        gfx.fill(panelX - 2, y, panelX + panelW + 10, y + 12, BG);
+        gfx.text(font, header, panelX, y + 2, hc);
+        y += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% " + det.sheepCount + "sheep";
+            if (line.length() > 38) line = line.substring(0, 38);
+            gfx.fill(panelX - 2, y, panelX + panelW + 10, y + 11, BG);
+            gfx.text(font, line, panelX, y + 2, color);
+            y += 12;
+            shown++;
+        }
+
+        // Green beams
+        for (var det : detections) {
+            double dist = sh.getDistanceTo(playerX, playerZ, det);
+            String l1 = "\u2638 " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.sheepCount + " sheep";
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, LIME, 0x7700FF00);
+        }
+    }
+
+    // ==========================================
+    // LEAVES BYPASS — dark green beams (NOVEL)
+    // ==========================================
+
+    private void renderLeavesPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                    Minecraft mc, Camera camera,
+                                    double camX, double camY, double camZ,
+                                    float yaw, float pitch,
+                                    double playerX, double playerZ,
+                                    int screenW, int screenH) {
+        LeavesBypass lv = LeavesBypass.getInstance();
+        var detections = lv.getDetections();
+        if (detections.isEmpty() && lv.getTotalChunksScanned() == 0) return;
+
+        int panelW = 155;
+        int panelX = 4;
+        int y = screenH / 2 - 90;
+
+        String header = "\u2766 LEAVES " + lv.getTotalDetections() + " / " + lv.getTotalPersistentLeaves() + " persistent";
+        int hc = lv.getTotalDetections() > 0 ? DARKGREEN : GREEN;
+        gfx.fill(panelX - 2, y, panelX + panelW + 20, y + 12, BG);
+        gfx.text(font, header, panelX, y + 2, hc);
+        y += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% X:" + (int)det.centerX + " Z:" + (int)det.centerZ;
+            if (line.length() > 38) line = line.substring(0, 38);
+            gfx.fill(panelX - 2, y, panelX + panelW + 20, y + 11, BG);
+            gfx.text(font, line, panelX, y + 2, color);
+            y += 12;
+            shown++;
+        }
+
+        // Dark green beams
+        for (var det : detections) {
+            double dist = lv.getDistanceTo(playerX, playerZ, det);
+            String l1 = "\u2766 " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.persistentCount + " persistent Y:" + (int)det.centerY;
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, DARKGREEN, 0x77228B22);
         }
     }
 

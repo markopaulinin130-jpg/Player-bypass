@@ -7,6 +7,9 @@ import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.NetherPortalFinder;
 import com.playermod.scanner.PacketPlayerFinder;
 import com.playermod.scanner.ActivityFinder;
+import com.playermod.scanner.SunflowerBypass;
+import com.playermod.scanner.SheepBypass;
+import com.playermod.scanner.LeavesBypass;
 import com.playermod.scanner.TallGrassBypass;
 import com.playermod.render.BaseFinderHUD;
 
@@ -27,14 +30,15 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v39.0 — Full Bypass: Light + Grass + Amethyst + Heightmap + PlayerFinder + Storage + Portal + ActivityScore
+ * PlayerMod v40.0 — Full Bypass Suite
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
  *   J = auto-RTP
  *   K = clear all data
  *
- * Bypasses: Sky Light, TallGrass/Farm, Amethyst, Heightmap, Packet Player Finder
+ * Bypasses: Sky Light, TallGrass, Amethyst, Heightmap, Packet Player Finder,
+ *           Sunflower, Sheep, Leaves (persistent), ActivityFinder, Portal
  * ActivityScore combines all into BEST SPOT / WORST SPOT
  */
 public class PlayerMod implements ClientModInitializer {
@@ -48,6 +52,9 @@ public class PlayerMod implements ClientModInitializer {
     private static final HeightmapBypass heightmapBypass = HeightmapBypass.getInstance();
     private static final PacketPlayerFinder playerFinder = PacketPlayerFinder.getInstance();
     private static final ActivityFinder activityFinder = ActivityFinder.getInstance();
+    private static final SunflowerBypass sunflowerBypass = SunflowerBypass.getInstance();
+    private static final SheepBypass sheepBypass = SheepBypass.getInstance();
+    private static final LeavesBypass leavesBypass = LeavesBypass.getInstance();
     private static final NetherPortalFinder portalFinder = NetherPortalFinder.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
@@ -133,6 +140,9 @@ public class PlayerMod implements ClientModInitializer {
                 amethystBypass.resetAll();
                 heightmapBypass.resetAll();
                 playerFinder.resetAll();
+                sunflowerBypass.resetAll();
+                sheepBypass.resetAll();
+                leavesBypass.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -153,6 +163,9 @@ public class PlayerMod implements ClientModInitializer {
                     scanDelay = 60;
                     amethystBypass.scan();
                     heightmapBypass.scan();
+                    sunflowerBypass.scan();
+                    sheepBypass.scan();
+                    leavesBypass.scan();
                     activityFinder.scan();
                     portalFinder.scan();
                 }
@@ -166,6 +179,9 @@ public class PlayerMod implements ClientModInitializer {
                         tallGrassBypass.scan();
                         amethystBypass.scan();
                         heightmapBypass.scan();
+                        sunflowerBypass.scan();
+                        sheepBypass.scan();
+                        leavesBypass.scan();
                         activityFinder.scan();
                         portalFinder.scan();
                         activityScore.recalculate();

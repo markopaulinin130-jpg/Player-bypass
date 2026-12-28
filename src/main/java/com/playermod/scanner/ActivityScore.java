@@ -42,6 +42,9 @@ public class ActivityScore {
     private static final double WEIGHT_PLAYER = 2.0;
     private static final double WEIGHT_PORTAL = 3.0;
     private static final double WEIGHT_ACTIVITY = 2.5;
+    private static final double WEIGHT_SUNFLOWER = 1.2;
+    private static final double WEIGHT_SHEEP = 1.1;
+    private static final double WEIGHT_LEAVES = 1.8;
 
     /**
      * Recalculate all clusters from current scanner data.
@@ -63,6 +66,9 @@ public class ActivityScore {
         collectPlayerFinderPoints(allPoints);
         collectActivityFinderPoints(allPoints);
         collectPortalPoints(allPoints);
+        collectSunflowerPoints(allPoints);
+        collectSheepPoints(allPoints);
+        collectLeavesPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -161,6 +167,48 @@ public class ActivityScore {
             p.source = "PORTAL";
             p.detail = det.label + " " + det.obsidianCount + "obs";
             if (det.portalCount > 0) p.detail += " " + det.portalCount + "ptl";
+            points.add(p);
+        }
+    }
+
+    private void collectSunflowerPoints(List<GradePoint> points) {
+        SunflowerBypass sf = SunflowerBypass.getInstance();
+        for (var det : sf.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.score * WEIGHT_SUNFLOWER);
+            p.source = "SUNFLOWER";
+            p.detail = det.label + " " + det.sunflowerCount + "sf";
+            points.add(p);
+        }
+    }
+
+    private void collectSheepPoints(List<GradePoint> points) {
+        SheepBypass sh = SheepBypass.getInstance();
+        for (var det : sh.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.score * WEIGHT_SHEEP);
+            p.source = "SHEEP";
+            p.detail = det.label + " " + det.sheepCount + "sheep";
+            points.add(p);
+        }
+    }
+
+    private void collectLeavesPoints(List<GradePoint> points) {
+        LeavesBypass lv = LeavesBypass.getInstance();
+        for (var det : lv.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX;
+            p.z = det.centerZ;
+            p.score = (int)(det.score * WEIGHT_LEAVES);
+            p.source = "LEAVES";
+            p.detail = det.label + " " + det.persistentCount + "pst";
             points.add(p);
         }
     }
@@ -293,6 +341,9 @@ public class ActivityScore {
             if (sources.contains("LIGHT")) return "LIGHT BASE";
             if (sources.contains("AMETHYST")) return "GEODE BASE";
             if (sources.contains("HEIGHTMAP")) return "COVERED BASE";
+            if (sources.contains("LEAVES")) return "LEAF BASE";
+            if (sources.contains("SUNFLOWER")) return "SUNFLOWER BASE";
+            if (sources.contains("SHEEP")) return "SHEEP FARM";
             if (sources.contains("GRASS")) return "SURFACE";
             return "ACTIVITY";
         }
