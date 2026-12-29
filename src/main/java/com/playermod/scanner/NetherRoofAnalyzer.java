@@ -84,13 +84,18 @@ public class NetherRoofAnalyzer {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level != null && mc.player != null) {
             try {
-                String dimId = mc.level.dimension().location().getPath();
+                // MC 26.3: dimension() returns ResourceKey<Level>, .identifier() gives Identifier
+                String dimId = mc.level.dimension().identifier().getPath();
                 boolean isNether = dimId.contains("nether");
                 this.onNetherRoof = isNether && mc.player.getY() > 127;
             } catch (Exception e) {
                 try {
-                    String dimId = (String) mc.level.dimension().key().getClass()
-                        .getMethod("identifier").invoke(mc.level.dimension().key());
+                    // Reflection fallback
+                    var dim = mc.level.dimension();
+                    var idMethod = dim.getClass().getMethod("identifier");
+                    var id = idMethod.invoke(dim);
+                    var pathMethod = id.getClass().getMethod("getPath");
+                    String dimId = (String) pathMethod.invoke(id);
                     this.onNetherRoof = dimId != null && dimId.contains("nether") && mc.player.getY() > 127;
                 } catch (Exception ignored) {
                     // Fallback: check Y > 127 as approximation
