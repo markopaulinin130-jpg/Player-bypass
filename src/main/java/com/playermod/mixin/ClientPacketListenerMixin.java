@@ -15,6 +15,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.*;
 import net.minecraft.network.protocol.game.ClientboundLightUpdatePacketData;
+import net.minecraft.network.protocol.common.*;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -533,23 +534,18 @@ public class ClientPacketListenerMixin {
                 }
             }
 
-            // Update player position
             Minecraft mc = Minecraft.getInstance();
             if (mc.player != null) {
                 KeepAliveLatencyBypass.getInstance().updatePlayerPos(
                         mc.player.getX(), mc.player.getZ());
             }
 
-            // Record receipt — the client will send response back automatically
             KeepAliveLatencyBypass.getInstance().onKeepAliveSent(id);
         } catch (Exception ignored) {}
     }
 
     // ==========================================
     // v48: GAME TICK BYPASS
-    // Monitor SetTime packets — server sends every 20 ticks.
-    // Near heavy farms, tick interval increases.
-    // COMPLETELY UNPATCHABLE — fundamental server architecture.
     // ==========================================
 
     @Inject(method = "handleSetTime", at = @At("HEAD"), require = 0)
@@ -574,7 +570,6 @@ public class ClientPacketListenerMixin {
                 }
             }
 
-            // Update player position
             Minecraft mc = Minecraft.getInstance();
             if (mc.player != null) {
                 GameTickBypass.getInstance().updatePlayerPos(
