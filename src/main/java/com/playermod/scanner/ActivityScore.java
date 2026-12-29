@@ -545,7 +545,7 @@ public class ActivityScore {
         SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
         for (var entry : ssc.getSusChunks().entrySet()) {
             var chunk = entry.getValue();
-            if (chunk.score < 25) continue;
+            if (chunk.score < 80) continue; // v51: strict — only confirmed bases
             GradePoint p = new GradePoint();
             p.x = chunk.getBlockX(); p.z = chunk.getBlockZ(); p.y = 64;
             p.score = (int)(chunk.score * WEIGHT_SEED_SUS_CHUNK);

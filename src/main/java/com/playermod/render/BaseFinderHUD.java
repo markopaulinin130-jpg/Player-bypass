@@ -7,8 +7,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v50.2 — CLEAN screen.
- * Renders: "v50" label, auto-loop, red chunk highlights at Y=64 with vertical beam.
+ * BaseFinderHUD v51 — SOLID red highlights, no dotted squares.
+ * - Solid red fill on pinpointed area at Y=64
+ * - Solid red beam from sky to ground through center
+ * - Solid lines (every pixel, not every 3rd)
+ * - Only shows score >= 80 chunks (strict mode)
+ * - Confidence % label at center of highlight
  */
 public class BaseFinderHUD {
 
@@ -36,10 +40,10 @@ public class BaseFinderHUD {
         float pitch = camera.xRot();
 
         // === Tiny version label top-left ===
-        gfx.fill(2, 2, font.width("v50") + 8, 14, BG);
-        gfx.text(font, "v50", 5, 4, PURPLE);
+        gfx.fill(2, 2, font.width("v51") + 8, 14, BG);
+        gfx.text(font, "v51", 5, 4, PURPLE);
 
-        // === RED CHUNK HIGHLIGHTS at Y=64 + vertical beam ===
+        // === RED CHUNK HIGHLIGHTS ===
         renderChunkHighlights(gfx, mc, camX, camY, camZ, yaw, pitch, screenW, screenH);
 
         // === AUTO-LOOP indicator ===
@@ -61,7 +65,7 @@ public class BaseFinderHUD {
     }
 
     // ==========================================
-    // CHUNK HIGHLIGHTS — 16x16 red at Y=64
+    // CHUNK HIGHLIGHTS — SOLID RED FILL
     // ==========================================
 
     private void renderChunkHighlights(GuiGraphicsExtractor gfx, Minecraft mc,
@@ -89,19 +93,20 @@ public class BaseFinderHUD {
 
         for (var entry : ssc.getSusChunks().entrySet()) {
             var chunk = entry.getValue();
-            if (chunk.score < 50) continue;
 
-            // Use pinpoint bounds instead of full chunk
+            // v51: Only show chunks with score >= 80 (strict)
+            if (chunk.score < 80) continue;
+
             int bx1 = chunk.pinMinX;
             int bz1 = chunk.pinMinZ;
-            int bx2 = chunk.pinMaxX + 1; // +1 for block width
+            int bx2 = chunk.pinMaxX + 1;
             int bz2 = chunk.pinMaxZ + 1;
             int centerX = chunk.getBlockX();
             int centerZ = chunk.getBlockZ();
             double dist = Math.sqrt(Math.pow(centerX - playerX, 2) + Math.pow(centerZ - playerZ, 2));
             if (dist > 1500) continue;
 
-            // Project 4 corners of pinpointed area at Y=64
+            // Project 4 corners at Y=64
             int[][] corners = {{bx1, bz1}, {bx2, bz1}, {bx2, bz2}, {bx1, bz2}};
             int[] sx = new int[4];
             int[] sy = new int[4];
@@ -122,16 +127,31 @@ public class BaseFinderHUD {
             }
 
             if (visible >= 2) {
-                // Draw edges between adjacent corners
-                int red = chunk.score >= 100 ? 0xCCFF0000 : 0xAAFF3333;
+                // === SOLID RED COLOR based on confidence ===
+                int edgeColor, fillColor;
+                if (chunk.score >= 300) {
+                    // CONFIRMED — bright solid red
+                    edgeColor = 0xEEFF0000;
+                    fillColor = 0x55FF0000;
+                } else if (chunk.score >= 150) {
+                    // PLAYER BASE — strong red
+                    edgeColor = 0xCCFF0000;
+                    fillColor = 0x44FF0000;
+                } else {
+                    // LIKELY — lighter red
+                    edgeColor = 0xAAFF2222;
+                    fillColor = 0x33FF1111;
+                }
+
+                // === SOLID LINES (every pixel, not every 3rd) ===
                 for (int i = 0; i < 4; i++) {
                     int j = (i + 1) % 4;
                     if (sx[i] != -9999 && sx[j] != -9999) {
-                        drawLine(gfx, sx[i], sy[i], sx[j], sy[j], red, screenW, screenH);
+                        drawSolidLine(gfx, sx[i], sy[i], sx[j], sy[j], edgeColor, screenW, screenH);
                     }
                 }
 
-                // Semi-transparent red fill — draw horizontal strips between edges
+                // === SOLID RED FILL (every pixel, not every 2nd) ===
                 if (visible >= 3) {
                     int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
                     for (int i = 0; i < 4; i++) {
@@ -143,9 +163,8 @@ public class BaseFinderHUD {
                     minY = Math.max(0, minY);
                     maxY = Math.min(screenH, maxY);
 
-                    int fillColor = chunk.score >= 100 ? 0x44FF0000 : 0x28FF2222;
-                    // Simple fill: scanline between edges
-                    for (int row = minY; row < maxY; row += 2) {
+                    // Fill EVERY row (row += 1 not row += 2)
+                    for (int row = minY; row < maxY; row++) {
                         int leftX = screenW, rightX = 0;
                         for (int i = 0; i < 4; i++) {
                             int j = (i + 1) % 4;
@@ -166,13 +185,27 @@ public class BaseFinderHUD {
                         if (leftX < rightX) {
                             leftX = Math.max(0, leftX);
                             rightX = Math.min(screenW, rightX);
-                            gfx.fill(leftX, row, rightX, row + 2, fillColor);
+                            gfx.fill(leftX, row, rightX, row + 1, fillColor);
                         }
                     }
                 }
+
+                // === CONFIDENCE LABEL at center of highlight ===
+                double[] centerScreen = worldToScreen(centerX, 64, centerZ,
+                    camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+                    fScale, aspect, screenW, screenH);
+                if (centerScreen != null) {
+                    int cx = (int) centerScreen[0];
+                    int cy = (int) centerScreen[1];
+                    String label = chunk.getConfidence() + "%";
+                    int tw = mc.font.width(label);
+                    // Background box
+                    gfx.fill(cx - tw / 2 - 2, cy - 6, cx + tw / 2 + 2, cy + 6, 0xCC000000);
+                    gfx.text(mc.font, label, cx - tw / 2, cy - 4, 0xFFFF4444);
+                }
             }
 
-            // === VERTICAL BEAM through pinpoint center — sky to ground ===
+            // === VERTICAL BEAM — solid red line through center ===
             double[] beamTop = worldToScreen(centerX, 320, centerZ,
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);
@@ -180,17 +213,16 @@ public class BaseFinderHUD {
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);
 
+            int beamColor = chunk.score >= 150 ? 0x99FF0000 : 0x66FF2222;
+
             if (beamTop != null && beamBot != null) {
-                int beamColor = chunk.score >= 100 ? 0x88FF0000 : 0x66FF3333;
-                drawLine(gfx, (int)beamTop[0], (int)beamTop[1],
+                drawSolidLine(gfx, (int)beamTop[0], (int)beamTop[1],
                     (int)beamBot[0], (int)beamBot[1], beamColor, screenW, screenH);
             } else if (beamTop != null || beamBot != null) {
-                // One end visible — draw to screen edge
                 double[] vis = beamTop != null ? beamTop : beamBot;
-                int bColor = chunk.score >= 100 ? 0x88FF0000 : 0x66FF3333;
                 int ex = (int)vis[0];
-                // Draw vertical line across screen at this X
-                gfx.fill(Math.max(0, ex - 1), 0, Math.min(screenW, ex + 1), screenH, bColor);
+                // 2px wide solid vertical beam
+                gfx.fill(Math.max(0, ex - 1), 0, Math.min(screenW, ex + 1), screenH, beamColor);
             }
         }
     }
@@ -208,47 +240,42 @@ public class BaseFinderHUD {
         double dy = worldY - camY;
         double dz = worldZ - camZ;
 
-        // Rotate by yaw around Y axis
         double xAfterYaw = dx * cosYaw + dz * sinYaw;
         double zAfterYaw = -dx * sinYaw + dz * cosYaw;
 
-        // Rotate by pitch around X axis
-        double camX2 = xAfterYaw;
         double camY2 = dy * cosPitch + zAfterYaw * sinPitch;
         double camZ2 = -dy * sinPitch + zAfterYaw * cosPitch;
 
-        // Behind camera
         if (camZ2 <= 0.5) return null;
 
-        // Perspective projection
-        double ndcX = -camX2 / camZ2 * fScale / aspect;
+        double ndcX = -xAfterYaw / camZ2 * fScale / aspect;
         double ndcY = -camY2 / camZ2 * fScale;
 
         double sx = (ndcX * 0.5 + 0.5) * screenW;
         double sy = (ndcY * 0.5 + 0.5) * screenH;
 
-        // Off screen (with generous margin)
         if (sx < -300 || sx > screenW + 300 || sy < -300 || sy > screenH + 300) return null;
 
         return new double[]{sx, sy};
     }
 
     /**
-     * Draw a line between two screen points using thin filled rectangles.
+     * SOLID line — draws EVERY pixel, not every 3rd.
+     * 2px thick for visibility.
      */
-    private void drawLine(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2,
-                           int color, int screenW, int screenH) {
+    private void drawSolidLine(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2,
+                                int color, int screenW, int screenH) {
         int dx = Math.abs(x2 - x1);
         int dy = Math.abs(y2 - y1);
         int steps = Math.max(dx, dy);
         if (steps == 0) return;
-        if (steps > 2000) return; // safety limit
+        if (steps > 3000) return; // safety
 
         float stepX = (float)(x2 - x1) / steps;
         float stepY = (float)(y2 - y1) / steps;
 
-        // Draw every 3rd pixel for performance
-        for (int i = 0; i < steps; i += 3) {
+        // Draw EVERY pixel (i += 1), 2px thick
+        for (int i = 0; i < steps; i++) {
             int px = (int)(x1 + stepX * i);
             int py = (int)(y1 + stepY * i);
             if (px >= 0 && px < screenW && py >= 0 && py < screenH) {
