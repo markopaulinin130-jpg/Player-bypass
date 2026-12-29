@@ -25,7 +25,7 @@ public class SeedSusChunkBypass {
     public static SeedSusChunkBypass getInstance() { return INSTANCE; }
 
     // Configurable seed (0 = disabled)
-    private long worldSeed = 6608149111735331168L; // DonutSMP nether seed
+    private long worldSeed = 6608149111735331168L; // DonutSMP full server seed
 
     // HIGH = almost never natural, MEDIUM = sometimes natural but suspicious in quantity
     private static final Set<String> HIGH_SUS_BLOCKS = Set.of(
