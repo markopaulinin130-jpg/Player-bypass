@@ -48,10 +48,14 @@ public class ActivityScore {
     private static final double WEIGHT_HEIGHTMAP_SHAFT = 0.3; // shafts are usually natural caves
     // MOB ID — medium confidence (farms = definite player activity)
     private static final double WEIGHT_MOB_ID = 2.2;        // bred mobs = clear player sign
-    // v47 — NEW unique bypass weights
+    // v47 — unique bypass weights
     private static final double WEIGHT_PARTICLE = 2.5;      // particle leaks = unpatchable
     private static final double WEIGHT_TIMING = 2.0;        // timing side-channel
     private static final double WEIGHT_SOUND_PATTERN = 2.3; // sound patterns = definite builds
+    // v48 — UNPATCHABLE bypass weights (server infrastructure exploits)
+    private static final double WEIGHT_KEEPALIVE = 3.0;     // keepalive latency = CANNOT be hidden
+    private static final double WEIGHT_BLOCK_UPDATE = 2.8;  // block update leak = anti-freecam gap
+    private static final double WEIGHT_GAME_TICK = 3.2;     // game tick rate = FUNDAMENTAL server metric
 
     // Multi-source bonus multiplier
     private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
@@ -86,6 +90,9 @@ public class ActivityScore {
         collectParticleLeakPoints(allPoints);
         collectTimingPoints(allPoints);
         collectSoundPatternPoints(allPoints);
+        collectKeepAlivePoints(allPoints);
+        collectBlockUpdatePoints(allPoints);
+        collectGameTickPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -99,7 +106,8 @@ public class ActivityScore {
         Set<String> HIGH_CONF = new HashSet<>(Arrays.asList(
             "TILE_DENSITY", "ENTROPY", "PACKET_SIZE", "PORTAL",
             "ACTIVITY_FIND", "PLAYER", "LEAVES", "MOB_ID",
-            "PARTICLE", "TIMING", "SOUND_PATTERN"
+            "PARTICLE", "TIMING", "SOUND_PATTERN",
+            "KEEPALIVE", "BLOCK_UPDATE", "GAME_TICK"
         ));
         // Low-confidence sources (surface/natural terrain)
         // "GRASS", "HEIGHTMAP", "SUNFLOWER", "SHEEP", "AMETHYST", "LIGHT"
@@ -400,6 +408,45 @@ public class ActivityScore {
         }
     }
 
+    // === v48 NEW COLLECTORS — UNPATCHABLE ===
+
+    private void collectKeepAlivePoints(List<GradePoint> points) {
+        KeepAliveLatencyBypass ka = KeepAliveLatencyBypass.getInstance();
+        for (var det : ka.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_KEEPALIVE);
+            p.source = "KEEPALIVE"; p.detail = det.label + " " + String.format("%.0fms z=%.1f", det.avgRttMs, det.zScore);
+            points.add(p);
+        }
+    }
+
+    private void collectBlockUpdatePoints(List<GradePoint> points) {
+        BlockUpdateLeakBypass bu = BlockUpdateLeakBypass.getInstance();
+        for (var det : bu.getDetections()) {
+            if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_BLOCK_UPDATE);
+            p.source = "BLOCK_UPDATE"; p.detail = det.label + " " + det.updateCount + "upd";
+            points.add(p);
+        }
+    }
+
+    private void collectGameTickPoints(List<GradePoint> points) {
+        GameTickBypass gt = GameTickBypass.getInstance();
+        for (var det : gt.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_GAME_TICK);
+            p.source = "GAME_TICK"; p.detail = det.label + " " + String.format("%.0fms z=%.1f", det.avgIntervalMs, det.zScore);
+            points.add(p);
+        }
+    }
+
     /**
      * Cluster nearby grade points into ActivityClusters.
      * Points within MERGE_DISTANCE blocks merge.
@@ -635,6 +682,9 @@ public class ActivityScore {
             if (sources.contains("PARTICLE")) return "PARTICLE LEAK";
             if (sources.contains("TIMING")) return "HEAVY CHUNK";
             if (sources.contains("SOUND_PATTERN")) return "SOUND PATTERN";
+            if (sources.contains("KEEPALIVE")) return "SERVER LAG";
+            if (sources.contains("BLOCK_UPDATE")) return "BLOCK LEAK";
+            if (sources.contains("GAME_TICK")) return "TPS DROP";
             if (sources.contains("GRASS")) return "SURFACE";
             return "ACTIVITY";
         }

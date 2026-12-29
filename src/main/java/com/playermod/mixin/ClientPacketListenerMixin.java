@@ -2,7 +2,10 @@ package com.playermod.mixin;
 
 import com.playermod.PlayerMod;
 import com.playermod.scanner.ChunkPacketSizeBypass;
+import com.playermod.scanner.BlockUpdateLeakBypass;
 import com.playermod.scanner.ChunkLoadTimingBypass;
+import com.playermod.scanner.GameTickBypass;
+import com.playermod.scanner.KeepAliveLatencyBypass;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.PacketPlayerFinder;
 import com.playermod.scanner.ParticleLeakBypass;
@@ -463,19 +466,139 @@ public class ClientPacketListenerMixin {
         } catch (Exception ignored) {}
     }
 
-    // Block update — forward to PacketPlayerFinder
+    // Block update — handled by playermod$onBlockUpdateLeak below (v48)
+
+    @Inject(method = "handleChunkBlocksUpdate", at = @At("TAIL"), require = 0)
+    private void playermod$onMultiBlockUpdate(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {
+        try {
+            // Extract section position for BlockUpdateLeakBypass
+            int sectionX = 0, sectionY = 0, sectionZ = 0;
+            int count = 0;
+            try {
+                // Try to get section pos
+                Object sectionPos = extractObject(packet, "sectionPos", "sectionPos");
+                if (sectionPos != null) {
+                    sectionX = extractInt(sectionPos, "x", "x");
+                    sectionY = extractInt(sectionPos, "y", "y");
+                    sectionZ = extractInt(sectionPos, "z", "z");
+                }
+            } catch (Exception ignored) {}
+
+            // Count changes
+            try {
+                for (java.lang.reflect.Field f : packet.getClass().getDeclaredFields()) {
+                    if (f.getType().isArray()) {
+                        f.setAccessible(true);
+                        Object arr = f.get(packet);
+                        if (arr != null) {
+                            count = java.lang.reflect.Array.getLength(arr);
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            if (count > 0) {
+                BlockUpdateLeakBypass.getInstance().onMultiBlockUpdate(sectionX, sectionY, sectionZ, count);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // ==========================================
+    // v48: KEEPALIVE LATENCY BYPASS
+    // Monitor KeepAlive round-trip time — near farms/bases
+    // the server processes more and latency increases.
+    // COMPLETELY UNPATCHABLE — inherent to networking.
+    // ==========================================
+
+    @Inject(method = "handleKeepAlive", at = @At("HEAD"), require = 0)
+    private void playermod$onKeepAlive(ClientboundKeepAlivePacket packet, CallbackInfo ci) {
+        try {
+            long id = 0;
+            try {
+                java.lang.reflect.Method m = packet.getClass().getMethod("getId");
+                id = ((Number) m.invoke(packet)).longValue();
+            } catch (Exception e1) {
+                try {
+                    java.lang.reflect.Method m = packet.getClass().getMethod("id");
+                    id = ((Number) m.invoke(packet)).longValue();
+                } catch (Exception e2) {
+                    for (java.lang.reflect.Field f : packet.getClass().getDeclaredFields()) {
+                        if (f.getType() == long.class) {
+                            f.setAccessible(true);
+                            id = f.getLong(packet);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Update player position
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                KeepAliveLatencyBypass.getInstance().updatePlayerPos(
+                        mc.player.getX(), mc.player.getZ());
+            }
+
+            // Record receipt — the client will send response back automatically
+            KeepAliveLatencyBypass.getInstance().onKeepAliveSent(id);
+        } catch (Exception ignored) {}
+    }
+
+    // ==========================================
+    // v48: GAME TICK BYPASS
+    // Monitor SetTime packets — server sends every 20 ticks.
+    // Near heavy farms, tick interval increases.
+    // COMPLETELY UNPATCHABLE — fundamental server architecture.
+    // ==========================================
+
+    @Inject(method = "handleSetTime", at = @At("HEAD"), require = 0)
+    private void playermod$onSetTime(ClientboundSetTimePacket packet, CallbackInfo ci) {
+        try {
+            long worldTime = 0;
+            try {
+                java.lang.reflect.Method m = packet.getClass().getMethod("getGameTime");
+                worldTime = ((Number) m.invoke(packet)).longValue();
+            } catch (Exception e1) {
+                try {
+                    java.lang.reflect.Method m = packet.getClass().getMethod("gameTime");
+                    worldTime = ((Number) m.invoke(packet)).longValue();
+                } catch (Exception e2) {
+                    for (java.lang.reflect.Field f : packet.getClass().getDeclaredFields()) {
+                        if (f.getType() == long.class) {
+                            f.setAccessible(true);
+                            worldTime = f.getLong(packet);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Update player position
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                GameTickBypass.getInstance().updatePlayerPos(
+                        mc.player.getX(), mc.player.getZ());
+            }
+
+            GameTickBypass.getInstance().onTimePacket(worldTime);
+        } catch (Exception ignored) {}
+    }
+
+    // ==========================================
+    // v48: BLOCK UPDATE LEAK — feed individual block updates
+    // Many anti-freecam forget to filter these!
+    // ==========================================
+
     @Inject(method = "handleBlockUpdate", at = @At("TAIL"), require = 0)
-    private void playermod$onBlockUpdate(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {
+    private void playermod$onBlockUpdateLeak(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {
         try {
             var posMethod = packet.getClass().getMethod("getPos");
             var pos = posMethod.invoke(packet);
             if (pos != null) {
-                var xMethod = pos.getClass().getMethod("getX");
-                var yMethod = pos.getClass().getMethod("getY");
-                var zMethod = pos.getClass().getMethod("getZ");
-                int bx = ((Number) xMethod.invoke(pos)).intValue();
-                int by = ((Number) yMethod.invoke(pos)).intValue();
-                int bz = ((Number) zMethod.invoke(pos)).intValue();
+                int bx = extractInt(pos, "getX", "x");
+                int by = extractInt(pos, "getY", "y");
+                int bz = extractInt(pos, "getZ", "z");
 
                 var stateMethod = packet.getClass().getMethod("getBlockState");
                 var state = stateMethod.invoke(packet);
@@ -492,11 +615,9 @@ public class ClientPacketListenerMixin {
                     } catch (Exception ignored2) {}
                 }
 
+                BlockUpdateLeakBypass.getInstance().onBlockUpdate(bx, by, bz, blockName);
                 PacketPlayerFinder.getInstance().onBlockUpdate(bx, by, bz, blockName, null);
             }
         } catch (Exception ignored) {}
     }
-
-    @Inject(method = "handleChunkBlocksUpdate", at = @At("TAIL"), require = 0)
-    private void playermod$onMultiBlockUpdate(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {}
 }

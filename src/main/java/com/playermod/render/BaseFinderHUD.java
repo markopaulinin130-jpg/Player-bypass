@@ -19,6 +19,9 @@ import com.playermod.scanner.MobIdBypass;
 import com.playermod.scanner.ParticleLeakBypass;
 import com.playermod.scanner.ChunkLoadTimingBypass;
 import com.playermod.scanner.SoundPatternBypass;
+import com.playermod.scanner.KeepAliveLatencyBypass;
+import com.playermod.scanner.BlockUpdateLeakBypass;
+import com.playermod.scanner.GameTickBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -72,9 +75,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v47";
-        gfx.fill(2, 2, font.width("PlayerBypass v47") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v47", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v48";
+        gfx.fill(2, 2, font.width("PlayerBypass v48") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v48", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -135,6 +138,14 @@ public class BaseFinderHUD {
         renderTimingPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
         renderSoundPatternPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === v48 UNPATCHABLE BYPASSES ===
+        renderKeepAlivePanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderBlockUpdatePanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderGameTickPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -1417,6 +1428,112 @@ public class BaseFinderHUD {
                     screenW, screenH,
                     det.label, det.detail, 0xFFFF8800, 0x80FF6600);
             }
+        }
+    }
+
+    // ==========================================
+    // v48: KEEPALIVE LATENCY BYPASS — red/pink highlights
+    // ==========================================
+
+    private void renderKeepAlivePanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        KeepAliveLatencyBypass ka = KeepAliveLatencyBypass.getInstance();
+        if (!ka.hasDetections()) return;
+
+        var dets = ka.getDetections();
+        int panelX = screenW - 180;
+        int panelY = 180; // below other right-side panels
+
+        gfx.fill(panelX - 2, panelY - 2, panelX + 170, panelY + 10 + Math.min(dets.size(), 5) * 10, 0xAA220000);
+        gfx.text(font, "\u00a7c\u00a7lKEEP-ALIVE " + dets.size() + " RTT:" + String.format("%.0fms", ka.getRollingMeanMs()), panelX, panelY, 0xFFFF3333);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 5) break;
+            String line = det.label + " z=" + String.format("%.1f", det.zScore) + " " + String.format("%.0fms", det.avgRttMs);
+            int color = det.highConf ? 0xFFFF4444 : 0xFFCC6666;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFFFF3333, 0x80CC0000);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v48: BLOCK UPDATE LEAK — green/lime highlights
+    // ==========================================
+
+    private void renderBlockUpdatePanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                         Minecraft mc, Camera camera,
+                                         double camX, double camY, double camZ,
+                                         float yaw, float pitch,
+                                         double playerX, double playerZ,
+                                         int screenW, int screenH) {
+        BlockUpdateLeakBypass bu = BlockUpdateLeakBypass.getInstance();
+        if (!bu.hasDetections()) return;
+
+        var dets = bu.getDetections();
+        int panelX = screenW - 180;
+        int panelY = 250;
+
+        gfx.fill(panelX - 2, panelY - 2, panelX + 170, panelY + 10 + Math.min(dets.size(), 5) * 10, 0xAA002200);
+        gfx.text(font, "\u00a7a\u00a7lBLOCK LEAK " + dets.size(), panelX, panelY, 0xFF33FF33);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 5) break;
+            String line = det.label + " " + det.updateCount + "upd s=" + det.score;
+            int color = det.highConf ? 0xFF44FF44 : 0xFF66CC66;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFF33FF33, 0x8000CC00);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v48: GAME TICK BYPASS — yellow/gold highlights
+    // ==========================================
+
+    private void renderGameTickPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                      Minecraft mc, Camera camera,
+                                      double camX, double camY, double camZ,
+                                      float yaw, float pitch,
+                                      double playerX, double playerZ,
+                                      int screenW, int screenH) {
+        GameTickBypass gt = GameTickBypass.getInstance();
+        if (!gt.hasDetections()) return;
+
+        var dets = gt.getDetections();
+        int panelX = screenW - 180;
+        int panelY = 320;
+
+        String tps = String.format("%.1f", gt.getEstimatedTPS());
+        gfx.fill(panelX - 2, panelY - 2, panelX + 170, panelY + 10 + Math.min(dets.size(), 5) * 10, 0xAA222200);
+        gfx.text(font, "\u00a7e\u00a7lGAME TICK " + dets.size() + " TPS:" + tps, panelX, panelY, 0xFFFFFF33);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 5) break;
+            String line = det.label + " z=" + String.format("%.1f", det.zScore) + " " + String.format("%.0fms", det.avgIntervalMs);
+            int color = det.highConf ? 0xFFFFFF44 : 0xFFCCCC66;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFFFFFF33, 0x80CCCC00);
+            i++;
         }
     }
 }
