@@ -9,13 +9,15 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * SeedSusChunkBypass v53 — ASYNC + OPTIMIZED
+ * SeedSusChunkBypass v53 — ASYNC + OPTIMIZED + Y-LEVEL FILTER
  *
  * FIXES:
- * - All chunk scanning runs on a BACKGROUND THREAD (no main thread lag)
- * - Scan queue processes max 4 chunks per tick (no burst freeze)
+ * - All chunk scanning on BACKGROUND THREAD (no main thread lag)
+ * - Scan queue: 4 chunks per batch, 50ms sleep between batches
  * - Deduplication: won't re-scan same chunk
- * - Early exit: skip air-only sections fast
+ * - Y-LEVEL FILTER: ignores blocks above Y=50 (surface shulkers = not a base)
+ * - Added ender_chest to detection
+ * - Single shulker/ender chest on surface no longer triggers 100%
  */
 public class SeedSusChunkBypass {
 
@@ -36,7 +38,7 @@ public class SeedSusChunkBypass {
         "loom", "cartography_table", "smithing_table",
         "stonecutter", "grindstone", "composter", "lectern",
         "beacon", "conduit", "lodestone", "respawn_anchor",
-        "end_rod", "bell",
+        "end_rod", "bell", "ender_chest",
         "tnt", "note_block", "jukebox",
         "iron_door", "iron_trapdoor"
     );
@@ -78,17 +80,17 @@ public class SeedSusChunkBypass {
     private volatile double searchPercentage = 0;
     private volatile int searchDistance = 0;
 
-    // Background thread pool — single thread to avoid overload
+    // Queue of chunk coords to scan — processed gradually on background thread
+    private final ConcurrentLinkedQueue<int[]> pendingChunks = new ConcurrentLinkedQueue<>();
+    private volatile boolean workerRunning = false;
+
+    // Background thread — single, daemon, low priority
     private final ExecutorService scanExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "SusChunk-Scanner");
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
         return t;
     });
-
-    // Scan queue for gradual processing
-    private final ConcurrentLinkedQueue<long[]> scanQueue = new ConcurrentLinkedQueue<>();
-    private volatile boolean scanning = false;
 
     public static class SusChunkData {
         public final int chunkX, chunkZ;
@@ -103,6 +105,8 @@ public class SeedSusChunkBypass {
         public boolean isNether = false;
         public boolean isVillage = false;
         public int uniqueDefiniteTypes = 0;
+        public boolean isSurface = false;  // All sus blocks above Y=50
+        public int deepBlockCount = 0;     // Blocks below Y=50
 
         // PINPOINT
         public int pinMinX = Integer.MAX_VALUE;
@@ -161,7 +165,14 @@ public class SeedSusChunkBypass {
         }
 
         public int getConfidence() {
-            if (shulkerCount > 0) return 100;
+            // Surface blocks get LOW confidence regardless of block type
+            if (isSurface) {
+                if (score >= 150) return 40;
+                return 15;
+            }
+            // Underground = real base
+            if (shulkerCount > 0 && deepBlockCount >= 2) return 100;
+            if (shulkerCount > 0) return 80;
             if (score >= 300) return 95;
             if (score >= 150) return 85;
             if (score >= 80) return 60;
@@ -171,21 +182,53 @@ public class SeedSusChunkBypass {
 
     /**
      * Queue a chunk for async scanning. Called from chunk load event.
-     * Returns IMMEDIATELY — no lag on main thread.
+     * ULTRA LIGHTWEIGHT — just adds to queue, returns instantly.
      */
     public void onChunkLoaded(int chunkX, int chunkZ) {
         if (!com.playermod.PlayerMod.enabled) return;
 
         long key = chunkKey(chunkX, chunkZ);
-        // Skip if already scanned
         if (!scannedChunks.add(key)) return;
 
-        // Submit to background thread
-        scanExecutor.submit(() -> {
-            try {
-                scanChunkAsync(chunkX, chunkZ);
-            } catch (Exception ignored) {}
-        });
+        // Just add to queue — no executor submit per chunk
+        pendingChunks.add(new int[]{chunkX, chunkZ});
+
+        // Start worker if not running
+        if (!workerRunning) {
+            workerRunning = true;
+            scanExecutor.submit(this::processQueue);
+        }
+    }
+
+    /**
+     * Background worker — processes queued chunks with small delays
+     * to avoid hogging CPU. Processes max 4 chunks, then sleeps 50ms.
+     */
+    private void processQueue() {
+        try {
+            while (!pendingChunks.isEmpty()) {
+                // Process batch of 4
+                for (int i = 0; i < 4; i++) {
+                    int[] coords = pendingChunks.poll();
+                    if (coords == null) break;
+                    try {
+                        scanChunkAsync(coords[0], coords[1]);
+                    } catch (Exception ignored) {}
+                }
+                // Sleep between batches to not hog CPU
+                if (!pendingChunks.isEmpty()) {
+                    Thread.sleep(50);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            workerRunning = false;
+            // Check if more work arrived while we were finishing
+            if (!pendingChunks.isEmpty() && !workerRunning) {
+                workerRunning = true;
+                scanExecutor.submit(this::processQueue);
+            }
+        }
     }
 
     /**
@@ -220,6 +263,8 @@ public class SeedSusChunkBypass {
             int shulkerTotal = 0;
             int supportTotal = 0;
             int villageIndicators = 0;
+            int deepBlocks = 0;      // blocks below Y=50
+            int surfaceBlocks = 0;   // blocks at or above Y=50
             Set<String> definiteTypes = new HashSet<>();
 
             SusChunkData pinData = new SusChunkData(chunkX, chunkZ);
@@ -233,6 +278,10 @@ public class SeedSusChunkBypass {
                 }
 
                 int sectionWorldY = chunk.getMinY() + sectionIndex * 16;
+
+                // OPTIMIZATION: skip sections entirely above Y=100
+                // Surface stuff = not interesting for base finding
+                // (Still scan Y=50-100 but penalize later)
 
                 for (int x = 0; x < 16; x++) {
                     for (int y = 0; y < 16; y++) {
@@ -248,15 +297,19 @@ public class SeedSusChunkBypass {
                                 int worldY = sectionWorldY + y;
                                 int worldZ = chunkZ * 16 + z;
 
+                                boolean isDeep = worldY < 50;
+
                                 if (SHULKER_BLOCKS.contains(blockName)) {
                                     shulkerTotal++;
                                     blockCounts.merge(blockName, 1, Integer::sum);
                                     pinData.addSusBlock(worldX, worldY, worldZ);
+                                    if (isDeep) deepBlocks++; else surfaceBlocks++;
                                 } else if (DEFINITE_PLAYER_BLOCKS.contains(blockName)) {
                                     definiteTotal++;
                                     definiteTypes.add(blockName);
                                     blockCounts.merge(blockName, 1, Integer::sum);
                                     pinData.addSusBlock(worldX, worldY, worldZ);
+                                    if (isDeep) deepBlocks++; else surfaceBlocks++;
 
                                     if (VILLAGE_INDICATORS.contains(blockName)) {
                                         villageIndicators++;
@@ -274,7 +327,7 @@ public class SeedSusChunkBypass {
 
             totalChunksScanned++;
 
-            // STRICT SCORING — same as v51
+            // STRICT SCORING
             if (shulkerTotal == 0 && definiteTotal < 3) return;
             if (shulkerTotal == 0 && definiteTypes.size() < 2) return;
 
@@ -294,6 +347,20 @@ public class SeedSusChunkBypass {
                 isVillage = true;
             }
 
+            // === Y-LEVEL FILTER ===
+            // DonutSMP hides players below Y=0, bases are underground.
+            // Surface blocks (Y >= 50) are NOT hidden bases — penalize heavily.
+            boolean isSurface = (deepBlocks == 0); // ALL sus blocks on surface
+            if (isSurface) {
+                // Surface-only: probably just someone's surface shulker/chest
+                // Reduce score by 90% — only flag if MASSIVE surface base
+                score *= 0.1;
+            } else if (surfaceBlocks > deepBlocks) {
+                // Mostly surface, some underground — mild penalty
+                score *= 0.5;
+            }
+            // Deep blocks = no penalty (this is what we want to find)
+
             if (score < 50) return;
 
             long key = chunkKey(chunkX, chunkZ);
@@ -304,6 +371,8 @@ public class SeedSusChunkBypass {
             data.score = score;
             data.isNether = isNether;
             data.isVillage = isVillage;
+            data.isSurface = isSurface;
+            data.deepBlockCount = deepBlocks;
             data.uniqueDefiniteTypes = definiteTypes.size();
             data.blockCounts.putAll(blockCounts);
 
