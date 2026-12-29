@@ -302,18 +302,6 @@ public class PlayerMod implements ClientModInitializer {
                         if (analyzerEnabled) netherRoofAnalyzer.scan();
                         seedSusChunk.scan();
                         activityScore.recalculate();
-
-                        // Chat-only summary when something found
-                        var best = activityScore.getBestCluster();
-                        if (best != null && best.totalScore >= 50 && client.player != null) {
-                            double dist = best.getPinDistance(px, pz);
-                            client.player.sendSystemMessage(
-                                Component.literal("\u00a7d[Scan] \u00a7f" + best.getLabel()
-                                    + " \u00a7eX:" + (int)best.pinX + " Z:" + (int)best.pinZ
-                                    + " \u00a77(" + (int)dist + "m, " + best.totalScore + "pts, "
-                                    + best.sourceCount + "src)")
-                            );
-                        }
                     }
                 }
 

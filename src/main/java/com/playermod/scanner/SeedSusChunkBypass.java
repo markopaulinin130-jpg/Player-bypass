@@ -89,8 +89,9 @@ public class SeedSusChunkBypass {
     private int susChunksFound = 0;
     private long lastScanTime = 0;
 
-    // Best sus chunk for HUD
+    // Best sus chunk
     private SusChunkData bestSusChunk = null;
+    private long lastChatAlert = 0;
     private double searchPercentage = 0;
     private int searchDistance = 0;
 
@@ -222,17 +223,14 @@ public class SeedSusChunkBypass {
                     bestSusChunk = data;
                 }
 
-                // Chat alert for high-score chunks
-                if (score >= 50 && mc.player != null) {
-                    int bx = data.getBlockX();
-                    int bz = data.getBlockZ();
-                    String label = data.getLabel();
+                // Chat alert — only for PLAYER BASE (score>=100), throttled
+                long now = System.currentTimeMillis();
+                if (score >= 100 && mc.player != null && (now - lastChatAlert) > 5000) {
+                    lastChatAlert = now;
                     mc.player.sendSystemMessage(
                         net.minecraft.network.chat.Component.literal(
-                            "\u00a7c[SEED SUS CHUNKS] \u00a7e" + label +
-                            " \u00a7fat \u00a7b" + bx + ", " + bz +
-                            " \u00a77(" + topBlock + " x" + topCount +
-                            ", score:" + (int)score + ")")
+                            "\u00a7c[SUS] \u00a7fBASE \u00a7b" + data.getBlockX() + ", " + data.getBlockZ() +
+                            " \u00a77(" + topBlock + "x" + topCount + ")")
                     );
                 }
             }
