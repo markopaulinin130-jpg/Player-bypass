@@ -65,6 +65,9 @@ public class ActivityScore {
     private static final double WEIGHT_CHUNK_REMASK = 4.0;  // chunk re-masking = DEFINITE player movement
     private static final double WEIGHT_SERVER_RESPONSE = 2.8; // server response time = load from players
 
+    // v50 — SEED SUS CHUNK weight
+    private static final double WEIGHT_SEED_SUS_CHUNK = 4.5; // player-placed blocks = DEFINITE base
+
     // Multi-source bonus multiplier
     private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
 
@@ -107,6 +110,7 @@ public class ActivityScore {
         collectPacketRatePoints(allPoints);
         collectChunkRemaskPoints(allPoints);
         collectServerResponsePoints(allPoints);
+        collectSeedSusChunkPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -533,6 +537,19 @@ public class ActivityScore {
             p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
             p.score = (int)(det.score * WEIGHT_SERVER_RESPONSE);
             p.source = "SERVER_RESPONSE"; p.detail = det.label + " rtt=" + String.format("%.1f", det.regionRtt) + "ms";
+            points.add(p);
+        }
+    }
+
+    private void collectSeedSusChunkPoints(List<GradePoint> points) {
+        SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
+        for (var entry : ssc.getSusChunks().entrySet()) {
+            var chunk = entry.getValue();
+            if (chunk.score < 25) continue;
+            GradePoint p = new GradePoint();
+            p.x = chunk.getBlockX(); p.z = chunk.getBlockZ(); p.y = 64;
+            p.score = (int)(chunk.score * WEIGHT_SEED_SUS_CHUNK);
+            p.source = "SEED_SUS_CHUNK"; p.detail = chunk.getLabel() + " " + chunk.topBlock + "x" + chunk.topBlockCount;
             points.add(p);
         }
     }

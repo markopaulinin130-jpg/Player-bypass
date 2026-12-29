@@ -28,6 +28,7 @@ import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
 import com.playermod.scanner.NetherRoofAnalyzer;
+import com.playermod.scanner.SeedSusChunkBypass;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -91,6 +92,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final ChunkRemaskBypass chunkRemaskBypass = ChunkRemaskBypass.getInstance();
     private static final ServerResponseBypass serverResponseBypass = ServerResponseBypass.getInstance();
     private static final NetherRoofAnalyzer netherRoofAnalyzer = NetherRoofAnalyzer.getInstance();
+    private static final SeedSusChunkBypass seedSusChunk = SeedSusChunkBypass.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -214,6 +216,7 @@ public class PlayerMod implements ClientModInitializer {
                 chunkRemaskBypass.resetAll();
                 serverResponseBypass.resetAll();
                 netherRoofAnalyzer.resetAll();
+                seedSusChunk.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -263,6 +266,7 @@ public class PlayerMod implements ClientModInitializer {
                     chunkRemaskBypass.scan();
                     serverResponseBypass.scan();
                     if (analyzerEnabled) netherRoofAnalyzer.scan();
+                    seedSusChunk.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -296,6 +300,7 @@ public class PlayerMod implements ClientModInitializer {
                         chunkRemaskBypass.scan();
                         serverResponseBypass.scan();
                         if (analyzerEnabled) netherRoofAnalyzer.scan();
+                        seedSusChunk.scan();
                         activityScore.recalculate();
                     }
                 }
@@ -337,6 +342,15 @@ public class PlayerMod implements ClientModInitializer {
                         }
                     }
                 }
+            }
+        });
+
+        // Chunk load event — feed SeedSusChunkBypass
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
+            if (enabled) {
+                try {
+                    seedSusChunk.onChunkLoaded(chunk.getPos().x(), chunk.getPos().z());
+                } catch (Exception ignored) {}
             }
         });
 

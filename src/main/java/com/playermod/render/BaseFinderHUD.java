@@ -29,6 +29,7 @@ import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
 import com.playermod.scanner.NetherRoofAnalyzer;
+import com.playermod.scanner.SeedSusChunkBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -82,9 +83,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v49";
-        gfx.fill(2, 2, font.width("PlayerBypass v49") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v49", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v50";
+        gfx.fill(2, 2, font.width("PlayerBypass v50") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v50", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -173,6 +174,10 @@ public class BaseFinderHUD {
 
         // === v49 NETHER ROOF ANALYZER ===
         renderNetherRoofPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === v50 SEED SUS CHUNK — Specter-style banner + beams ===
+        renderSeedSusChunkBanner(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -1843,6 +1848,98 @@ public class BaseFinderHUD {
                     "LOOTDROP".equals(det.label) ? 0x80CCAA00 : 0x80228822);
             }
             i++;
+        }
+    }
+
+    // ==========================================
+    // v50 SEED SUS CHUNK — Specter-style display
+    // ==========================================
+
+    private void renderSeedSusChunkBanner(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                           Minecraft mc, Camera camera,
+                                           double camX, double camY, double camZ,
+                                           float yaw, float pitch,
+                                           double playerX, double playerZ,
+                                           int screenW, int screenH) {
+        SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
+        int totalScanned = ssc.getTotalScanned();
+        int susCount = ssc.getSusCount();
+        double searchPct = ssc.getSearchPercentage();
+        var bestChunk = ssc.getBestSusChunk();
+
+        // === TOP BANNER: "Search here X b — X%" like Specter ===
+        if (bestChunk != null) {
+            double bestDist = Math.sqrt(
+                Math.pow(bestChunk.getBlockX() - playerX, 2) +
+                Math.pow(bestChunk.getBlockZ() - playerZ, 2));
+            String searchLine = "[SEED SUS CHUNKS] Search here " + (int)bestDist + " b \u2014 " + String.format("%.0f", searchPct) + "%";
+            int sw = font.width(searchLine);
+            int sx = (screenW - sw) / 2;
+            int sy = screenH - 70; // above auto-loop bar
+
+            // Pulsing pink background like Specter
+            double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.1);
+            int bgAlpha = (int)(0x60 + 0x40 * pulse);
+            int bgColor = (bgAlpha << 24) | 0x660033;
+            gfx.fill(sx - 6, sy - 2, sx + sw + 6, sy + 12, bgColor);
+            gfx.text(font, searchLine, sx, sy, MAGENTA);
+
+            // "Most likely here" label if score is high
+            if (bestChunk.score >= 100) {
+                String mostLikely = "Most likely here " + (int)bestDist + " b \u2014 100%";
+                int mw = font.width(mostLikely);
+                gfx.fill((screenW - mw) / 2 - 6, sy - 16, (screenW + mw) / 2 + 6, sy - 4, 0xAA440022);
+                gfx.text(font, mostLikely, (screenW - mw) / 2, sy - 14, 0xFFFF66AA);
+            }
+        }
+
+        // === FLY INSTRUCTION: "X% searched, fly North" ===
+        String flyInstr = ssc.getFlyInstruction();
+        String arrow = ssc.getDirectionArrow();
+        String flyLine = String.format("%.0f", searchPct) + "% searched, " + flyInstr + " " + arrow;
+        int fw = font.width(flyLine);
+        int fy = screenH - 82;
+        gfx.fill((screenW - fw) / 2 - 4, fy - 1, (screenW + fw) / 2 + 4, fy + 11, 0x88220044);
+        gfx.text(font, flyLine, (screenW - fw) / 2, fy, PURPLE);
+
+        // === BOTTOM LEFT: Sus chunk list panel ===
+        if (susCount > 0) {
+            var topChunks = ssc.getTopSusChunks(5);
+            int panelX = 4;
+            int panelY = screenH - 140;
+
+            String header = "\u00a7d[SEED SUS CHUNKS] " + susCount + " sus / " + totalScanned + " scanned";
+            gfx.fill(panelX - 2, panelY - 2, panelX + font.width("[SEED SUS CHUNKS] " + susCount + " sus / " + totalScanned + " scanned") + 6, panelY + 12 + topChunks.size() * 11, 0x88220033);
+            gfx.text(font, header, panelX, panelY, MAGENTA);
+
+            int ci = 0;
+            for (var chunk : topChunks) {
+                String label = chunk.getLabel();
+                String line = label + " X:" + chunk.getBlockX() + " Z:" + chunk.getBlockZ()
+                    + " (" + String.format("%.0f", chunk.score) + "pts " + chunk.topBlock + "x" + chunk.topBlockCount + ")";
+
+                int color;
+                if (chunk.score >= 100) color = RED;
+                else if (chunk.score >= 50) color = ORANGE;
+                else color = YELLOW;
+
+                gfx.text(font, line, panelX + 2, panelY + 13 + ci * 11, color);
+
+                // Project label in world
+                double chunkDist = Math.sqrt(
+                    Math.pow(chunk.getBlockX() - playerX, 2) +
+                    Math.pow(chunk.getBlockZ() - playerZ, 2));
+                if (chunkDist < 3000) {
+                    renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                        chunk.getBlockX(), 128, chunk.getBlockZ(),
+                        screenW, screenH,
+                        label, "X:" + chunk.getBlockX() + " Z:" + chunk.getBlockZ(),
+                        chunk.score >= 100 ? RED : MAGENTA,
+                        chunk.score >= 100 ? 0x80AA0000 : 0x80660033);
+                }
+
+                ci++;
+            }
         }
     }
 }
