@@ -1,6 +1,7 @@
 package com.playermod.render;
 
 import com.playermod.PlayerMod;
+import com.playermod.scanner.LootDropFinder;
 import com.playermod.scanner.PresenceFinder;
 import com.playermod.scanner.SeedSusChunkBypass;
 import net.minecraft.client.Camera;
@@ -35,11 +36,18 @@ public class BaseFinderHUD {
     private static final int RED_DIM    = 0x44FF2222;
     private static final int RED_BEAM   = 0x44FF0000;
 
+    // LootDrop colors (gold/yellow theme)
+    private static final int GOLD       = 0xFFFFAA00;
+    private static final int GOLD_BEAM  = 0xCCFFAA00;
+    private static final int GOLD_DIM   = 0x88FF8800;
+    private static final int PREDICT_BEAM = 0x6600AAFF; // blue-ish for predictions
+
     private long frameCount = 0;
 
     // Cache — recalculate every 20 frames
     private PresenceFinder.PresenceZone[] cachedZones = null;
     private SeedSusChunkBypass.SusChunkData[] cachedChunks = null;
+    private LootDropFinder.DropWaypoint[] cachedWaypoints = null;
     private long lastCacheFrame = -100;
 
     public void render(GuiGraphicsExtractor gfx) {
@@ -110,6 +118,17 @@ public class BaseFinderHUD {
                 })
                 .limit(10)
                 .toArray(SeedSusChunkBypass.SusChunkData[]::new);
+
+            // Cache loot drop waypoints (max 5)
+            var wps = LootDropFinder.getInstance().getActiveWaypoints();
+            cachedWaypoints = wps.stream()
+                .sorted((a, b) -> {
+                    double da = Math.pow(a.x - playerX, 2) + Math.pow(a.z - playerZ, 2);
+                    double db = Math.pow(b.x - playerX, 2) + Math.pow(b.z - playerZ, 2);
+                    return Double.compare(da, db);
+                })
+                .limit(5)
+                .toArray(LootDropFinder.DropWaypoint[]::new);
         }
 
         // === 1. PRESENCE ZONES (PRIMARY — cyan beams + labels) ===
@@ -130,13 +149,22 @@ public class BaseFinderHUD {
             }
         }
 
-        // === 3. BEST ZONE ALERT (bottom center) ===
+        // === 3. LOOT DROP WAYPOINTS (gold beams) ===
+        if (cachedWaypoints != null) {
+            for (var wp : cachedWaypoints) {
+                renderLootDropWaypoint(gfx, mc, wp, camX, camY, camZ,
+                    sinYaw, cosYaw, sinPitch, cosPitch, fScale, aspect,
+                    screenW, screenH, playerX, playerZ);
+            }
+        }
+
+        // === 4. BEST ZONE ALERT (bottom center) ===
         var bestZone = pf.getBestZone();
         if (bestZone != null && bestZone.getConfidence() >= 40) {
             renderAlert(gfx, mc, bestZone, screenW, screenH, playerX, playerZ);
         }
 
-        // === 4. AUTO-LOOP indicator ===
+        // === 5. AUTO-LOOP indicator ===
         PlayerMod pm = PlayerMod.getInstance();
         if (pm != null && pm.isAutoLoop()) {
             long elapsed = pm.getAutoLoopElapsedSecs();
@@ -292,6 +320,83 @@ public class BaseFinderHUD {
                 gfx.fill(cx - tw / 2 - 2, cy - 2, cx + tw / 2 + 2, cy + 10, 0x88000000);
                 gfx.text(mc.font, label, cx - tw / 2, cy, 0xAAFF4444);
             }
+        }
+    }
+
+    // ==========================================
+    // LOOT DROP WAYPOINT RENDERING (gold beams)
+    // ==========================================
+
+    private void renderLootDropWaypoint(GuiGraphicsExtractor gfx, Minecraft mc,
+                                         LootDropFinder.DropWaypoint wp,
+                                         double camX, double camY, double camZ,
+                                         double sinYaw, double cosYaw,
+                                         double sinPitch, double cosPitch,
+                                         double fScale, double aspect,
+                                         int screenW, int screenH,
+                                         double playerX, double playerZ) {
+        int dist = wp.getDistanceTo(playerX, playerZ);
+        if (dist > 50000) return; // Show waypoints up to 50k blocks
+
+        boolean isChat = "CHAT".equals(wp.source);
+        int beamColor = isChat ? GOLD_BEAM : PREDICT_BEAM;
+        int labelColor = isChat ? GOLD : 0xFF55AAFF;
+
+        // Pulsing for chat waypoints
+        if (isChat) {
+            double pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.08);
+            int alpha = (int)(0xCC * pulse);
+            beamColor = (alpha << 24) | (beamColor & 0x00FFFFFF);
+        }
+
+        // === VERTICAL BEAM ===
+        double[] beamTop = worldToScreen(wp.x, 320, wp.z,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+        double[] beamBot = worldToScreen(wp.x, -64, wp.z,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+
+        if (beamTop != null && beamBot != null) {
+            int bx = (int) beamTop[0];
+            int by1 = Math.max(0, Math.min((int) beamTop[1], (int) beamBot[1]));
+            int by2 = Math.min(screenH, Math.max((int) beamTop[1], (int) beamBot[1]));
+            int halfW = isChat ? 3 : 1;
+            gfx.fill(Math.max(0, bx - halfW), by1, Math.min(screenW, bx + halfW), by2, beamColor);
+        } else if (beamTop != null || beamBot != null) {
+            double[] vis = beamTop != null ? beamTop : beamBot;
+            int ex = (int) vis[0];
+            int halfW = isChat ? 3 : 1;
+            gfx.fill(Math.max(0, ex - halfW), 0, Math.min(screenW, ex + halfW), screenH, beamColor);
+        }
+
+        // === LABEL ===
+        double[] labelPos = worldToScreen(wp.x, 100, wp.z,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+        if (labelPos != null) {
+            int lx = (int) labelPos[0];
+            int ly = (int) labelPos[1];
+
+            String line1 = isChat ? "LOOT DROP" : "PREDICT";
+            String line2 = "X=" + wp.x + " Z=" + wp.z;
+            String line3 = dist + "b | " + wp.getTimeAgo();
+
+            int w1 = mc.font.width(line1);
+            int w2 = mc.font.width(line2);
+            int w3 = mc.font.width(line3);
+            int maxW = Math.max(w1, Math.max(w2, w3));
+
+            int boxX = lx - maxW / 2 - 3;
+            int boxY = ly - 4;
+            int boxW = maxW + 6;
+
+            int bgCol = isChat ? 0xCC332200 : 0x88001133;
+            gfx.fill(boxX, boxY, boxX + boxW, boxY + 32, bgCol);
+
+            gfx.text(mc.font, line1, lx - w1 / 2, ly, labelColor);
+            gfx.text(mc.font, line2, lx - w2 / 2, ly + 10, WHITE);
+            gfx.text(mc.font, line3, lx - w3 / 2, ly + 20, isChat ? GOLD_DIM : 0xFF5588AA);
         }
     }
 

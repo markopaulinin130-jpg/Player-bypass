@@ -16,7 +16,7 @@ import com.playermod.scanner.TablistBypass;
 import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
-import com.playermod.scanner.NetherRoofAnalyzer;
+// NetherRoofAnalyzer import removed in v54.1
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -796,7 +796,7 @@ public class ClientPacketListenerMixin {
             }
 
             if (msg != null && !msg.isEmpty()) {
-                NetherRoofAnalyzer.getInstance().onChatMessage(msg);
+                // v54.1: NetherRoofAnalyzer removed
                 com.playermod.scanner.LootDropFinder.getInstance().onChatMessage(msg);
                 // v49: count packet
                 PacketRateBypass.getInstance().onPacketReceived();
@@ -829,7 +829,7 @@ public class ClientPacketListenerMixin {
                 }
             }
             if (msg != null && !msg.isEmpty()) {
-                NetherRoofAnalyzer.getInstance().onChatMessage(msg);
+                // v54.1: NetherRoofAnalyzer removed
                 com.playermod.scanner.LootDropFinder.getInstance().onChatMessage(msg);
                 PacketRateBypass.getInstance().onPacketReceived();
             }

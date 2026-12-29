@@ -27,7 +27,7 @@ import com.playermod.scanner.TablistBypass;
 import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
-import com.playermod.scanner.NetherRoofAnalyzer;
+// NetherRoofAnalyzer REMOVED in v54.1
 import com.playermod.scanner.SeedSusChunkBypass;
 import com.playermod.scanner.LootDropFinder;
 import com.playermod.scanner.PresenceFinder;
@@ -50,18 +50,17 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v54.0 — PRESENCE FINDER (Specter-style packet detection)
+ * PlayerMod v54.1 — PRESENCE FINDER + LOOT DROP FINDER
  *
  * PRIMARY: PresenceFinder — detects PLAYERS via packet analysis
- *   Aggregates: sounds, block updates, particles, chunk timing,
- *   KeepAlive latency, stationary chunks, re-masking, packet bursts
- *
  * SECONDARY: SeedSusChunkBypass — finds BASES via block scanning
+ * LOOT DROP: Chat waypoint beams + seed prediction
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
  *   J = auto-RTP
  *   K = clear all data
+ *   L = show loot drop predictions + beams
  */
 public class PlayerMod implements ClientModInitializer {
 
@@ -94,7 +93,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final PacketRateBypass packetRateBypass = PacketRateBypass.getInstance();
     private static final ChunkRemaskBypass chunkRemaskBypass = ChunkRemaskBypass.getInstance();
     private static final ServerResponseBypass serverResponseBypass = ServerResponseBypass.getInstance();
-    private static final NetherRoofAnalyzer netherRoofAnalyzer = NetherRoofAnalyzer.getInstance();
+    // NetherRoofAnalyzer REMOVED in v54.1
     private static final SeedSusChunkBypass seedSusChunk = SeedSusChunkBypass.getInstance();
     private static final LootDropFinder lootDropFinder = LootDropFinder.getInstance();
     private static final PresenceFinder presenceFinder = PresenceFinder.getInstance();
@@ -107,9 +106,7 @@ public class PlayerMod implements ClientModInitializer {
     private KeyMapping toggleKey;
     private KeyMapping clearKey;
     private KeyMapping autoRtpKey;
-    private KeyMapping analyzerKey;
     private KeyMapping lootDropKey;
-    private boolean analyzerEnabled = false;
 
     // RTP detection
     private double lastX, lastZ;
@@ -150,12 +147,6 @@ public class PlayerMod implements ClientModInitializer {
             InputConstants.KEY_J,
             PLAYERMOD_CATEGORY
         ));
-        analyzerKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-            "key.playermod.analyzer",
-            InputConstants.Type.KEYBOARD,
-            InputConstants.KEY_M,
-            PLAYERMOD_CATEGORY
-        ));
         lootDropKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
             "key.playermod.lootdrop",
             InputConstants.Type.KEYBOARD,
@@ -173,7 +164,7 @@ public class PlayerMod implements ClientModInitializer {
                 presenceFinder.setActive(enabled);
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerBypass v54] " + (enabled ? "\u00a7aON \u00a7b(Presence Finder)" : "\u00a7cOFF"))
+                        Component.literal("\u00a7d[PlayerBypass v54.1] " + (enabled ? "\u00a7aON \u00a7b(Presence + LootDrop)" : "\u00a7cOFF"))
                     );
                 }
             }
@@ -195,19 +186,9 @@ public class PlayerMod implements ClientModInitializer {
                 }
             }
 
-            if (analyzerKey.consumeClick()) {
-                analyzerEnabled = !analyzerEnabled;
-                if (client.player != null) {
-                    client.player.sendSystemMessage(
-                        Component.literal("\u00a7a[WorldAnalyzer] " +
-                            (analyzerEnabled ? "\u00a7aON" : "\u00a7cOFF") +
-                            (netherRoofAnalyzer.isOnNetherRoof() ? " \u00a7e(NETHER ROOF)" : ""))
-                    );
-                }
-            }
-
             if (lootDropKey.consumeClick()) {
                 lootDropFinder.showPredictions();
+                lootDropFinder.showPredictionBeams();
             }
 
             if (clearKey.consumeClick()) {
@@ -235,7 +216,6 @@ public class PlayerMod implements ClientModInitializer {
                 packetRateBypass.resetAll();
                 chunkRemaskBypass.resetAll();
                 serverResponseBypass.resetAll();
-                netherRoofAnalyzer.resetAll();
                 seedSusChunk.resetAll();
                 presenceFinder.resetAll();
                 activityFinder.resetAll();
@@ -257,7 +237,7 @@ public class PlayerMod implements ClientModInitializer {
                 packetRateBypass.updatePlayerPos(px, pz);
                 chunkRemaskBypass.updatePlayerPos(px, pz);
                 serverResponseBypass.updatePlayerPos(px, pz);
-                netherRoofAnalyzer.updatePlayerPos(px, pz);
+                // NetherRoofAnalyzer removed in v54.1
 
                 // v54: Run bypass scans every 20 ticks (1 second) and collect into PresenceFinder
                 bypassScanTick++;
@@ -372,7 +352,6 @@ public class PlayerMod implements ClientModInitializer {
     }
 
     public static PlayerMod getInstance() { return instance; }
-    public boolean isAnalyzerEnabled() { return analyzerEnabled; }
     public boolean isAutoLoop() { return autoLoop; }
     public int getAutoLoopRtpCount() { return autoLoopRtpCount; }
     public long getAutoLoopElapsedSecs() {
