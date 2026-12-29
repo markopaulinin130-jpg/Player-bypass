@@ -24,6 +24,9 @@ import com.playermod.scanner.GameTickBypass;
 import com.playermod.scanner.EntityIdGapBypass;
 import com.playermod.scanner.StationaryChunkBypass;
 import com.playermod.scanner.TablistBypass;
+import com.playermod.scanner.PacketRateBypass;
+import com.playermod.scanner.ChunkRemaskBypass;
+import com.playermod.scanner.ServerResponseBypass;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -83,6 +86,9 @@ public class PlayerMod implements ClientModInitializer {
     private static final EntityIdGapBypass entityIdGapBypass = EntityIdGapBypass.getInstance();
     private static final StationaryChunkBypass stationaryChunkBypass = StationaryChunkBypass.getInstance();
     private static final TablistBypass tablistBypass = TablistBypass.getInstance();
+    private static final PacketRateBypass packetRateBypass = PacketRateBypass.getInstance();
+    private static final ChunkRemaskBypass chunkRemaskBypass = ChunkRemaskBypass.getInstance();
+    private static final ServerResponseBypass serverResponseBypass = ServerResponseBypass.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -183,6 +189,9 @@ public class PlayerMod implements ClientModInitializer {
                 entityIdGapBypass.resetAll();
                 stationaryChunkBypass.resetAll();
                 tablistBypass.resetAll();
+                packetRateBypass.resetAll();
+                chunkRemaskBypass.resetAll();
+                serverResponseBypass.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -197,8 +206,11 @@ public class PlayerMod implements ClientModInitializer {
                 double px = client.player.getX();
                 double pz = client.player.getZ();
 
-                // Feed position to stationary + tablist bypasses every tick
+                // Feed position to bypasses every tick
                 stationaryChunkBypass.updatePlayerPos(px, pz);
+                packetRateBypass.updatePlayerPos(px, pz);
+                chunkRemaskBypass.updatePlayerPos(px, pz);
+                serverResponseBypass.updatePlayerPos(px, pz);
 
                 double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
 
@@ -224,6 +236,9 @@ public class PlayerMod implements ClientModInitializer {
                     entityIdGapBypass.scan();
                     stationaryChunkBypass.scan();
                     tablistBypass.scan();
+                    packetRateBypass.scan();
+                    chunkRemaskBypass.scan();
+                    serverResponseBypass.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -253,6 +268,9 @@ public class PlayerMod implements ClientModInitializer {
                         entityIdGapBypass.scan();
                         stationaryChunkBypass.scan();
                         tablistBypass.scan();
+                        packetRateBypass.scan();
+                        chunkRemaskBypass.scan();
+                        serverResponseBypass.scan();
                         activityScore.recalculate();
                     }
                 }

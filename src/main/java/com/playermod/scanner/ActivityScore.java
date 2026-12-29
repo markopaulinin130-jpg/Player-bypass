@@ -60,6 +60,10 @@ public class ActivityScore {
     private static final double WEIGHT_ENTITY_GAP = 3.5;    // entity ID gaps = DEFINITE hidden entities
     private static final double WEIGHT_STATIONARY_CHUNK = 3.8; // stationary chunk loads = PLAYER NEARBY
     private static final double WEIGHT_TABLIST = 2.5;       // ping correlation = same server region
+    // v49 — NEW bypass weights
+    private static final double WEIGHT_PACKET_RATE = 3.0;   // packet rate spike = server processing more nearby
+    private static final double WEIGHT_CHUNK_REMASK = 4.0;  // chunk re-masking = DEFINITE player movement
+    private static final double WEIGHT_SERVER_RESPONSE = 2.8; // server response time = load from players
 
     // Multi-source bonus multiplier
     private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
@@ -100,6 +104,9 @@ public class ActivityScore {
         collectEntityGapPoints(allPoints);
         collectStationaryChunkPoints(allPoints);
         collectTablistPoints(allPoints);
+        collectPacketRatePoints(allPoints);
+        collectChunkRemaskPoints(allPoints);
+        collectServerResponsePoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -115,7 +122,8 @@ public class ActivityScore {
             "ACTIVITY_FIND", "PLAYER", "LEAVES", "MOB_ID",
             "PARTICLE", "TIMING", "SOUND_PATTERN",
             "KEEPALIVE", "BLOCK_UPDATE", "GAME_TICK",
-            "ENTITY_GAP", "STATIONARY_CHUNK", "TABLIST"
+            "ENTITY_GAP", "STATIONARY_CHUNK", "TABLIST",
+            "PACKET_RATE", "CHUNK_REMASK", "SERVER_RESPONSE"
         ));
         // Low-confidence sources (surface/natural terrain)
         // "GRASS", "HEIGHTMAP", "SUNFLOWER", "SHEEP", "AMETHYST", "LIGHT"
@@ -493,6 +501,42 @@ public class ActivityScore {
         }
     }
 
+    private void collectPacketRatePoints(List<GradePoint> points) {
+        PacketRateBypass pr = PacketRateBypass.getInstance();
+        for (var det : pr.getDetections()) {
+            if (det.score < 20) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_PACKET_RATE);
+            p.source = "PACKET_RATE"; p.detail = det.label + " z=" + String.format("%.1f", det.zScore);
+            points.add(p);
+        }
+    }
+
+    private void collectChunkRemaskPoints(List<GradePoint> points) {
+        ChunkRemaskBypass cr = ChunkRemaskBypass.getInstance();
+        for (var det : cr.getDetections()) {
+            if (det.score < 20) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_CHUNK_REMASK);
+            p.source = "CHUNK_REMASK"; p.detail = det.label + " " + det.direction + " " + det.remaskCount + "x";
+            points.add(p);
+        }
+    }
+
+    private void collectServerResponsePoints(List<GradePoint> points) {
+        ServerResponseBypass sr = ServerResponseBypass.getInstance();
+        for (var det : sr.getDetections()) {
+            if (det.score < 20) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_SERVER_RESPONSE);
+            p.source = "SERVER_RESPONSE"; p.detail = det.label + " rtt=" + String.format("%.1f", det.regionRtt) + "ms";
+            points.add(p);
+        }
+    }
+
     /**
      * Cluster nearby grade points into ActivityClusters.
      * Points within MERGE_DISTANCE blocks merge.
@@ -734,6 +778,9 @@ public class ActivityScore {
             if (sources.contains("ENTITY_GAP")) return "HIDDEN PLAYER";
             if (sources.contains("STATIONARY_CHUNK")) return "PLAYER NEARBY";
             if (sources.contains("TABLIST")) return "PING MATCH";
+            if (sources.contains("CHUNK_REMASK")) return "REMASK ZONE";
+            if (sources.contains("PACKET_RATE")) return "TRAFFIC SPIKE";
+            if (sources.contains("SERVER_RESPONSE")) return "LOAD ZONE";
             if (sources.contains("GRASS")) return "SURFACE";
             return "ACTIVITY";
         }

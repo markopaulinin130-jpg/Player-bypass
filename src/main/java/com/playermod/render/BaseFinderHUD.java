@@ -25,6 +25,9 @@ import com.playermod.scanner.GameTickBypass;
 import com.playermod.scanner.EntityIdGapBypass;
 import com.playermod.scanner.StationaryChunkBypass;
 import com.playermod.scanner.TablistBypass;
+import com.playermod.scanner.PacketRateBypass;
+import com.playermod.scanner.ChunkRemaskBypass;
+import com.playermod.scanner.ServerResponseBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -78,9 +81,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v48";
-        gfx.fill(2, 2, font.width("PlayerBypass v48") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v48", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v49";
+        gfx.fill(2, 2, font.width("PlayerBypass v49") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v49", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -157,6 +160,14 @@ public class BaseFinderHUD {
         renderStationaryChunkPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
         renderTablistPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === v49 NEW BYPASSES ===
+        renderPacketRatePanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderChunkRemaskPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderServerResponsePanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -1645,6 +1656,115 @@ public class BaseFinderHUD {
             String line = det.playerName + " " + det.label + " r=" + String.format("%.2f", det.correlation);
             int color = det.highConf ? 0xFFFFCC44 : 0xFFCCAA66;
             gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v49: PACKET RATE — orange/amber highlights
+    // ==========================================
+
+    private void renderPacketRatePanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        PacketRateBypass pr = PacketRateBypass.getInstance();
+        if (!pr.hasDetections()) return;
+
+        var dets = pr.getDetections();
+        int panelX = screenW - 180;
+        int panelY = screenH / 2 - 80;
+
+        gfx.fill(panelX - 2, panelY - 2, panelX + 176, panelY + 10 + Math.min(dets.size(), 4) * 10, 0xAA221100);
+        String header = "\u00a76\u00a7lPACKET RATE " + String.format("%.0f/s", pr.getCurrentRate())
+            + " base=" + String.format("%.0f", pr.getBaselineRate());
+        gfx.text(font, header, panelX, panelY, 0xFFFF8800);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 4) break;
+            String line = det.label + " z=" + String.format("%.1f", det.zScore) + " pk=" + String.format("%.0f", det.peakRate);
+            int color = det.highConf ? 0xFFFF9900 : 0xFFCC7700;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFFFF8800, 0x80CC6600);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v49: CHUNK REMASK — bright blue/teal highlights
+    // ==========================================
+
+    private void renderChunkRemaskPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        ChunkRemaskBypass cr = ChunkRemaskBypass.getInstance();
+        if (!cr.hasDetections()) return;
+
+        var dets = cr.getDetections();
+        int panelX = screenW - 180;
+        int panelY = screenH / 2 - 20;
+
+        gfx.fill(panelX - 2, panelY - 2, panelX + 176, panelY + 10 + Math.min(dets.size(), 4) * 10, 0xAA001122);
+        String header = "\u00a7b\u00a7lREMASK " + dets.size() + " tracked=" + cr.getTrackedChunks() + " events=" + cr.getRemaskCount();
+        gfx.text(font, header, panelX, panelY, 0xFF44DDFF);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 4) break;
+            String line = det.label + " " + det.direction + " x" + det.remaskCount;
+            int color = det.highConf ? 0xFF44EEFF : 0xFF2299CC;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFF44DDFF, 0x802299AA);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v49: SERVER RESPONSE — warm yellow/brown highlights
+    // ==========================================
+
+    private void renderServerResponsePanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        ServerResponseBypass sr = ServerResponseBypass.getInstance();
+        if (!sr.hasDetections()) return;
+
+        var dets = sr.getDetections();
+        int panelX = screenW - 180;
+        int panelY = screenH / 2 + 40;
+
+        gfx.fill(panelX - 2, panelY - 2, panelX + 176, panelY + 10 + Math.min(dets.size(), 4) * 10, 0xAA221100);
+        String header = "\u00a7e\u00a7lSERVER RTT avg=" + String.format("%.1f", sr.getGlobalMeanMs()) + "ms n=" + sr.getSampleCount();
+        gfx.text(font, header, panelX, panelY, 0xFFEECC44);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 4) break;
+            String line = det.label + " rtt=" + String.format("%.1f", det.regionRtt) + "ms z=" + String.format("%.1f", det.zScore);
+            int color = det.highConf ? 0xFFEEDD44 : 0xFFBBAA33;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFFEECC44, 0x80AA9922);
             i++;
         }
     }

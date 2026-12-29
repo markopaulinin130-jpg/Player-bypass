@@ -13,6 +13,9 @@ import com.playermod.scanner.SoundPatternBypass;
 import com.playermod.scanner.EntityIdGapBypass;
 import com.playermod.scanner.StationaryChunkBypass;
 import com.playermod.scanner.TablistBypass;
+import com.playermod.scanner.PacketRateBypass;
+import com.playermod.scanner.ChunkRemaskBypass;
+import com.playermod.scanner.ServerResponseBypass;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -112,6 +115,18 @@ public class ClientPacketListenerMixin {
 
             // ===== STATIONARY CHUNK BYPASS (v48.1): Feed chunk load events =====
             StationaryChunkBypass.getInstance().onChunkLoad(chunkX, chunkZ);
+
+            // ===== PACKET RATE BYPASS (v49): Count incoming packet =====
+            PacketRateBypass.getInstance().onPacketReceived();
+
+            // ===== CHUNK REMASK BYPASS (v49): Feed chunk data hash for remask detection =====
+            int chunkHash = dataSize * 31 + blockEntityCount;
+            int sectionCount = 0;
+            try {
+                Minecraft mc2 = Minecraft.getInstance();
+                if (mc2.level != null) sectionCount = mc2.level.getSectionsCount();
+            } catch (Exception ignored2) {}
+            ChunkRemaskBypass.getInstance().onChunkData(chunkX, chunkZ, chunkHash, sectionCount, blockEntityCount > 0);
 
             // ===== LIGHT BYPASS: Extract sky light data from chunk packet =====
             extractAndFeedLight(packet, chunkX, chunkZ);
@@ -357,6 +372,9 @@ public class ClientPacketListenerMixin {
                 } catch (Exception ignored) {}
             }
 
+            // v49: count packet
+            PacketRateBypass.getInstance().onPacketReceived();
+
             // Forward ALL sounds to PacketPlayerFinder
             if (soundX != 0 || soundZ != 0) {
                 String soundId = "unknown";
@@ -466,6 +484,9 @@ public class ClientPacketListenerMixin {
                 particleId = particleId.substring(particleId.lastIndexOf(':') + 1);
             }
 
+            // v49: count packet
+            PacketRateBypass.getInstance().onPacketReceived();
+
             // Feed to ParticleLeakBypass
             if (px != 0 || pz != 0) {
                 ParticleLeakBypass.getInstance().onParticlePacket(px, py, pz, particleId, count);
@@ -508,6 +529,9 @@ public class ClientPacketListenerMixin {
             if (count > 0) {
                 BlockUpdateLeakBypass.getInstance().onMultiBlockUpdate(sectionX, sectionY, sectionZ, count);
             }
+
+            // v49: count packet
+            PacketRateBypass.getInstance().onPacketReceived();
         } catch (Exception ignored) {}
     }
 
@@ -547,6 +571,13 @@ public class ClientPacketListenerMixin {
             }
 
             KeepAliveLatencyBypass.getInstance().onKeepAliveSent(id);
+
+            // v49: ServerResponseBypass — outgoing happens implicitly (client replies)
+            ServerResponseBypass.getInstance().onOutgoingPacket();
+
+            // v49: count packet + server response timing
+            PacketRateBypass.getInstance().onPacketReceived();
+            ServerResponseBypass.getInstance().onServerResponse();
         } catch (Exception ignored) {}
     }
 
@@ -583,6 +614,9 @@ public class ClientPacketListenerMixin {
             }
 
             GameTickBypass.getInstance().onTimePacket(worldTime);
+
+            // v49: count packet
+            PacketRateBypass.getInstance().onPacketReceived();
         } catch (Exception ignored) {}
     }
 
@@ -618,6 +652,9 @@ public class ClientPacketListenerMixin {
 
                 BlockUpdateLeakBypass.getInstance().onBlockUpdate(bx, by, bz, blockName);
                 PacketPlayerFinder.getInstance().onBlockUpdate(bx, by, bz, blockName, null);
+
+                // v49: count packet
+                PacketRateBypass.getInstance().onPacketReceived();
             }
         } catch (Exception ignored) {}
     }
@@ -636,6 +673,9 @@ public class ClientPacketListenerMixin {
                 EntityIdGapBypass.getInstance().updatePlayerPos(mc.player.getX(), mc.player.getZ());
             }
             EntityIdGapBypass.getInstance().onEntitySpawn(entityId);
+
+            // v49: count packet
+            PacketRateBypass.getInstance().onPacketReceived();
         } catch (Exception ignored) {}
     }
 
