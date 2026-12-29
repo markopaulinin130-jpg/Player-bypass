@@ -46,7 +46,7 @@ jobs:
           gh release create latest \
             "${{ steps.find_jar.outputs.jar_path }}" \
             --title "PlayerBypass Latest" \
-            --notes "PlayerBypass v22.0 - Ultimate Player Finder" \
+            --notes "PlayerBypass v46.1 - Entity ID Rate + Void Detection" \
             --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
