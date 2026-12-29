@@ -30,6 +30,7 @@ import com.playermod.scanner.ServerResponseBypass;
 import com.playermod.scanner.NetherRoofAnalyzer;
 import com.playermod.scanner.SeedSusChunkBypass;
 import com.playermod.scanner.LootDropFinder;
+import com.playermod.scanner.PresenceFinder;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -49,17 +50,18 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v53.0 — Full Bypass Suite (ASYNC + OPTIMIZED)
+ * PlayerMod v54.0 — PRESENCE FINDER (Specter-style packet detection)
+ *
+ * PRIMARY: PresenceFinder — detects PLAYERS via packet analysis
+ *   Aggregates: sounds, block updates, particles, chunk timing,
+ *   KeepAlive latency, stationary chunks, re-masking, packet bursts
+ *
+ * SECONDARY: SeedSusChunkBypass — finds BASES via block scanning
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
  *   J = auto-RTP
  *   K = clear all data
- *
- * Bypasses: Sky Light, TallGrass, Amethyst, Heightmap, Packet Player Finder,
- *           Sunflower, Sheep, Leaves (persistent), ActivityFinder, Portal,
- *           ChunkPacketSize (W4), BlockPaletteEntropy (W1), BlockEntityDensity (W1)
- * ActivityScore combines all into BEST SPOT / WORST SPOT
  */
 public class PlayerMod implements ClientModInitializer {
 
@@ -95,6 +97,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final NetherRoofAnalyzer netherRoofAnalyzer = NetherRoofAnalyzer.getInstance();
     private static final SeedSusChunkBypass seedSusChunk = SeedSusChunkBypass.getInstance();
     private static final LootDropFinder lootDropFinder = LootDropFinder.getInstance();
+    private static final PresenceFinder presenceFinder = PresenceFinder.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -121,6 +124,9 @@ public class PlayerMod implements ClientModInitializer {
     private boolean autoLoopFoundBase = false;
     private static final int LOOP_WAIT_SCAN = 40;
     private static final int LOOP_WAIT_RTP = 80;
+
+    // v54: bypass scan tick counter
+    private int bypassScanTick = 0;
 
     @Override
     public void onInitializeClient() {
@@ -164,9 +170,10 @@ public class PlayerMod implements ClientModInitializer {
             if (toggleKey.consumeClick()) {
                 enabled = !enabled;
                 playerFinder.setActive(enabled);
+                presenceFinder.setActive(enabled);
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerBypass] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
+                        Component.literal("\u00a7d[PlayerBypass v54] " + (enabled ? "\u00a7aON \u00a7b(Presence Finder)" : "\u00a7cOFF"))
                     );
                 }
             }
@@ -178,7 +185,7 @@ public class PlayerMod implements ClientModInitializer {
                     autoLoopStartTime = System.currentTimeMillis();
                     autoLoopFoundBase = false;
                     autoLoopDelay = 10;
-                    if (!enabled) { enabled = true; playerFinder.setActive(true); }
+                    if (!enabled) { enabled = true; playerFinder.setActive(true); presenceFinder.setActive(true); }
                 }
                 if (client.player != null) {
                     client.player.sendSystemMessage(
@@ -230,6 +237,7 @@ public class PlayerMod implements ClientModInitializer {
                 serverResponseBypass.resetAll();
                 netherRoofAnalyzer.resetAll();
                 seedSusChunk.resetAll();
+                presenceFinder.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -251,6 +259,21 @@ public class PlayerMod implements ClientModInitializer {
                 serverResponseBypass.updatePlayerPos(px, pz);
                 netherRoofAnalyzer.updatePlayerPos(px, pz);
 
+                // v54: Run bypass scans every 20 ticks (1 second) and collect into PresenceFinder
+                bypassScanTick++;
+                if (bypassScanTick >= 20) {
+                    bypassScanTick = 0;
+                    // Run packet-based bypass scans (all lightweight)
+                    stationaryChunkBypass.scan();
+                    timingBypass.scan();
+                    keepAliveBypass.scan();
+                    blockUpdateBypass.scan();
+                    chunkRemaskBypass.scan();
+                    packetRateBypass.scan();
+                    // Aggregate all bypass results into PresenceFinder
+                    presenceFinder.collectFromBypasses();
+                }
+
                 double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
 
                 if (moved > 128) {
@@ -261,6 +284,7 @@ public class PlayerMod implements ClientModInitializer {
                     // SeedSusChunk scans automatically via chunk load events (async)
                     // No need to call scan() here — it runs on background thread
                     seedSusChunk.resetAll(); // Clear old area data
+                    presenceFinder.resetAll(); // Clear old presence data for new area
                 }
                 lastX = px;
                 lastZ = pz;
@@ -278,24 +302,33 @@ public class PlayerMod implements ClientModInitializer {
 
                 // Auto-RTP loop
                 if (autoLoop && !autoLoopFoundBase && !rtpPending) {
+                    // v54: PresenceFinder is PRIMARY detection
+                    var bestPresence = presenceFinder.getBestZone();
                     activityScore.recalculate();
                     var bestActivity = activityScore.getBestCluster();
                     var bestPlayer = playerFinder.getBestCluster();
-                    var bestActivityFind = activityFinder.getBestDetection();
-                    boolean found = (bestActivity != null && bestActivity.totalScore >= 50)
+
+                    // PRIMARY: PresenceFinder (packet-based)
+                    // SECONDARY: ActivityScore (block-based) or PacketPlayerFinder clusters
+                    boolean found = (bestPresence != null && bestPresence.getConfidence() >= 50)
                         || (bestPlayer != null && bestPlayer.flagCount >= 3)
-                        || (bestActivityFind != null && bestActivityFind.score >= 40);
+                        || (bestActivity != null && bestActivity.totalScore >= 50);
 
                     if (found) {
                         autoLoopFoundBase = true;
                         autoLoop = false;
                         if (client.player != null) {
-                            String info = bestActivity != null ?
-                                bestActivity.getLabel() + " Score:" + (int)bestActivity.totalScore :
-                                "PLAYER FLAGS:" + (bestPlayer != null ? bestPlayer.flagCount : 0);
+                            String info;
+                            if (bestPresence != null && bestPresence.getConfidence() >= 50) {
+                                int dist = bestPresence.getDistanceTo(px, pz);
+                                info = bestPresence.getLabel() + " " + bestPresence.getConfidence()
+                                    + "% — " + bestPresence.getTimeAgo() + " — " + dist + "b";
+                            } else {
+                                info = "PLAYER FLAGS:" + (bestPlayer != null ? bestPlayer.flagCount : 0);
+                            }
                             client.player.sendSystemMessage(
-                                Component.literal("\u00a7a\u00a7l[PlayerBypass] FOUND! " + info +
-                                    " | RTP #" + autoLoopRtpCount)
+                                Component.literal("\u00a7b\u00a7l[PresenceFinder] PLAYER DETECTED! \u00a7f" + info +
+                                    " \u00a77| RTP #" + autoLoopRtpCount)
                             );
                             try {
                                 client.player.playSound(

@@ -42,6 +42,7 @@ public class PacketPlayerFinder {
     /**
      * Called from mixin when a sound packet arrives.
      * Filters for player-caused sounds vs ambient/natural.
+     * v54: Also feeds PresenceFinder for aggregated detection.
      */
     public void onSoundPacket(double x, double y, double z, String soundId) {
         if (!active) return;
@@ -58,11 +59,25 @@ public class PacketPlayerFinder {
         if (category == null) return; // Not a player sound
 
         addFlag(x, y, z, "SOUND", category + " (" + getShortSoundName(soundId) + ")");
+
+        // v54: Feed PresenceFinder
+        PresenceFinder.SignalType sigType = switch (category) {
+            case "FOOTSTEP", "SWIM" -> PresenceFinder.SignalType.SOUND_FOOTSTEP;
+            case "CHEST_OPEN", "CHEST_CLOSE" -> PresenceFinder.SignalType.SOUND_CHEST;
+            case "DOOR" -> PresenceFinder.SignalType.SOUND_DOOR;
+            case "EAT" -> PresenceFinder.SignalType.SOUND_EAT;
+            case "COMBAT" -> PresenceFinder.SignalType.SOUND_COMBAT;
+            case "BREAK", "PLACE" -> PresenceFinder.SignalType.BLOCK_BREAK;
+            default -> PresenceFinder.SignalType.SOUND_FOOTSTEP;
+        };
+        PresenceFinder.getInstance().onPlayerSignal(x, y, z, sigType,
+            category + " (" + getShortSoundName(soundId) + ")");
     }
 
     /**
      * Called from mixin when a particle packet arrives.
      * Player-caused particles: sprinting, block breaking, etc.
+     * v54: Also feeds PresenceFinder.
      */
     public void onParticlePacket(double x, double y, double z, String particleType) {
         if (!active) return;
@@ -77,11 +92,22 @@ public class PacketPlayerFinder {
         if (category == null) return;
 
         addFlag(x, y, z, "PARTICLE", category);
+
+        // v54: Feed PresenceFinder
+        PresenceFinder.SignalType sigType = switch (category) {
+            case "SPRINT" -> PresenceFinder.SignalType.PARTICLE_SPRINT;
+            case "BLOCK_BREAK" -> PresenceFinder.SignalType.PARTICLE_BREAK;
+            case "CAMPFIRE" -> PresenceFinder.SignalType.PARTICLE_CAMPFIRE;
+            case "PORTAL" -> PresenceFinder.SignalType.PARTICLE_PORTAL;
+            default -> PresenceFinder.SignalType.PARTICLE_SPRINT;
+        };
+        PresenceFinder.getInstance().onPlayerSignal(x, y, z, sigType, "Particle: " + category);
     }
 
     /**
      * Called from mixin when a block update packet arrives.
      * Player interactions cause block updates.
+     * v54: Also feeds PresenceFinder.
      */
     public void onBlockUpdate(int x, int y, int z, String blockName, String previousBlock) {
         if (!active) return;
@@ -92,21 +118,33 @@ public class PacketPlayerFinder {
         double dist = mc.player.position().distanceTo(new Vec3(x, y, z));
         if (dist < 5) return;
 
+        PresenceFinder pf = PresenceFinder.getInstance();
+
+        // Block destruction (mining cracks)
+        if ("block_destruction".equals(blockName)) {
+            addFlag(x, y, z, "BLOCK_BREAK", "Mining detected");
+            pf.onPlayerSignal(x, y, z, PresenceFinder.SignalType.BLOCK_DESTRUCTION, "Mining cracks");
+            return;
+        }
+
         // Block changed from solid to air = broken
         if (previousBlock != null && !previousBlock.equals("air") && blockName.equals("air")) {
             addFlag(x, y, z, "BLOCK_BREAK", "Block broken");
+            pf.onPlayerSignal(x, y, z, PresenceFinder.SignalType.BLOCK_BREAK, "Block broken");
             return;
         }
 
         // Block placed
         if (previousBlock != null && previousBlock.equals("air") && !blockName.equals("air")) {
             addFlag(x, y, z, "BLOCK_PLACE", "Block placed: " + blockName);
+            pf.onPlayerSignal(x, y, z, PresenceFinder.SignalType.BLOCK_PLACE, "Placed: " + blockName);
             return;
         }
 
         // Door/trapdoor toggled
         if (blockName.contains("door") || blockName.contains("gate") || blockName.contains("trapdoor")) {
             addFlag(x, y, z, "INTERACT", "Door/gate opened");
+            pf.onPlayerSignal(x, y, z, PresenceFinder.SignalType.BLOCK_INTERACT, "Door/gate toggled");
             return;
         }
 
@@ -115,6 +153,7 @@ public class PacketPlayerFinder {
             || blockName.equals("ender_chest") || blockName.equals("barrel")
             || blockName.equals("shulker_box")) {
             addFlag(x, y, z, "INTERACT", "Container opened");
+            pf.onPlayerSignal(x, y, z, PresenceFinder.SignalType.SOUND_CHEST, "Container interaction");
         }
     }
 

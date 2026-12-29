@@ -1,30 +1,44 @@
 package com.playermod.render;
 
 import com.playermod.PlayerMod;
+import com.playermod.scanner.PresenceFinder;
 import com.playermod.scanner.SeedSusChunkBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v53 — OPTIMIZED rendering.
+ * BaseFinderHUD v54 — PRESENCE FINDER primary display.
  *
- * FIXES:
- * - Uses gfx.fill() rectangles instead of per-pixel line drawing
- * - Limits max rendered chunks to 20 (closest first)
- * - Skips fill rasterization for distant chunks (>500 blocks)
- * - Max 10ms render budget per frame
+ * Shows:
+ * 1. PRESENCE ZONES — beams + labels with "Player was here Xm ago"
+ * 2. SeedSusChunk highlights (secondary, dimmer)
+ * 3. Auto-loop indicator
+ *
+ * Optimized: rect-based lines, cached projections, max 10 zones + 10 chunks.
  */
 public class BaseFinderHUD {
 
-    private static final int PURPLE = 0xFFFF55FF;
-    private static final int ORANGE = 0xFFFFAA00;
-    private static final int YELLOW = 0xFFFFFF55;
-    private static final int BG     = 0x88000000;
+    // Presence colors (cyan/blue theme — distinct from red base finder)
+    private static final int CYAN       = 0xFF00FFFF;
+    private static final int CYAN_DIM   = 0xAA00CCCC;
+    private static final int GREEN      = 0xFF55FF55;
+    private static final int RED_BRIGHT = 0xFFFF5555;
+    private static final int ORANGE     = 0xFFFFAA00;
+    private static final int YELLOW     = 0xFFFFFF55;
+    private static final int PURPLE     = 0xFFFF55FF;
+    private static final int WHITE      = 0xFFFFFFFF;
+    private static final int BG         = 0x88000000;
+    private static final int BG_ALERT   = 0xCC000000;
+
+    // SusChunk colors (dimmer red — secondary)
+    private static final int RED_DIM    = 0x44FF2222;
+    private static final int RED_BEAM   = 0x44FF0000;
 
     private long frameCount = 0;
 
-    // Cache sorted chunks — recalculate every 20 frames
+    // Cache — recalculate every 20 frames
+    private PresenceFinder.PresenceZone[] cachedZones = null;
     private SeedSusChunkBypass.SusChunkData[] cachedChunks = null;
     private long lastCacheFrame = -100;
 
@@ -37,36 +51,16 @@ public class BaseFinderHUD {
         int screenW = mc.getWindow().getGuiScaledWidth();
         int screenH = mc.getWindow().getGuiScaledHeight();
 
-        // === Tiny version label top-left ===
-        gfx.fill(2, 2, font.width("v53") + 8, 14, BG);
-        gfx.text(font, "v53", 5, 4, PURPLE);
+        // === Version + signal count label ===
+        PresenceFinder pf = PresenceFinder.getInstance();
+        int zoneCount = pf.getActiveZoneCount();
+        int signalCount = pf.getTotalSignalCount();
+        String header = "v54 | " + signalCount + " signals | " + zoneCount + " zones";
+        int hw = font.width(header);
+        gfx.fill(2, 2, hw + 8, 14, BG);
+        gfx.text(font, header, 5, 4, zoneCount > 0 ? CYAN : PURPLE);
 
-        // === CHUNK HIGHLIGHTS ===
-        renderChunkHighlights(gfx, mc, screenW, screenH);
-
-        // === AUTO-LOOP indicator ===
-        PlayerMod pm = PlayerMod.getInstance();
-        if (pm != null && pm.isAutoLoop()) {
-            long elapsed = pm.getAutoLoopElapsedSecs();
-            int mins = (int)(elapsed / 60);
-            int secs = (int)(elapsed % 60);
-            String loopMsg = "AUTO-LOOP #" + pm.getAutoLoopRtpCount();
-            if (mins > 0) loopMsg += " " + mins + "m" + String.format("%02d", secs) + "s";
-            else loopMsg += " " + secs + "s";
-            double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.15);
-            int loopColor = pulse > 0.5 ? ORANGE : YELLOW;
-            int lw = mc.font.width(loopMsg);
-            int ly = screenH - 46;
-            gfx.fill(screenW / 2 - lw / 2 - 4, ly, screenW / 2 + lw / 2 + 4, ly + 12, 0xAA442200);
-            gfx.text(mc.font, loopMsg, screenW / 2 - lw / 2, ly + 2, loopColor);
-        }
-    }
-
-    private void renderChunkHighlights(GuiGraphicsExtractor gfx, Minecraft mc,
-                                        int screenW, int screenH) {
-        SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
-        if (ssc.getSusChunks().isEmpty()) return;
-
+        // === Camera setup ===
         Camera camera = mc.gameRenderer.mainCamera();
         double camX = camera.position().x;
         double camY = camera.position().y;
@@ -90,9 +84,23 @@ public class BaseFinderHUD {
         double playerX = mc.player.getX();
         double playerZ = mc.player.getZ();
 
-        // Cache sorted chunks every 20 frames to avoid sorting every frame
-        if (frameCount - lastCacheFrame > 20 || cachedChunks == null) {
+        // Cache every 20 frames
+        if (frameCount - lastCacheFrame > 20 || cachedZones == null) {
             lastCacheFrame = frameCount;
+
+            // Cache presence zones (max 10, closest first)
+            var zones = pf.getRankedZones();
+            cachedZones = zones.stream()
+                .sorted((a, b) -> {
+                    double da = Math.pow(a.centerX - playerX, 2) + Math.pow(a.centerZ - playerZ, 2);
+                    double db = Math.pow(b.centerX - playerX, 2) + Math.pow(b.centerZ - playerZ, 2);
+                    return Double.compare(da, db);
+                })
+                .limit(10)
+                .toArray(PresenceFinder.PresenceZone[]::new);
+
+            // Cache sus chunks (max 10, secondary)
+            SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
             cachedChunks = ssc.getSusChunks().values().stream()
                 .filter(c -> c.score >= 80)
                 .sorted((a, b) -> {
@@ -100,125 +108,230 @@ public class BaseFinderHUD {
                     double db = Math.pow(b.getBlockX() - playerX, 2) + Math.pow(b.getBlockZ() - playerZ, 2);
                     return Double.compare(da, db);
                 })
-                .limit(20) // MAX 20 chunks rendered
+                .limit(10)
                 .toArray(SeedSusChunkBypass.SusChunkData[]::new);
         }
 
-        if (cachedChunks == null) return;
+        // === 1. PRESENCE ZONES (PRIMARY — cyan beams + labels) ===
+        if (cachedZones != null) {
+            for (var zone : cachedZones) {
+                renderPresenceZone(gfx, mc, zone, camX, camY, camZ,
+                    sinYaw, cosYaw, sinPitch, cosPitch, fScale, aspect,
+                    screenW, screenH, playerX, playerZ);
+            }
+        }
 
-        for (var chunk : cachedChunks) {
-            int centerX = chunk.getBlockX();
-            int centerZ = chunk.getBlockZ();
-            double dist = Math.sqrt(Math.pow(centerX - playerX, 2) + Math.pow(centerZ - playerZ, 2));
-            if (dist > 1500) continue;
+        // === 2. SUS CHUNK HIGHLIGHTS (SECONDARY — dim red) ===
+        if (cachedChunks != null) {
+            for (var chunk : cachedChunks) {
+                renderSusChunk(gfx, mc, chunk, camX, camY, camZ,
+                    sinYaw, cosYaw, sinPitch, cosPitch, fScale, aspect,
+                    screenW, screenH, playerX, playerZ);
+            }
+        }
 
-            // === VERTICAL BEAM — simple 2px rectangle, NOT per-pixel ===
-            double[] beamTop = worldToScreen(centerX, 320, centerZ,
+        // === 3. BEST ZONE ALERT (bottom center) ===
+        var bestZone = pf.getBestZone();
+        if (bestZone != null && bestZone.getConfidence() >= 40) {
+            renderAlert(gfx, mc, bestZone, screenW, screenH, playerX, playerZ);
+        }
+
+        // === 4. AUTO-LOOP indicator ===
+        PlayerMod pm = PlayerMod.getInstance();
+        if (pm != null && pm.isAutoLoop()) {
+            long elapsed = pm.getAutoLoopElapsedSecs();
+            int mins = (int)(elapsed / 60);
+            int secs = (int)(elapsed % 60);
+            String loopMsg = "AUTO-LOOP #" + pm.getAutoLoopRtpCount();
+            if (mins > 0) loopMsg += " " + mins + "m" + String.format("%02d", secs) + "s";
+            else loopMsg += " " + secs + "s";
+            double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.15);
+            int loopColor = pulse > 0.5 ? ORANGE : YELLOW;
+            int lw = mc.font.width(loopMsg);
+            int ly = screenH - 58;
+            gfx.fill(screenW / 2 - lw / 2 - 4, ly, screenW / 2 + lw / 2 + 4, ly + 12, 0xAA442200);
+            gfx.text(mc.font, loopMsg, screenW / 2 - lw / 2, ly + 2, loopColor);
+        }
+    }
+
+    // ==========================================
+    // PRESENCE ZONE RENDERING
+    // ==========================================
+
+    private void renderPresenceZone(GuiGraphicsExtractor gfx, Minecraft mc,
+                                     PresenceFinder.PresenceZone zone,
+                                     double camX, double camY, double camZ,
+                                     double sinYaw, double cosYaw,
+                                     double sinPitch, double cosPitch,
+                                     double fScale, double aspect,
+                                     int screenW, int screenH,
+                                     double playerX, double playerZ) {
+        double dist = zone.getDistanceTo(playerX, playerZ);
+        if (dist > 2000) return;
+
+        double worldX = zone.bestX != 0 ? zone.bestX : zone.centerX;
+        double worldZ = zone.bestZ != 0 ? zone.bestZ : zone.centerZ;
+
+        // Choose beam color by confidence
+        int beamColor;
+        int labelColor;
+        if (zone.getConfidence() >= 80) {
+            beamColor = 0xCC00FFFF;  // Bright cyan
+            labelColor = CYAN;
+        } else if (zone.getConfidence() >= 50) {
+            beamColor = 0x9900CCCC;  // Medium cyan
+            labelColor = CYAN_DIM;
+        } else {
+            beamColor = 0x66009999;  // Dim cyan
+            labelColor = CYAN_DIM;
+        }
+
+        // Pulsing beam for high confidence
+        if (zone.getConfidence() >= 70) {
+            double pulse = 0.7 + 0.3 * Math.sin(frameCount * 0.1);
+            int alpha = (int)(0xCC * pulse);
+            beamColor = (alpha << 24) | (beamColor & 0x00FFFFFF);
+        }
+
+        // === VERTICAL BEAM ===
+        double[] beamTop = worldToScreen(worldX, 320, worldZ,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+        double[] beamBot = worldToScreen(worldX, -64, worldZ,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+
+        if (beamTop != null && beamBot != null) {
+            int bx = (int) beamTop[0];
+            int by1 = Math.max(0, Math.min((int) beamTop[1], (int) beamBot[1]));
+            int by2 = Math.min(screenH, Math.max((int) beamTop[1], (int) beamBot[1]));
+            // Wider beam for higher confidence (2-4px)
+            int halfW = zone.getConfidence() >= 70 ? 2 : 1;
+            gfx.fill(Math.max(0, bx - halfW), by1, Math.min(screenW, bx + halfW), by2, beamColor);
+        } else if (beamTop != null || beamBot != null) {
+            double[] vis = beamTop != null ? beamTop : beamBot;
+            int ex = (int) vis[0];
+            int halfW = zone.getConfidence() >= 70 ? 2 : 1;
+            gfx.fill(Math.max(0, ex - halfW), 0, Math.min(screenW, ex + halfW), screenH, beamColor);
+        }
+
+        // === LABEL at projected position ===
+        double[] labelPos = worldToScreen(worldX, 70, worldZ,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+        if (labelPos != null) {
+            int lx = (int) labelPos[0];
+            int ly = (int) labelPos[1];
+
+            // Line 1: label + confidence
+            String line1 = zone.getLabel() + " " + zone.getConfidence() + "%";
+            // Line 2: time ago + distance
+            String line2 = zone.getTimeAgo() + " | " + (int) dist + "b";
+            // Line 3: signal types
+            String line3 = zone.signalCount + " signals";
+
+            int w1 = mc.font.width(line1);
+            int w2 = mc.font.width(line2);
+            int w3 = mc.font.width(line3);
+            int maxW = Math.max(w1, Math.max(w2, w3));
+
+            int boxX = lx - maxW / 2 - 3;
+            int boxY = ly - 4;
+            int boxW = maxW + 6;
+
+            gfx.fill(boxX, boxY, boxX + boxW, boxY + 32, BG_ALERT);
+
+            gfx.text(mc.font, line1, lx - w1 / 2, ly, labelColor);
+            gfx.text(mc.font, line2, lx - w2 / 2, ly + 10, WHITE);
+            gfx.text(mc.font, line3, lx - w3 / 2, ly + 20, CYAN_DIM);
+        }
+    }
+
+    // ==========================================
+    // SUS CHUNK RENDERING (SECONDARY — dimmer)
+    // ==========================================
+
+    private void renderSusChunk(GuiGraphicsExtractor gfx, Minecraft mc,
+                                 SeedSusChunkBypass.SusChunkData chunk,
+                                 double camX, double camY, double camZ,
+                                 double sinYaw, double cosYaw,
+                                 double sinPitch, double cosPitch,
+                                 double fScale, double aspect,
+                                 int screenW, int screenH,
+                                 double playerX, double playerZ) {
+        int centerX = chunk.getBlockX();
+        int centerZ = chunk.getBlockZ();
+        double dist = Math.sqrt(Math.pow(centerX - playerX, 2) + Math.pow(centerZ - playerZ, 2));
+        if (dist > 1000) return;
+
+        // Dim red beam
+        double[] beamTop = worldToScreen(centerX, 320, centerZ,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+        double[] beamBot = worldToScreen(centerX, 0, centerZ,
+            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+            fScale, aspect, screenW, screenH);
+
+        if (beamTop != null && beamBot != null) {
+            int bx = (int) beamTop[0];
+            int by1 = Math.max(0, Math.min((int) beamTop[1], (int) beamBot[1]));
+            int by2 = Math.min(screenH, Math.max((int) beamTop[1], (int) beamBot[1]));
+            gfx.fill(Math.max(0, bx - 1), by1, Math.min(screenW, bx + 1), by2, RED_BEAM);
+        }
+
+        // Small label — only if close
+        if (dist < 300) {
+            double[] labelPos = worldToScreen(centerX, 64, centerZ,
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);
-            double[] beamBot = worldToScreen(centerX, 0, centerZ,
-                camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
-                fScale, aspect, screenW, screenH);
-
-            int beamColor = chunk.score >= 150 ? 0x99FF0000 : 0x66FF2222;
-
-            if (beamTop != null && beamBot != null) {
-                int bx = (int) beamTop[0];
-                int by1 = Math.max(0, Math.min((int) beamTop[1], (int) beamBot[1]));
-                int by2 = Math.min(screenH, Math.max((int) beamTop[1], (int) beamBot[1]));
-                // ONE fill call for the whole beam — not thousands of pixel fills
-                gfx.fill(Math.max(0, bx - 1), by1, Math.min(screenW, bx + 1), by2, beamColor);
-            } else if (beamTop != null || beamBot != null) {
-                double[] vis = beamTop != null ? beamTop : beamBot;
-                int ex = (int) vis[0];
-                gfx.fill(Math.max(0, ex - 1), 0, Math.min(screenW, ex + 1), screenH, beamColor);
-            }
-
-            // === BOUNDING BOX — only for nearby chunks (<500 blocks) ===
-            if (dist > 500) continue;
-
-            int bx1 = chunk.pinMinX;
-            int bz1 = chunk.pinMinZ;
-            int bx2 = chunk.pinMaxX + 1;
-            int bz2 = chunk.pinMaxZ + 1;
-
-            int[][] corners = {{bx1, bz1}, {bx2, bz1}, {bx2, bz2}, {bx1, bz2}};
-            int[] sx = new int[4];
-            int[] sy = new int[4];
-            int visible = 0;
-
-            for (int i = 0; i < 4; i++) {
-                double[] projected = worldToScreen(corners[i][0], 64, corners[i][1],
-                    camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
-                    fScale, aspect, screenW, screenH);
-                if (projected != null) {
-                    sx[i] = (int) projected[0];
-                    sy[i] = (int) projected[1];
-                    visible++;
-                } else {
-                    sx[i] = -9999;
-                    sy[i] = -9999;
-                }
-            }
-
-            if (visible < 2) continue;
-
-            int edgeColor, fillColor;
-            if (chunk.score >= 300) {
-                edgeColor = 0xEEFF0000;
-                fillColor = 0x44FF0000;
-            } else if (chunk.score >= 150) {
-                edgeColor = 0xCCFF0000;
-                fillColor = 0x33FF0000;
-            } else {
-                edgeColor = 0xAAFF2222;
-                fillColor = 0x22FF1111;
-            }
-
-            // === LINES — fast rectangle-based, NOT per-pixel ===
-            for (int i = 0; i < 4; i++) {
-                int j = (i + 1) % 4;
-                if (sx[i] != -9999 && sx[j] != -9999) {
-                    drawFastLine(gfx, sx[i], sy[i], sx[j], sy[j], edgeColor, screenW, screenH);
-                }
-            }
-
-            // === FILL — simplified: use bounding rect of projected corners ===
-            if (visible >= 3) {
-                int minSX = screenW, maxSX = 0, minSY = screenH, maxSY = 0;
-                for (int i = 0; i < 4; i++) {
-                    if (sx[i] != -9999) {
-                        minSX = Math.min(minSX, sx[i]);
-                        maxSX = Math.max(maxSX, sx[i]);
-                        minSY = Math.min(minSY, sy[i]);
-                        maxSY = Math.max(maxSY, sy[i]);
-                    }
-                }
-                minSX = Math.max(0, minSX);
-                maxSX = Math.min(screenW, maxSX);
-                minSY = Math.max(0, minSY);
-                maxSY = Math.min(screenH, maxSY);
-
-                // ONE fill call for the whole area instead of per-row scanline
-                if (maxSX > minSX && maxSY > minSY) {
-                    gfx.fill(minSX, minSY, maxSX, maxSY, fillColor);
-                }
-            }
-
-            // === CONFIDENCE LABEL ===
-            double[] centerScreen = worldToScreen(centerX, 64, centerZ,
-                camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
-                fScale, aspect, screenW, screenH);
-            if (centerScreen != null) {
-                int cx = (int) centerScreen[0];
-                int cy = (int) centerScreen[1];
-                String label = chunk.getConfidence() + "%";
+            if (labelPos != null) {
+                int cx = (int) labelPos[0];
+                int cy = (int) labelPos[1];
+                String label = "BASE " + chunk.getConfidence() + "%";
                 int tw = mc.font.width(label);
-                gfx.fill(cx - tw / 2 - 2, cy - 6, cx + tw / 2 + 2, cy + 6, 0xCC000000);
-                gfx.text(mc.font, label, cx - tw / 2, cy - 4, 0xFFFF4444);
+                gfx.fill(cx - tw / 2 - 2, cy - 2, cx + tw / 2 + 2, cy + 10, 0x88000000);
+                gfx.text(mc.font, label, cx - tw / 2, cy, 0xAAFF4444);
             }
         }
     }
+
+    // ==========================================
+    // ALERT BANNER (bottom center)
+    // ==========================================
+
+    private void renderAlert(GuiGraphicsExtractor gfx, Minecraft mc,
+                              PresenceFinder.PresenceZone zone,
+                              int screenW, int screenH,
+                              double playerX, double playerZ) {
+        int dist = zone.getDistanceTo(playerX, playerZ);
+        String alertLine = zone.getLabel() + " — " + zone.getConfidence() + "% — "
+            + zone.getTimeAgo() + " — " + dist + "b away";
+
+        int alertColor;
+        int bgColor;
+        if (zone.getConfidence() >= 80) {
+            alertColor = CYAN;
+            bgColor = 0xCC002233;
+            // Pulsing for high confidence
+            double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.2);
+            if (pulse > 0.7) alertColor = WHITE;
+        } else if (zone.getConfidence() >= 50) {
+            alertColor = CYAN_DIM;
+            bgColor = 0xAA001122;
+        } else {
+            alertColor = CYAN_DIM;
+            bgColor = 0x88001122;
+        }
+
+        int aw = mc.font.width(alertLine);
+        int ay = screenH - 32;
+        gfx.fill(screenW / 2 - aw / 2 - 6, ay - 2, screenW / 2 + aw / 2 + 6, ay + 12, bgColor);
+        gfx.text(mc.font, alertLine, screenW / 2 - aw / 2, ay, alertColor);
+    }
+
+    // ==========================================
+    // PROJECTION
+    // ==========================================
 
     private double[] worldToScreen(double worldX, double worldY, double worldZ,
                                     double camX, double camY, double camZ,
@@ -247,39 +360,5 @@ public class BaseFinderHUD {
         if (sx < -300 || sx > screenW + 300 || sy < -300 || sy > screenH + 300) return null;
 
         return new double[]{sx, sy};
-    }
-
-    /**
-     * FAST line — uses a few fill rectangles instead of per-pixel.
-     * Breaks the line into ~20 segments max and draws each as a small rect.
-     */
-    private void drawFastLine(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2,
-                               int color, int screenW, int screenH) {
-        int dx = Math.abs(x2 - x1);
-        int dy = Math.abs(y2 - y1);
-        int length = Math.max(dx, dy);
-        if (length == 0) return;
-
-        // Break into segments of ~15 pixels each, max 30 segments
-        int segments = Math.min(30, Math.max(1, length / 15));
-
-        for (int i = 0; i < segments; i++) {
-            float t1 = (float) i / segments;
-            float t2 = (float) (i + 1) / segments;
-
-            int sx1 = (int) (x1 + t1 * (x2 - x1));
-            int sy1 = (int) (y1 + t1 * (y2 - y1));
-            int sx2 = (int) (x1 + t2 * (x2 - x1));
-            int sy2 = (int) (y1 + t2 * (y2 - y1));
-
-            int rx1 = Math.max(0, Math.min(sx1, sx2) - 1);
-            int ry1 = Math.max(0, Math.min(sy1, sy2) - 1);
-            int rx2 = Math.min(screenW, Math.max(sx1, sx2) + 1);
-            int ry2 = Math.min(screenH, Math.max(sy1, sy2) + 1);
-
-            if (rx2 > rx1 && ry2 > ry1) {
-                gfx.fill(rx1, ry1, rx2, ry2, color);
-            }
-        }
     }
 }

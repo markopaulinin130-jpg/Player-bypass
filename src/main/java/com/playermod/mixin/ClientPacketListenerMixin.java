@@ -488,9 +488,10 @@ public class ClientPacketListenerMixin {
             // v49: count packet
             PacketRateBypass.getInstance().onPacketReceived();
 
-            // Feed to ParticleLeakBypass
+            // Feed to ParticleLeakBypass + PacketPlayerFinder (v54)
             if (px != 0 || pz != 0) {
                 ParticleLeakBypass.getInstance().onParticlePacket(px, py, pz, particleId, count);
+                PacketPlayerFinder.getInstance().onParticlePacket(px, py, pz, particleId);
             }
         } catch (Exception ignored) {}
     }
