@@ -28,6 +28,7 @@ import com.playermod.scanner.TablistBypass;
 import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
+import com.playermod.scanner.NetherRoofAnalyzer;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -168,6 +169,10 @@ public class BaseFinderHUD {
         renderChunkRemaskPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
         renderServerResponsePanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === v49 NETHER ROOF ANALYZER ===
+        renderNetherRoofPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -1765,6 +1770,77 @@ public class BaseFinderHUD {
                 det.centerX, det.centerY, det.centerZ,
                 screenW, screenH,
                 det.label, det.detail, 0xFFEECC44, 0x80AA9922);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v49: NETHER ROOF WORLD ANALYZER — bright green/gold
+    // Shows aggregated activity + lootdrop coords
+    // ==========================================
+
+    private void renderNetherRoofPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        NetherRoofAnalyzer nra = NetherRoofAnalyzer.getInstance();
+        if (!nra.hasDetections()) return;
+
+        var dets = nra.getDetections();
+        int panelX = screenW / 2 - 100;
+        int panelY = 20;
+
+        // Show NETHER ROOF MODE banner if on nether roof
+        if (nra.isOnNetherRoof()) {
+            String roofBanner = "\u00a7a\u00a7lNETHER ROOF MODE";
+            gfx.fill(panelX - 2, panelY - 12, panelX + 200, panelY, 0xCC003300);
+            gfx.text(font, roofBanner, panelX, panelY - 10, 0xFF44FF44);
+        }
+
+        gfx.fill(panelX - 2, panelY, panelX + 200, panelY + 12 + Math.min(dets.size(), 6) * 10, 0xCC002200);
+        String header = "\u00a7a\u00a7lWORLD ANALYZER " + dets.size() + " spots | " +
+            nra.getHotspotCount() + " hot | " + nra.getLootDropCount() + " drops";
+        gfx.text(font, header, panelX, panelY + 2, 0xFF44FF44);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 6) break;
+
+            String coordStr;
+            if (nra.isOnNetherRoof()) {
+                coordStr = "OW:" + det.overworldX + "," + det.overworldZ +
+                    " (N:" + det.netherX + "," + det.netherZ + ")";
+            } else {
+                coordStr = det.overworldX + "," + det.overworldZ;
+            }
+
+            String line = det.label + " " + coordStr;
+            int color;
+            if ("LOOTDROP".equals(det.label)) {
+                color = 0xFFFFDD00; // bright gold for lootdrops
+            } else if (det.highConf) {
+                color = 0xFF44FF44; // bright green for confirmed
+            } else {
+                color = 0xFF22AA22; // dim green
+            }
+            gfx.text(font, line, panelX, panelY + 14 + i * 10, color);
+
+            // Project label in world if close enough
+            double dist = Math.sqrt(
+                Math.pow(det.overworldX - playerX, 2) +
+                Math.pow(det.overworldZ - playerZ, 2));
+            if (dist < 2000 || nra.isOnNetherRoof()) {
+                double projX = nra.isOnNetherRoof() ? det.netherX : det.overworldX;
+                double projZ = nra.isOnNetherRoof() ? det.netherZ : det.overworldZ;
+                renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                    projX, 128, projZ,
+                    screenW, screenH,
+                    det.label, coordStr,
+                    "LOOTDROP".equals(det.label) ? 0xFFFFDD00 : 0xFF44FF44,
+                    "LOOTDROP".equals(det.label) ? 0x80CCAA00 : 0x80228822);
+            }
             i++;
         }
     }

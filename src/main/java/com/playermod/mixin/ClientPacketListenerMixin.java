@@ -16,6 +16,7 @@ import com.playermod.scanner.TablistBypass;
 import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
+import com.playermod.scanner.NetherRoofAnalyzer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -754,6 +755,80 @@ public class ClientPacketListenerMixin {
                         TablistBypass.getInstance().onOwnPingUpdate(ownPing);
                     }
                 } catch (Exception ignored2) {}
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // ==========================================
+    // v49: CHAT MESSAGE INTERCEPTION for NetherRoofAnalyzer
+    // Captures lootdrop announcements with coordinates
+    // ==========================================
+
+    @Inject(method = "handleSystemChat", at = @At("TAIL"), require = 0)
+    private void playermod$onSystemChat(ClientboundSystemChatPacket packet, CallbackInfo ci) {
+        try {
+            String msg = null;
+            // Extract message content via reflection
+            try {
+                var contentMethod = packet.getClass().getMethod("content");
+                var component = contentMethod.invoke(packet);
+                if (component != null) {
+                    var strMethod = component.getClass().getMethod("getString");
+                    msg = (String) strMethod.invoke(component);
+                }
+            } catch (Exception e1) {
+                try {
+                    for (java.lang.reflect.Field f : packet.getClass().getDeclaredFields()) {
+                        f.setAccessible(true);
+                        Object val = f.get(packet);
+                        if (val != null && val.getClass().getName().contains("Component")) {
+                            try {
+                                var strMethod = val.getClass().getMethod("getString");
+                                msg = (String) strMethod.invoke(val);
+                            } catch (Exception ignored2) {
+                                msg = val.toString();
+                            }
+                            break;
+                        }
+                    }
+                } catch (Exception ignored2) {}
+            }
+
+            if (msg != null && !msg.isEmpty()) {
+                NetherRoofAnalyzer.getInstance().onChatMessage(msg);
+                // v49: count packet
+                PacketRateBypass.getInstance().onPacketReceived();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Inject(method = "handleDisguisedChat", at = @At("TAIL"), require = 0)
+    private void playermod$onDisguisedChat(ClientboundDisguisedChatPacket packet, CallbackInfo ci) {
+        try {
+            String msg = null;
+            try {
+                var msgMethod = packet.getClass().getMethod("message");
+                var component = msgMethod.invoke(packet);
+                if (component != null) {
+                    var strMethod = component.getClass().getMethod("getString");
+                    msg = (String) strMethod.invoke(component);
+                }
+            } catch (Exception e1) {
+                for (java.lang.reflect.Field f : packet.getClass().getDeclaredFields()) {
+                    f.setAccessible(true);
+                    Object val = f.get(packet);
+                    if (val != null) {
+                        try {
+                            var strMethod = val.getClass().getMethod("getString");
+                            msg = (String) strMethod.invoke(val);
+                            break;
+                        } catch (Exception ignored2) {}
+                    }
+                }
+            }
+            if (msg != null && !msg.isEmpty()) {
+                NetherRoofAnalyzer.getInstance().onChatMessage(msg);
+                PacketRateBypass.getInstance().onPacketReceived();
             }
         } catch (Exception ignored) {}
     }

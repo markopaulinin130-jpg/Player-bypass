@@ -27,6 +27,7 @@ import com.playermod.scanner.TablistBypass;
 import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
+import com.playermod.scanner.NetherRoofAnalyzer;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -89,6 +90,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final PacketRateBypass packetRateBypass = PacketRateBypass.getInstance();
     private static final ChunkRemaskBypass chunkRemaskBypass = ChunkRemaskBypass.getInstance();
     private static final ServerResponseBypass serverResponseBypass = ServerResponseBypass.getInstance();
+    private static final NetherRoofAnalyzer netherRoofAnalyzer = NetherRoofAnalyzer.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -192,6 +194,7 @@ public class PlayerMod implements ClientModInitializer {
                 packetRateBypass.resetAll();
                 chunkRemaskBypass.resetAll();
                 serverResponseBypass.resetAll();
+                netherRoofAnalyzer.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -211,6 +214,7 @@ public class PlayerMod implements ClientModInitializer {
                 packetRateBypass.updatePlayerPos(px, pz);
                 chunkRemaskBypass.updatePlayerPos(px, pz);
                 serverResponseBypass.updatePlayerPos(px, pz);
+                netherRoofAnalyzer.updatePlayerPos(px, pz);
 
                 double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
 
@@ -239,6 +243,7 @@ public class PlayerMod implements ClientModInitializer {
                     packetRateBypass.scan();
                     chunkRemaskBypass.scan();
                     serverResponseBypass.scan();
+                    netherRoofAnalyzer.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -271,6 +276,7 @@ public class PlayerMod implements ClientModInitializer {
                         packetRateBypass.scan();
                         chunkRemaskBypass.scan();
                         serverResponseBypass.scan();
+                        netherRoofAnalyzer.scan();
                         activityScore.recalculate();
                     }
                 }
