@@ -22,6 +22,9 @@ import com.playermod.scanner.SoundPatternBypass;
 import com.playermod.scanner.KeepAliveLatencyBypass;
 import com.playermod.scanner.BlockUpdateLeakBypass;
 import com.playermod.scanner.GameTickBypass;
+import com.playermod.scanner.EntityIdGapBypass;
+import com.playermod.scanner.StationaryChunkBypass;
+import com.playermod.scanner.TablistBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -146,6 +149,14 @@ public class BaseFinderHUD {
         renderBlockUpdatePanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
         renderGameTickPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === v48.1 PLAYER-FOCUSED BYPASSES ===
+        renderEntityGapPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderStationaryChunkPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderTablistPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -1533,6 +1544,107 @@ public class BaseFinderHUD {
                 det.centerX, det.centerY, det.centerZ,
                 screenW, screenH,
                 det.label, det.detail, 0xFFFFFF33, 0x80CCCC00);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v48.1: ENTITY ID GAP — magenta/purple highlights
+    // ==========================================
+
+    private void renderEntityGapPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                       Minecraft mc, Camera camera,
+                                       double camX, double camY, double camZ,
+                                       float yaw, float pitch,
+                                       double playerX, double playerZ,
+                                       int screenW, int screenH) {
+        EntityIdGapBypass eg = EntityIdGapBypass.getInstance();
+        if (!eg.hasDetections()) return;
+
+        var dets = eg.getDetections();
+        int panelX = 4;
+        int panelY = screenH / 2 - 80;
+
+        gfx.fill(panelX - 2, panelY - 2, panelX + 170, panelY + 10 + Math.min(dets.size(), 4) * 10, 0xAA220022);
+        gfx.text(font, "\u00a7d\u00a7lENTITY GAPS " + dets.size() + " lastID:" + eg.getLastSeenId(), panelX, panelY, 0xFFFF33FF);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 4) break;
+            String line = det.label + " max=" + det.maxGap + " x" + det.gapCount;
+            int color = det.highConf ? 0xFFFF44FF : 0xFFCC66CC;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFFFF33FF, 0x80CC00CC);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v48.1: STATIONARY CHUNK LOAD — bright white/cyan
+    // ==========================================
+
+    private void renderStationaryChunkPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                             Minecraft mc, Camera camera,
+                                             double camX, double camY, double camZ,
+                                             float yaw, float pitch,
+                                             double playerX, double playerZ,
+                                             int screenW, int screenH) {
+        StationaryChunkBypass sc = StationaryChunkBypass.getInstance();
+        if (!sc.hasDetections()) return;
+
+        var dets = sc.getDetections();
+        int panelX = 4;
+        int panelY = screenH / 2 - 20;
+
+        String status = sc.isPlayerStationary() ? "\u00a7aSTATIONARY" : "\u00a77MOVING";
+        gfx.fill(panelX - 2, panelY - 2, panelX + 180, panelY + 10 + Math.min(dets.size(), 4) * 10, 0xAA002233);
+        gfx.text(font, "\u00a7b\u00a7lPLAYER DETECT " + dets.size() + " " + status, panelX, panelY, 0xFF33FFFF);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 4) break;
+            String line = det.label + " " + det.direction + " " + (int) det.distance + "m " + det.chunkCount + "ch";
+            int color = det.highConf ? 0xFF44FFFF : 0xFF66CCCC;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
+
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ,
+                screenW, screenH,
+                det.label, det.detail, 0xFF33FFFF, 0x8000CCCC);
+            i++;
+        }
+    }
+
+    // ==========================================
+    // v48.1: TABLIST PING — white/gold player names
+    // ==========================================
+
+    private void renderTablistPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                     Minecraft mc, Camera camera,
+                                     double camX, double camY, double camZ,
+                                     float yaw, float pitch,
+                                     double playerX, double playerZ,
+                                     int screenW, int screenH) {
+        TablistBypass tb = TablistBypass.getInstance();
+        if (!tb.hasDetections()) return;
+
+        var dets = tb.getDetections();
+        int panelX = 4;
+        int panelY = screenH / 2 + 40;
+
+        gfx.fill(panelX - 2, panelY - 2, panelX + 190, panelY + 10 + Math.min(dets.size(), 4) * 10, 0xAA332200);
+        gfx.text(font, "\u00a76\u00a7lNEARBY PLAYERS " + dets.size() + " tracking:" + tb.getTrackedPlayerCount(), panelX, panelY, 0xFFFFAA00);
+
+        int i = 0;
+        for (var det : dets) {
+            if (i >= 4) break;
+            String line = det.playerName + " " + det.label + " r=" + String.format("%.2f", det.correlation);
+            int color = det.highConf ? 0xFFFFCC44 : 0xFFCCAA66;
+            gfx.text(font, line, panelX, panelY + 12 + i * 10, color);
             i++;
         }
     }

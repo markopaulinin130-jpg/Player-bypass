@@ -10,6 +10,9 @@ import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.PacketPlayerFinder;
 import com.playermod.scanner.ParticleLeakBypass;
 import com.playermod.scanner.SoundPatternBypass;
+import com.playermod.scanner.EntityIdGapBypass;
+import com.playermod.scanner.StationaryChunkBypass;
+import com.playermod.scanner.TablistBypass;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -106,6 +109,9 @@ public class ClientPacketListenerMixin {
 
             // ===== CHUNK LOAD TIMING BYPASS (v47): Feed arrival time + size =====
             ChunkLoadTimingBypass.getInstance().onChunkArrival(chunkX, chunkZ, dataSize, arrivalNano);
+
+            // ===== STATIONARY CHUNK BYPASS (v48.1): Feed chunk load events =====
+            StationaryChunkBypass.getInstance().onChunkLoad(chunkX, chunkZ);
 
             // ===== LIGHT BYPASS: Extract sky light data from chunk packet =====
             extractAndFeedLight(packet, chunkX, chunkZ);
@@ -612,6 +618,102 @@ public class ClientPacketListenerMixin {
 
                 BlockUpdateLeakBypass.getInstance().onBlockUpdate(bx, by, bz, blockName);
                 PacketPlayerFinder.getInstance().onBlockUpdate(bx, by, bz, blockName, null);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // ==========================================
+    // v48.1: ENTITY ID GAP BYPASS
+    // Track entity IDs from spawn packets to detect hidden entities
+    // ==========================================
+
+    @Inject(method = "handleAddEntity", at = @At("TAIL"), require = 0)
+    private void playermod$onEntitySpawn(ClientboundAddEntityPacket packet, CallbackInfo ci) {
+        try {
+            int entityId = extractInt(packet, "getId", "id");
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                EntityIdGapBypass.getInstance().updatePlayerPos(mc.player.getX(), mc.player.getZ());
+            }
+            EntityIdGapBypass.getInstance().onEntitySpawn(entityId);
+        } catch (Exception ignored) {}
+    }
+
+    // ==========================================
+    // v48.1: TABLIST BYPASS
+    // Track player info updates for ping correlation
+    // ==========================================
+
+    @Inject(method = "handlePlayerInfoUpdate", at = @At("TAIL"), require = 0)
+    private void playermod$onPlayerInfo(ClientboundPlayerInfoUpdatePacket packet, CallbackInfo ci) {
+        try {
+            // Extract entries from the packet via reflection
+            Object entriesObj = extractObject(packet, "entries", "entries");
+            if (entriesObj instanceof java.util.List<?> entries) {
+                for (Object entry : entries) {
+                    if (entry == null) continue;
+                    try {
+                        // Get UUID
+                        java.util.UUID uuid = null;
+                        try {
+                            var m = entry.getClass().getMethod("profileId");
+                            uuid = (java.util.UUID) m.invoke(entry);
+                        } catch (Exception e1) {
+                            for (java.lang.reflect.Field f : entry.getClass().getDeclaredFields()) {
+                                if (f.getType() == java.util.UUID.class) {
+                                    f.setAccessible(true);
+                                    uuid = (java.util.UUID) f.get(entry);
+                                    break;
+                                }
+                            }
+                        }
+
+                        // Get latency
+                        int latency = -1;
+                        try {
+                            var m = entry.getClass().getMethod("latency");
+                            latency = ((Number) m.invoke(entry)).intValue();
+                        } catch (Exception e1) {
+                            for (java.lang.reflect.Field f : entry.getClass().getDeclaredFields()) {
+                                if (f.getType() == int.class) {
+                                    f.setAccessible(true);
+                                    int val = f.getInt(entry);
+                                    if (val > 0 && val < 10000) { latency = val; break; }
+                                }
+                            }
+                        }
+
+                        // Get name
+                        String name = null;
+                        try {
+                            var profMethod = entry.getClass().getMethod("profile");
+                            var profile = profMethod.invoke(entry);
+                            if (profile != null) {
+                                var nameMethod = profile.getClass().getMethod("name");
+                                name = (String) nameMethod.invoke(profile);
+                            }
+                        } catch (Exception ignored2) {}
+
+                        if (uuid != null && latency > 0) {
+                            TablistBypass.getInstance().onPlayerInfoUpdate(uuid, name, latency);
+                        }
+                    } catch (Exception ignored2) {}
+                }
+            }
+
+            // Also record own ping
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                TablistBypass.getInstance().updatePlayerPos(mc.player.getX(), mc.player.getZ());
+                // Own ping from player list
+                try {
+                    var info = mc.getConnection().getPlayerInfo(mc.player.getUUID());
+                    if (info != null) {
+                        var latMethod = info.getClass().getMethod("getLatency");
+                        int ownPing = ((Number) latMethod.invoke(info)).intValue();
+                        TablistBypass.getInstance().onOwnPingUpdate(ownPing);
+                    }
+                } catch (Exception ignored2) {}
             }
         } catch (Exception ignored) {}
     }

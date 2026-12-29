@@ -56,6 +56,10 @@ public class ActivityScore {
     private static final double WEIGHT_KEEPALIVE = 3.0;     // keepalive latency = CANNOT be hidden
     private static final double WEIGHT_BLOCK_UPDATE = 2.8;  // block update leak = anti-freecam gap
     private static final double WEIGHT_GAME_TICK = 3.2;     // game tick rate = FUNDAMENTAL server metric
+    // v48.1 — PLAYER-FOCUSED bypass weights
+    private static final double WEIGHT_ENTITY_GAP = 3.5;    // entity ID gaps = DEFINITE hidden entities
+    private static final double WEIGHT_STATIONARY_CHUNK = 3.8; // stationary chunk loads = PLAYER NEARBY
+    private static final double WEIGHT_TABLIST = 2.5;       // ping correlation = same server region
 
     // Multi-source bonus multiplier
     private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
@@ -93,6 +97,9 @@ public class ActivityScore {
         collectKeepAlivePoints(allPoints);
         collectBlockUpdatePoints(allPoints);
         collectGameTickPoints(allPoints);
+        collectEntityGapPoints(allPoints);
+        collectStationaryChunkPoints(allPoints);
+        collectTablistPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -107,7 +114,8 @@ public class ActivityScore {
             "TILE_DENSITY", "ENTROPY", "PACKET_SIZE", "PORTAL",
             "ACTIVITY_FIND", "PLAYER", "LEAVES", "MOB_ID",
             "PARTICLE", "TIMING", "SOUND_PATTERN",
-            "KEEPALIVE", "BLOCK_UPDATE", "GAME_TICK"
+            "KEEPALIVE", "BLOCK_UPDATE", "GAME_TICK",
+            "ENTITY_GAP", "STATIONARY_CHUNK", "TABLIST"
         ));
         // Low-confidence sources (surface/natural terrain)
         // "GRASS", "HEIGHTMAP", "SUNFLOWER", "SHEEP", "AMETHYST", "LIGHT"
@@ -447,6 +455,44 @@ public class ActivityScore {
         }
     }
 
+    // === v48.1 PLAYER-FOCUSED COLLECTORS ===
+
+    private void collectEntityGapPoints(List<GradePoint> points) {
+        EntityIdGapBypass eg = EntityIdGapBypass.getInstance();
+        for (var det : eg.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_ENTITY_GAP);
+            p.source = "ENTITY_GAP"; p.detail = det.label + " " + det.gapCount + "gaps max=" + det.maxGap;
+            points.add(p);
+        }
+    }
+
+    private void collectStationaryChunkPoints(List<GradePoint> points) {
+        StationaryChunkBypass sc = StationaryChunkBypass.getInstance();
+        for (var det : sc.getDetections()) {
+            if (det.score < 10) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_STATIONARY_CHUNK);
+            p.source = "STATIONARY_CHUNK"; p.detail = det.label + " " + det.chunkCount + "ch " + det.direction;
+            points.add(p);
+        }
+    }
+
+    private void collectTablistPoints(List<GradePoint> points) {
+        TablistBypass tb = TablistBypass.getInstance();
+        for (var det : tb.getDetections()) {
+            if (det.score < 20) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_TABLIST);
+            p.source = "TABLIST"; p.detail = det.label + " " + det.playerName + " r=" + String.format("%.2f", det.correlation);
+            points.add(p);
+        }
+    }
+
     /**
      * Cluster nearby grade points into ActivityClusters.
      * Points within MERGE_DISTANCE blocks merge.
@@ -685,6 +731,9 @@ public class ActivityScore {
             if (sources.contains("KEEPALIVE")) return "SERVER LAG";
             if (sources.contains("BLOCK_UPDATE")) return "BLOCK LEAK";
             if (sources.contains("GAME_TICK")) return "TPS DROP";
+            if (sources.contains("ENTITY_GAP")) return "HIDDEN PLAYER";
+            if (sources.contains("STATIONARY_CHUNK")) return "PLAYER NEARBY";
+            if (sources.contains("TABLIST")) return "PING MATCH";
             if (sources.contains("GRASS")) return "SURFACE";
             return "ACTIVITY";
         }

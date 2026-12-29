@@ -21,6 +21,9 @@ import com.playermod.scanner.SoundPatternBypass;
 import com.playermod.scanner.KeepAliveLatencyBypass;
 import com.playermod.scanner.BlockUpdateLeakBypass;
 import com.playermod.scanner.GameTickBypass;
+import com.playermod.scanner.EntityIdGapBypass;
+import com.playermod.scanner.StationaryChunkBypass;
+import com.playermod.scanner.TablistBypass;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -77,6 +80,9 @@ public class PlayerMod implements ClientModInitializer {
     private static final KeepAliveLatencyBypass keepAliveBypass = KeepAliveLatencyBypass.getInstance();
     private static final BlockUpdateLeakBypass blockUpdateBypass = BlockUpdateLeakBypass.getInstance();
     private static final GameTickBypass gameTickBypass = GameTickBypass.getInstance();
+    private static final EntityIdGapBypass entityIdGapBypass = EntityIdGapBypass.getInstance();
+    private static final StationaryChunkBypass stationaryChunkBypass = StationaryChunkBypass.getInstance();
+    private static final TablistBypass tablistBypass = TablistBypass.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -174,6 +180,9 @@ public class PlayerMod implements ClientModInitializer {
                 keepAliveBypass.resetAll();
                 blockUpdateBypass.resetAll();
                 gameTickBypass.resetAll();
+                entityIdGapBypass.resetAll();
+                stationaryChunkBypass.resetAll();
+                tablistBypass.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -187,6 +196,10 @@ public class PlayerMod implements ClientModInitializer {
             if (enabled && client.level != null && client.player != null) {
                 double px = client.player.getX();
                 double pz = client.player.getZ();
+
+                // Feed position to stationary + tablist bypasses every tick
+                stationaryChunkBypass.updatePlayerPos(px, pz);
+
                 double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
 
                 if (moved > 128) {
@@ -208,6 +221,9 @@ public class PlayerMod implements ClientModInitializer {
                     keepAliveBypass.scan();
                     blockUpdateBypass.scan();
                     gameTickBypass.scan();
+                    entityIdGapBypass.scan();
+                    stationaryChunkBypass.scan();
+                    tablistBypass.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -234,6 +250,9 @@ public class PlayerMod implements ClientModInitializer {
                         keepAliveBypass.scan();
                         blockUpdateBypass.scan();
                         gameTickBypass.scan();
+                        entityIdGapBypass.scan();
+                        stationaryChunkBypass.scan();
+                        tablistBypass.scan();
                         activityScore.recalculate();
                     }
                 }
