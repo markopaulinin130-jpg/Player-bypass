@@ -16,6 +16,9 @@ import com.playermod.scanner.ChunkPacketSizeBypass;
 import com.playermod.scanner.BlockPaletteEntropyBypass;
 import com.playermod.scanner.BlockEntityDensityBypass;
 import com.playermod.scanner.MobIdBypass;
+import com.playermod.scanner.ParticleLeakBypass;
+import com.playermod.scanner.ChunkLoadTimingBypass;
+import com.playermod.scanner.SoundPatternBypass;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -69,9 +72,9 @@ public class BaseFinderHUD {
         double playerZ = mc.player.getZ();
 
         // === TOP LEFT: Version + status ===
-        String title = "\u00a7dPlayerBypass v46";
-        gfx.fill(2, 2, font.width("PlayerBypass v46") + 8, 14, BG);
-        gfx.text(font, "PlayerBypass v46", 5, 4, PURPLE);
+        String title = "\u00a7dPlayerBypass v47";
+        gfx.fill(2, 2, font.width("PlayerBypass v47") + 8, 14, BG);
+        gfx.text(font, "PlayerBypass v47", 5, 4, PURPLE);
 
         // === PLAYER FINDER — FLAGS (top left below title) ===
         renderPlayerFinderPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
@@ -124,6 +127,14 @@ public class BaseFinderHUD {
         renderTileDensityPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
         renderMobIdPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+
+        // === v47 NEW BYPASSES ===
+        renderParticleLeakPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderTimingPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+            playerX, playerZ, screenW, screenH);
+        renderSoundPatternPanel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
             playerX, playerZ, screenW, screenH);
 
         // === ACTIVITY SCORE — top center ===
@@ -866,6 +877,159 @@ public class BaseFinderHUD {
             renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
                 det.centerX, det.centerY, det.centerZ, screenW, screenH,
                 l1, l2, SALMON, 0x77FA8072);
+        }
+    }
+
+    // ==========================================
+    // v47: PARTICLE LEAK BYPASS — cyan/purple beams
+    // ==========================================
+
+    private void renderParticleLeakPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                          Minecraft mc, Camera camera,
+                                          double camX, double camY, double camZ,
+                                          float yaw, float pitch,
+                                          double playerX, double playerZ,
+                                          int screenW, int screenH) {
+        ParticleLeakBypass pl = ParticleLeakBypass.getInstance();
+        var detections = pl.getDetections();
+        if (detections.isEmpty() && !pl.hasDetections()) return;
+
+        int panelW = 165;
+        int panelX = screenW - panelW - 4;
+        int panelY = 260;
+
+        int found = detections.size();
+        String header = "\u2728 PARTICLES " + found + " leaks";
+        int hc = found > 0 ? CYAN : GREEN;
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, header, panelX, panelY + 2, hc);
+        panelY += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% " + det.particleCount + "ptcl";
+            if (line.length() > 35) line = line.substring(0, 35);
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Cyan beams to particle detections
+        for (var det : detections) {
+            double dist = Math.sqrt((det.centerX - playerX) * (det.centerX - playerX)
+                + (det.centerZ - playerZ) * (det.centerZ - playerZ));
+            String l1 = "\u2728 " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.particleCount + " particles";
+            int beamColor = det.highConf ? 0x9900FFFF : 0x7755DDDD;
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, det.highConf ? CYAN : TEAL, beamColor);
+        }
+    }
+
+    // ==========================================
+    // v47: CHUNK LOAD TIMING — gold/orange beams
+    // ==========================================
+
+    private void renderTimingPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                    Minecraft mc, Camera camera,
+                                    double camX, double camY, double camZ,
+                                    float yaw, float pitch,
+                                    double playerX, double playerZ,
+                                    int screenW, int screenH) {
+        ChunkLoadTimingBypass ct = ChunkLoadTimingBypass.getInstance();
+        var detections = ct.getDetections();
+        if (detections.isEmpty() && !ct.hasDetections()) return;
+
+        int panelW = 165;
+        int panelX = screenW - panelW - 4;
+        int panelY = 320;
+
+        int found = detections.size();
+        String header = "\u23F1 TIMING " + found + " slow  avg:"
+            + String.format("%.1f", ct.getRollingMeanGapMs()) + "ms";
+        int hc = found > 0 ? GOLD : GREEN;
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, header, panelX, panelY + 2, hc);
+        panelY += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " z=" + String.format("%.1f", det.zScore)
+                + " " + String.format("%.0f", det.gapMs) + "ms";
+            if (det.orderAnomaly) line += " OOO";
+            if (line.length() > 35) line = line.substring(0, 35);
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Gold beams
+        for (var det : detections) {
+            double dist = Math.sqrt((det.centerX - playerX) * (det.centerX - playerX)
+                + (det.centerZ - playerZ) * (det.centerZ - playerZ));
+            String l1 = "\u23F1 " + det.label + " z=" + String.format("%.1f", det.zScore);
+            String l2 = (int)dist + "m  " + String.format("%.0f", det.gapMs) + "ms "
+                + det.dataSize + "B";
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, GOLD, 0x88FFD700);
+        }
+    }
+
+    // ==========================================
+    // v47: SOUND PATTERN — orange/red beams
+    // ==========================================
+
+    private void renderSoundPatternPanel(GuiGraphicsExtractor gfx, net.minecraft.client.gui.Font font,
+                                          Minecraft mc, Camera camera,
+                                          double camX, double camY, double camZ,
+                                          float yaw, float pitch,
+                                          double playerX, double playerZ,
+                                          int screenW, int screenH) {
+        SoundPatternBypass sp = SoundPatternBypass.getInstance();
+        var detections = sp.getDetections();
+        if (detections.isEmpty() && !sp.hasDetections()) return;
+
+        int panelW = 165;
+        int panelX = screenW - panelW - 4;
+        int panelY = 380;
+
+        int found = detections.size();
+        String header = "\u266B SOUNDS " + found + " patterns";
+        int hc = found > 0 ? ORANGE : GREEN;
+        gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 12, BG);
+        gfx.text(font, header, panelX, panelY + 2, hc);
+        panelY += 13;
+
+        int shown = 0;
+        for (var det : detections) {
+            if (shown >= 3) break;
+            int color = det.score >= 60 ? RED : det.score >= 30 ? ORANGE : YELLOW;
+            String line = det.label + " " + det.score + "% " + det.soundCount + "snd";
+            if (line.length() > 35) line = line.substring(0, 35);
+            gfx.fill(panelX - 2, panelY, panelX + panelW, panelY + 11, BG);
+            gfx.text(font, line, panelX, panelY + 2, color);
+            panelY += 12;
+            shown++;
+        }
+
+        // Orange/red beams
+        for (var det : detections) {
+            double dist = Math.sqrt((det.centerX - playerX) * (det.centerX - playerX)
+                + (det.centerZ - playerZ) * (det.centerZ - playerZ));
+            String l1 = "\u266B " + det.label + " " + det.score + "%";
+            String l2 = (int)dist + "m  " + det.soundCount + " sounds";
+            int beamColor = det.highConf ? 0x99FF4400 : 0x77FF8800;
+            renderProjectedLabel(gfx, font, mc, camera, camX, camY, camZ, yaw, pitch,
+                det.centerX, det.centerY, det.centerZ, screenW, screenH,
+                l1, l2, det.highConf ? RED : ORANGE, beamColor);
         }
     }
 

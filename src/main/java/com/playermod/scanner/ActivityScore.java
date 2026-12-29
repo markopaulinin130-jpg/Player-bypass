@@ -48,6 +48,10 @@ public class ActivityScore {
     private static final double WEIGHT_HEIGHTMAP_SHAFT = 0.3; // shafts are usually natural caves
     // MOB ID — medium confidence (farms = definite player activity)
     private static final double WEIGHT_MOB_ID = 2.2;        // bred mobs = clear player sign
+    // v47 — NEW unique bypass weights
+    private static final double WEIGHT_PARTICLE = 2.5;      // particle leaks = unpatchable
+    private static final double WEIGHT_TIMING = 2.0;        // timing side-channel
+    private static final double WEIGHT_SOUND_PATTERN = 2.3; // sound patterns = definite builds
 
     // Multi-source bonus multiplier
     private static final double MULTI_SOURCE_BONUS = 1.3; // 30% boost when 3+ sources agree
@@ -79,6 +83,9 @@ public class ActivityScore {
         collectEntropyPoints(allPoints);
         collectTileDensityPoints(allPoints);
         collectMobIdPoints(allPoints);
+        collectParticleLeakPoints(allPoints);
+        collectTimingPoints(allPoints);
+        collectSoundPatternPoints(allPoints);
 
         totalGrades = allPoints.size();
 
@@ -91,7 +98,8 @@ public class ActivityScore {
         // High-confidence sources that actually indicate a base
         Set<String> HIGH_CONF = new HashSet<>(Arrays.asList(
             "TILE_DENSITY", "ENTROPY", "PACKET_SIZE", "PORTAL",
-            "ACTIVITY_FIND", "PLAYER", "LEAVES", "MOB_ID"
+            "ACTIVITY_FIND", "PLAYER", "LEAVES", "MOB_ID",
+            "PARTICLE", "TIMING", "SOUND_PATTERN"
         ));
         // Low-confidence sources (surface/natural terrain)
         // "GRASS", "HEIGHTMAP", "SUNFLOWER", "SHEEP", "AMETHYST", "LIGHT"
@@ -351,6 +359,47 @@ public class ActivityScore {
         }
     }
 
+    // === v47 NEW COLLECTORS ===
+
+    private void collectParticleLeakPoints(List<GradePoint> points) {
+        ParticleLeakBypass pl = ParticleLeakBypass.getInstance();
+        for (var det : pl.getDetections()) {
+            if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_PARTICLE);
+            p.source = "PARTICLE"; p.detail = det.label + " " + det.particleCount + "ptcl";
+            points.add(p);
+        }
+    }
+
+    private void collectTimingPoints(List<GradePoint> points) {
+        ChunkLoadTimingBypass ct = ChunkLoadTimingBypass.getInstance();
+        for (var det : ct.getDetections()) {
+            if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_TIMING);
+            p.source = "TIMING"; p.detail = det.label + " z=" + String.format("%.1f", det.zScore);
+            points.add(p);
+        }
+    }
+
+    private void collectSoundPatternPoints(List<GradePoint> points) {
+        SoundPatternBypass sp = SoundPatternBypass.getInstance();
+        for (var det : sp.getDetections()) {
+            if (det.score < 10) continue;
+            if (isChunkRaided(det.centerX, det.centerZ)) continue;
+            GradePoint p = new GradePoint();
+            p.x = det.centerX; p.z = det.centerZ; p.y = det.centerY;
+            p.score = (int)(det.score * WEIGHT_SOUND_PATTERN);
+            p.source = "SOUND_PATTERN"; p.detail = det.label + " " + det.soundCount + "snd";
+            points.add(p);
+        }
+    }
+
     /**
      * Cluster nearby grade points into ActivityClusters.
      * Points within MERGE_DISTANCE blocks merge.
@@ -583,6 +632,9 @@ public class ActivityScore {
             if (sources.contains("LEAVES")) return "LEAF BASE";
             if (sources.contains("SUNFLOWER")) return "SUNFLOWER BASE";
             if (sources.contains("SHEEP")) return "SHEEP FARM";
+            if (sources.contains("PARTICLE")) return "PARTICLE LEAK";
+            if (sources.contains("TIMING")) return "HEAVY CHUNK";
+            if (sources.contains("SOUND_PATTERN")) return "SOUND PATTERN";
             if (sources.contains("GRASS")) return "SURFACE";
             return "ACTIVITY";
         }

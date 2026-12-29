@@ -15,6 +15,9 @@ import com.playermod.scanner.ChunkPacketSizeBypass;
 import com.playermod.scanner.BlockPaletteEntropyBypass;
 import com.playermod.scanner.BlockEntityDensityBypass;
 import com.playermod.scanner.MobIdBypass;
+import com.playermod.scanner.ParticleLeakBypass;
+import com.playermod.scanner.ChunkLoadTimingBypass;
+import com.playermod.scanner.SoundPatternBypass;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -65,6 +68,9 @@ public class PlayerMod implements ClientModInitializer {
     private static final BlockPaletteEntropyBypass entropyBypass = BlockPaletteEntropyBypass.getInstance();
     private static final BlockEntityDensityBypass entityDensityBypass = BlockEntityDensityBypass.getInstance();
     private static final MobIdBypass mobIdBypass = MobIdBypass.getInstance();
+    private static final ParticleLeakBypass particleBypass = ParticleLeakBypass.getInstance();
+    private static final ChunkLoadTimingBypass timingBypass = ChunkLoadTimingBypass.getInstance();
+    private static final SoundPatternBypass soundBypass = SoundPatternBypass.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -156,6 +162,9 @@ public class PlayerMod implements ClientModInitializer {
                 entropyBypass.resetAll();
                 entityDensityBypass.resetAll();
                 mobIdBypass.reset();
+                particleBypass.resetAll();
+                timingBypass.resetAll();
+                soundBypass.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -184,6 +193,9 @@ public class PlayerMod implements ClientModInitializer {
                     entropyBypass.scan();
                     entityDensityBypass.scan();
                     mobIdBypass.scan();
+                    particleBypass.scan();
+                    timingBypass.scan();
+                    soundBypass.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -204,6 +216,9 @@ public class PlayerMod implements ClientModInitializer {
                         entropyBypass.scan();
                         entityDensityBypass.scan();
                         mobIdBypass.scan();
+                        particleBypass.scan();
+                        timingBypass.scan();
+                        soundBypass.scan();
                         activityScore.recalculate();
                     }
                 }

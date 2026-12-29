@@ -2,8 +2,11 @@ package com.playermod.mixin;
 
 import com.playermod.PlayerMod;
 import com.playermod.scanner.ChunkPacketSizeBypass;
+import com.playermod.scanner.ChunkLoadTimingBypass;
 import com.playermod.scanner.LightBypass;
 import com.playermod.scanner.PacketPlayerFinder;
+import com.playermod.scanner.ParticleLeakBypass;
+import com.playermod.scanner.SoundPatternBypass;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -22,9 +25,10 @@ import java.util.List;
  *
  * Uses FULL REFLECTION for MC 26.3 compatibility — no direct method calls.
  * Intercepts:
- *   - Chunk packets: timing + data size + block entities (Method #13)
+ *   - Chunk packets: timing + data size + block entities (Method #13) + ChunkLoadTimingBypass (v47)
  *   - Block destruction packets: mining cracks below y=0 = player mining (Method #14)
- *   - Sound packets: sounds below y=0 = player activity (Method #14 bonus)
+ *   - Sound packets: sounds below y=0 = player activity (Method #14 bonus) + SoundPatternBypass (v47)
+ *   - Particle packets: particle leak detection (v47 ParticleLeakBypass)
  */
 @Mixin(ClientPacketListener.class)
 public class ClientPacketListenerMixin {
@@ -95,6 +99,9 @@ public class ClientPacketListenerMixin {
 
             // ===== CHUNK PACKET SIZE BYPASS: Feed raw metrics =====
             ChunkPacketSizeBypass.getInstance().onChunkData(chunkX, chunkZ, dataSize, blockEntityCount);
+
+            // ===== CHUNK LOAD TIMING BYPASS (v47): Feed arrival time + size =====
+            ChunkLoadTimingBypass.getInstance().onChunkArrival(chunkX, chunkZ, dataSize, arrivalNano);
 
             // ===== LIGHT BYPASS: Extract sky light data from chunk packet =====
             extractAndFeedLight(packet, chunkX, chunkZ);
@@ -365,6 +372,93 @@ public class ClientPacketListenerMixin {
                     }
                 } catch (Exception ignored3) {}
                 PacketPlayerFinder.getInstance().onSoundPacket(soundX, soundY, soundZ, soundId);
+
+                // ===== SOUND PATTERN BYPASS (v47): Feed sound for pattern analysis =====
+                SoundPatternBypass.getInstance().onSoundPacket(soundX, soundY, soundZ, soundId);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // ==========================================
+    // PARTICLE PACKET INTERCEPTION (v47 ParticleLeakBypass)
+    // Particles are NOT hidden by anti-entity plugins!
+    // Campfire smoke, enchanting, portal, redstone particles leak.
+    // ==========================================
+
+    @Inject(method = "handleParticleEvent", at = @At("TAIL"), require = 0)
+    private void playermod$onParticle(ClientboundLevelParticlesPacket packet, CallbackInfo ci) {
+        try {
+            double px = 0, py = 0, pz = 0;
+            int count = 1;
+            String particleId = "unknown";
+
+            // Extract position via reflection
+            try {
+                java.lang.reflect.Method mx = packet.getClass().getMethod("getX");
+                px = ((Number) mx.invoke(packet)).doubleValue();
+                java.lang.reflect.Method my = packet.getClass().getMethod("getY");
+                py = ((Number) my.invoke(packet)).doubleValue();
+                java.lang.reflect.Method mz = packet.getClass().getMethod("getZ");
+                pz = ((Number) mz.invoke(packet)).doubleValue();
+            } catch (Exception e1) {
+                try {
+                    for (java.lang.reflect.Field f : packet.getClass().getDeclaredFields()) {
+                        f.setAccessible(true);
+                        if (f.getType() == double.class) {
+                            String name = f.getName().toLowerCase();
+                            if (name.contains("x") && px == 0) px = f.getDouble(packet);
+                            else if (name.contains("y") && py == 0) py = f.getDouble(packet);
+                            else if (name.contains("z") && pz == 0) pz = f.getDouble(packet);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            // Extract count
+            try {
+                count = extractInt(packet, "getCount", "count");
+            } catch (Exception ignored) {}
+
+            // Extract particle type name
+            try {
+                var particleMethod = packet.getClass().getMethod("getParticle");
+                var particleObj = particleMethod.invoke(packet);
+                if (particleObj != null) {
+                    try {
+                        var typeMethod = particleObj.getClass().getMethod("getType");
+                        var typeObj = typeMethod.invoke(particleObj);
+                        if (typeObj != null) {
+                            // Try to get registry key from particle type
+                            try {
+                                var keyMethod = typeObj.getClass().getMethod("key");
+                                var key = keyMethod.invoke(typeObj);
+                                if (key != null) {
+                                    try {
+                                        var idMethod = key.getClass().getMethod("identifier");
+                                        var id = idMethod.invoke(key);
+                                        if (id != null) particleId = id.toString();
+                                    } catch (Exception e3) {
+                                        particleId = key.toString();
+                                    }
+                                }
+                            } catch (Exception e2) {
+                                particleId = typeObj.toString();
+                            }
+                        }
+                    } catch (Exception e2) {
+                        particleId = particleObj.toString();
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            // Clean up namespace prefix
+            if (particleId.contains(":")) {
+                particleId = particleId.substring(particleId.lastIndexOf(':') + 1);
+            }
+
+            // Feed to ParticleLeakBypass
+            if (px != 0 || pz != 0) {
+                ParticleLeakBypass.getInstance().onParticlePacket(px, py, pz, particleId, count);
             }
         } catch (Exception ignored) {}
     }
