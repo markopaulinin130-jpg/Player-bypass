@@ -91,13 +91,18 @@ public class BaseFinderHUD {
             var chunk = entry.getValue();
             if (chunk.score < 50) continue;
 
-            int bx = chunk.chunkX * 16;
-            int bz = chunk.chunkZ * 16;
-            double dist = Math.sqrt(Math.pow(bx + 8 - playerX, 2) + Math.pow(bz + 8 - playerZ, 2));
+            // Use pinpoint bounds instead of full chunk
+            int bx1 = chunk.pinMinX;
+            int bz1 = chunk.pinMinZ;
+            int bx2 = chunk.pinMaxX + 1; // +1 for block width
+            int bz2 = chunk.pinMaxZ + 1;
+            int centerX = chunk.getBlockX();
+            int centerZ = chunk.getBlockZ();
+            double dist = Math.sqrt(Math.pow(centerX - playerX, 2) + Math.pow(centerZ - playerZ, 2));
             if (dist > 1500) continue;
 
-            // Project 4 corners of chunk at Y=64
-            int[][] corners = {{bx, bz}, {bx + 16, bz}, {bx + 16, bz + 16}, {bx, bz + 16}};
+            // Project 4 corners of pinpointed area at Y=64
+            int[][] corners = {{bx1, bz1}, {bx2, bz1}, {bx2, bz2}, {bx1, bz2}};
             int[] sx = new int[4];
             int[] sy = new int[4];
             int visible = 0;
@@ -167,11 +172,11 @@ public class BaseFinderHUD {
                 }
             }
 
-            // === VERTICAL BEAM through chunk center — sky to ground ===
-            double[] beamTop = worldToScreen(bx + 8, 320, bz + 8,
+            // === VERTICAL BEAM through pinpoint center — sky to ground ===
+            double[] beamTop = worldToScreen(centerX, 320, centerZ,
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);
-            double[] beamBot = worldToScreen(bx + 8, 0, bz + 8,
+            double[] beamBot = worldToScreen(centerX, 0, centerZ,
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);
 

@@ -106,14 +106,60 @@ public class SeedSusChunkBypass {
         public final Map<String, Integer> blockCounts = new HashMap<>();
         public boolean isNether = false;
 
+        // PINPOINT: exact bounding box of sus blocks (world coords)
+        public int pinMinX = Integer.MAX_VALUE;
+        public int pinMaxX = Integer.MIN_VALUE;
+        public int pinMinZ = Integer.MAX_VALUE;
+        public int pinMaxZ = Integer.MIN_VALUE;
+        public int pinMinY = Integer.MAX_VALUE;
+        public int pinMaxY = Integer.MIN_VALUE;
+        public int pinCenterX, pinCenterZ;
+        public boolean hasPinpoint = false;
+
         public SusChunkData(int cx, int cz) {
             this.chunkX = cx;
             this.chunkZ = cz;
             this.detectedAt = System.currentTimeMillis();
         }
 
-        public int getBlockX() { return chunkX * 16 + 8; }
-        public int getBlockZ() { return chunkZ * 16 + 8; }
+        /** Add a sus block position to pinpoint bounds */
+        public void addSusBlock(int worldX, int worldY, int worldZ) {
+            pinMinX = Math.min(pinMinX, worldX);
+            pinMaxX = Math.max(pinMaxX, worldX);
+            pinMinZ = Math.min(pinMinZ, worldZ);
+            pinMaxZ = Math.max(pinMaxZ, worldZ);
+            pinMinY = Math.min(pinMinY, worldY);
+            pinMaxY = Math.max(pinMaxY, worldY);
+            hasPinpoint = true;
+        }
+
+        /** Call after all blocks scanned to finalize pinpoint center */
+        public void finalizePinpoint() {
+            if (hasPinpoint) {
+                pinCenterX = (pinMinX + pinMaxX) / 2;
+                pinCenterZ = (pinMinZ + pinMaxZ) / 2;
+                // Add 1 block padding on each side for visibility
+                pinMinX = Math.max(chunkX * 16, pinMinX - 1);
+                pinMaxX = Math.min(chunkX * 16 + 15, pinMaxX + 1);
+                pinMinZ = Math.max(chunkZ * 16, pinMinZ - 1);
+                pinMaxZ = Math.min(chunkZ * 16 + 15, pinMaxZ + 1);
+            } else {
+                // Fallback: full chunk
+                pinMinX = chunkX * 16;
+                pinMaxX = chunkX * 16 + 15;
+                pinMinZ = chunkZ * 16;
+                pinMaxZ = chunkZ * 16 + 15;
+                pinCenterX = chunkX * 16 + 8;
+                pinCenterZ = chunkZ * 16 + 8;
+            }
+        }
+
+        public int getBlockX() { return hasPinpoint ? pinCenterX : chunkX * 16 + 8; }
+        public int getBlockZ() { return hasPinpoint ? pinCenterZ : chunkZ * 16 + 8; }
+
+        /** Pinpoint width/depth in blocks */
+        public int getPinWidth() { return pinMaxX - pinMinX + 1; }
+        public int getPinDepth() { return pinMaxZ - pinMinZ + 1; }
 
         public String getLabel() {
             if (score >= 100) return "PLAYER BASE";
@@ -152,9 +198,19 @@ public class SeedSusChunkBypass {
             int highTotal = 0;
             int medTotal = 0;
 
+            // Temp pinpoint data
+            SusChunkData pinData = new SusChunkData(chunkX, chunkZ);
+
             LevelChunkSection[] sections = chunk.getSections();
+            int sectionIndex = 0;
             for (LevelChunkSection section : sections) {
-                if (section == null || section.hasOnlyAir()) continue;
+                if (section == null || section.hasOnlyAir()) {
+                    sectionIndex++;
+                    continue;
+                }
+
+                // World Y offset for this section (each section = 16 blocks, starting from min build height)
+                int sectionWorldY = chunk.getMinY() + sectionIndex * 16;
 
                 for (int x = 0; x < 16; x++) {
                     for (int y = 0; y < 16; y++) {
@@ -166,25 +222,33 @@ public class SeedSusChunkBypass {
                                 String blockName = getBlockName(state);
                                 if (blockName == null || blockName.equals("unknown")) continue;
 
+                                int worldX = chunkX * 16 + x;
+                                int worldY = sectionWorldY + y;
+                                int worldZ = chunkZ * 16 + z;
+
                                 // Check HIGH sus
                                 if (HIGH_SUS_BLOCKS.contains(blockName) || SHULKER_PREFIXES.contains(blockName)) {
                                     highTotal++;
                                     blockCounts.merge(blockName, 1, Integer::sum);
+                                    pinData.addSusBlock(worldX, worldY, worldZ);
                                 }
                                 // Check MEDIUM sus
                                 else if (MEDIUM_SUS_BLOCKS.contains(blockName)) {
                                     medTotal++;
                                     blockCounts.merge(blockName, 1, Integer::sum);
+                                    pinData.addSusBlock(worldX, worldY, worldZ);
                                 }
                                 // Nether-specific check
                                 else if (isNether && NETHER_SUS_BLOCKS.contains(blockName)) {
                                     highTotal += 2; // Double weight in nether
                                     blockCounts.merge(blockName, 1, Integer::sum);
+                                    pinData.addSusBlock(worldX, worldY, worldZ);
                                 }
                             } catch (Exception ignored) {}
                         }
                     }
                 }
+                sectionIndex++;
             }
 
             totalChunksScanned++;
@@ -202,6 +266,16 @@ public class SeedSusChunkBypass {
                 data.score = score;
                 data.isNether = isNether;
                 data.blockCounts.putAll(blockCounts);
+
+                // Copy pinpoint data
+                data.pinMinX = pinData.pinMinX;
+                data.pinMaxX = pinData.pinMaxX;
+                data.pinMinZ = pinData.pinMinZ;
+                data.pinMaxZ = pinData.pinMaxZ;
+                data.pinMinY = pinData.pinMinY;
+                data.pinMaxY = pinData.pinMaxY;
+                data.hasPinpoint = pinData.hasPinpoint;
+                data.finalizePinpoint();
 
                 // Find top block
                 String topBlock = "unknown";
