@@ -796,6 +796,7 @@ public class ClientPacketListenerMixin {
 
             if (msg != null && !msg.isEmpty()) {
                 NetherRoofAnalyzer.getInstance().onChatMessage(msg);
+                com.playermod.scanner.LootDropFinder.getInstance().onChatMessage(msg);
                 // v49: count packet
                 PacketRateBypass.getInstance().onPacketReceived();
             }
@@ -828,6 +829,7 @@ public class ClientPacketListenerMixin {
             }
             if (msg != null && !msg.isEmpty()) {
                 NetherRoofAnalyzer.getInstance().onChatMessage(msg);
+                com.playermod.scanner.LootDropFinder.getInstance().onChatMessage(msg);
                 PacketRateBypass.getInstance().onPacketReceived();
             }
         } catch (Exception ignored) {}

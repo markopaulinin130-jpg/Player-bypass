@@ -29,6 +29,7 @@ import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
 import com.playermod.scanner.NetherRoofAnalyzer;
 import com.playermod.scanner.SeedSusChunkBypass;
+import com.playermod.scanner.LootDropFinder;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -93,6 +94,7 @@ public class PlayerMod implements ClientModInitializer {
     private static final ServerResponseBypass serverResponseBypass = ServerResponseBypass.getInstance();
     private static final NetherRoofAnalyzer netherRoofAnalyzer = NetherRoofAnalyzer.getInstance();
     private static final SeedSusChunkBypass seedSusChunk = SeedSusChunkBypass.getInstance();
+    private static final LootDropFinder lootDropFinder = LootDropFinder.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -103,6 +105,7 @@ public class PlayerMod implements ClientModInitializer {
     private KeyMapping clearKey;
     private KeyMapping autoRtpKey;
     private KeyMapping analyzerKey;
+    private KeyMapping lootDropKey;
     private boolean analyzerEnabled = false;
 
     // RTP detection
@@ -147,6 +150,12 @@ public class PlayerMod implements ClientModInitializer {
             InputConstants.KEY_M,
             PLAYERMOD_CATEGORY
         ));
+        lootDropKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+            "key.playermod.lootdrop",
+            InputConstants.Type.KEYBOARD,
+            InputConstants.KEY_L,
+            PLAYERMOD_CATEGORY
+        ));
 
         // Tick handler
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -188,6 +197,10 @@ public class PlayerMod implements ClientModInitializer {
                             (netherRoofAnalyzer.isOnNetherRoof() ? " \u00a7e(NETHER ROOF)" : ""))
                     );
                 }
+            }
+
+            if (lootDropKey.consumeClick()) {
+                lootDropFinder.showPredictions();
             }
 
             if (clearKey.consumeClick()) {
