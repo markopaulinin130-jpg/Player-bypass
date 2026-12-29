@@ -1786,6 +1786,7 @@ public class BaseFinderHUD {
                                        double playerX, double playerZ,
                                        int screenW, int screenH) {
         NetherRoofAnalyzer nra = NetherRoofAnalyzer.getInstance();
+        if (!PlayerMod.getInstance().isAnalyzerEnabled()) return;
         if (!nra.hasDetections()) return;
 
         var dets = nra.getDetections();

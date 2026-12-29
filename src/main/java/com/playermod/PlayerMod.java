@@ -100,6 +100,8 @@ public class PlayerMod implements ClientModInitializer {
     private KeyMapping toggleKey;
     private KeyMapping clearKey;
     private KeyMapping autoRtpKey;
+    private KeyMapping analyzerKey;
+    private boolean analyzerEnabled = false;
 
     // RTP detection
     private double lastX, lastZ;
@@ -137,6 +139,12 @@ public class PlayerMod implements ClientModInitializer {
             InputConstants.KEY_J,
             PLAYERMOD_CATEGORY
         ));
+        analyzerKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+            "key.playermod.analyzer",
+            InputConstants.Type.KEYBOARD,
+            InputConstants.KEY_M,
+            PLAYERMOD_CATEGORY
+        ));
 
         // Tick handler
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -165,6 +173,17 @@ public class PlayerMod implements ClientModInitializer {
                     client.player.sendSystemMessage(
                         Component.literal("\u00a7d[PlayerBypass] \u00a7fAuto-RTP: " +
                             (autoLoop ? "\u00a7aON" : "\u00a7cOFF"))
+                    );
+                }
+            }
+
+            if (analyzerKey.consumeClick()) {
+                analyzerEnabled = !analyzerEnabled;
+                if (client.player != null) {
+                    client.player.sendSystemMessage(
+                        Component.literal("\u00a7a[WorldAnalyzer] " +
+                            (analyzerEnabled ? "\u00a7aON" : "\u00a7cOFF") +
+                            (netherRoofAnalyzer.isOnNetherRoof() ? " \u00a7e(NETHER ROOF)" : ""))
                     );
                 }
             }
@@ -243,7 +262,7 @@ public class PlayerMod implements ClientModInitializer {
                     packetRateBypass.scan();
                     chunkRemaskBypass.scan();
                     serverResponseBypass.scan();
-                    netherRoofAnalyzer.scan();
+                    if (analyzerEnabled) netherRoofAnalyzer.scan();
                 }
                 lastX = px;
                 lastZ = pz;
@@ -276,7 +295,7 @@ public class PlayerMod implements ClientModInitializer {
                         packetRateBypass.scan();
                         chunkRemaskBypass.scan();
                         serverResponseBypass.scan();
-                        netherRoofAnalyzer.scan();
+                        if (analyzerEnabled) netherRoofAnalyzer.scan();
                         activityScore.recalculate();
                     }
                 }
@@ -335,6 +354,7 @@ public class PlayerMod implements ClientModInitializer {
     }
 
     public static PlayerMod getInstance() { return instance; }
+    public boolean isAnalyzerEnabled() { return analyzerEnabled; }
     public boolean isAutoLoop() { return autoLoop; }
     public int getAutoLoopRtpCount() { return autoLoopRtpCount; }
     public long getAutoLoopElapsedSecs() {
