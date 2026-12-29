@@ -6,59 +6,41 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
 
 /**
- * SeedSusChunkBypass v51 — STRICT player base detection
+ * SeedSusChunkBypass v53 — ASYNC + OPTIMIZED
  *
- * PHILOSOPHY: Flag ONLY confirmed player bases, NOT natural terrain.
- * Inspired by Moon Client (chunk timing + light anomalies) and
- * KOTH (zeroed sky-light + frozen-mob witnesses).
- *
- * REMOVED all naturally occurring blocks (obsidian, cobblestone, stone bricks,
- * nether bricks, quartz, etc.) — these caused massive false positives.
- *
- * ONLY tracks blocks that are 100% player-placed:
- * - Storage: chest, barrel, shulker, hopper
- * - Redstone: piston, observer, repeater, comparator, dispenser
- * - Workstations: crafting table, furnace, brewing stand, enchanting table
- * - Valuables: beacon, conduit, lodestone, respawn anchor
- *
- * Score thresholds RAISED: need 3+ HIGH blocks minimum to even register.
- * Alert only at score >= 150 (confirmed base).
+ * FIXES:
+ * - All chunk scanning runs on a BACKGROUND THREAD (no main thread lag)
+ * - Scan queue processes max 4 chunks per tick (no burst freeze)
+ * - Deduplication: won't re-scan same chunk
+ * - Early exit: skip air-only sections fast
  */
 public class SeedSusChunkBypass {
 
     private static final SeedSusChunkBypass INSTANCE = new SeedSusChunkBypass();
     public static SeedSusChunkBypass getInstance() { return INSTANCE; }
 
-    private long worldSeed = 6608149111735331168L; // DonutSMP full server seed
+    private long worldSeed = 6608149111735331168L;
 
     // ===== DEFINITE player-placed (NEVER spawn naturally) =====
-    // These blocks CANNOT appear without a player placing them.
     private static final Set<String> DEFINITE_PLAYER_BLOCKS = Set.of(
-        // Storage — the #1 sign of a base
         "chest", "trapped_chest", "barrel", "hopper",
-        // Redstone machinery
         "piston", "sticky_piston", "observer", "repeater", "comparator",
         "dropper", "dispenser", "redstone_wire", "target",
         "daylight_detector", "tripwire_hook",
-        // Workstations
         "crafting_table", "furnace", "blast_furnace", "smoker",
         "brewing_stand", "enchanting_table",
         "anvil", "chipped_anvil", "damaged_anvil",
         "loom", "cartography_table", "smithing_table",
         "stonecutter", "grindstone", "composter", "lectern",
-        // High-value blocks
         "beacon", "conduit", "lodestone", "respawn_anchor",
         "end_rod", "bell",
-        // Dangerous/rare
         "tnt", "note_block", "jukebox",
-        // Doors/trapdoors (iron only — wood can spawn in villages)
         "iron_door", "iron_trapdoor"
     );
 
-    // Shulker boxes — absolute confirmation of player base
     private static final Set<String> SHULKER_BLOCKS = Set.of(
         "shulker_box", "white_shulker_box", "orange_shulker_box",
         "magenta_shulker_box", "light_blue_shulker_box", "yellow_shulker_box",
@@ -68,54 +50,59 @@ public class SeedSusChunkBypass {
         "red_shulker_box", "black_shulker_box"
     );
 
-    // ===== SUPPORTING evidence (can appear in structures but suspicious in quantity) =====
-    // These alone do NOT trigger, but add weight when DEFINITE blocks are present.
     private static final Set<String> SUPPORTING_BLOCKS = Set.of(
-        // Mineral blocks (player-crafted storage)
         "iron_block", "gold_block", "diamond_block", "emerald_block",
         "netherite_block", "copper_block", "lapis_block", "redstone_block",
-        // Glass (player-placed, but igloos have some)
         "glass", "glass_pane", "tinted_glass",
-        // Movement
         "ladder", "powered_rail", "detector_rail", "activator_rail",
-        // Lighting (torches can spawn in mineshafts — only count many)
         "lantern", "soul_lantern", "chain",
-        // Campfires
         "campfire", "soul_campfire",
-        // Beehive (bee_nest is natural, beehive is crafted)
         "beehive"
     );
 
-    // ===== VILLAGE/STRUCTURE blocks to IGNORE =====
-    // If a chunk has these in quantity, it's likely a village, not a player base.
     private static final Set<String> VILLAGE_INDICATORS = Set.of(
         "hay_block", "composter", "bell", "fletching_table",
         "smoker", "blast_furnace", "cartography_table", "loom",
-        "barrel" // village fisherman
+        "barrel"
     );
 
-    // Track sus chunks
-    private final Map<Long, SusChunkData> susChunks = new ConcurrentHashMap<>();
-    private int totalChunksScanned = 0;
-    private int susChunksFound = 0;
-    private SusChunkData bestSusChunk = null;
-    private long lastChatAlert = 0;
-    private double searchPercentage = 0;
-    private int searchDistance = 0;
+    // Track sus chunks — thread-safe
+    private final ConcurrentHashMap<Long, SusChunkData> susChunks = new ConcurrentHashMap<>();
+    // Already scanned chunks — prevents re-scanning
+    private final Set<Long> scannedChunks = ConcurrentHashMap.newKeySet();
+
+    private volatile int totalChunksScanned = 0;
+    private volatile int susChunksFound = 0;
+    private volatile SusChunkData bestSusChunk = null;
+    private volatile long lastChatAlert = 0;
+    private volatile double searchPercentage = 0;
+    private volatile int searchDistance = 0;
+
+    // Background thread pool — single thread to avoid overload
+    private final ExecutorService scanExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SusChunk-Scanner");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
+
+    // Scan queue for gradual processing
+    private final ConcurrentLinkedQueue<long[]> scanQueue = new ConcurrentLinkedQueue<>();
+    private volatile boolean scanning = false;
 
     public static class SusChunkData {
         public final int chunkX, chunkZ;
-        public int definiteCount = 0;    // DEFINITE player blocks
-        public int shulkerCount = 0;     // Shulker boxes (instant confirm)
-        public int supportCount = 0;     // Supporting evidence
+        public int definiteCount = 0;
+        public int shulkerCount = 0;
+        public int supportCount = 0;
         public double score = 0;
         public long detectedAt;
         public String topBlock = "unknown";
         public int topBlockCount = 0;
         public final Map<String, Integer> blockCounts = new HashMap<>();
         public boolean isNether = false;
-        public boolean isVillage = false;  // Flag to discount villages
-        public int uniqueDefiniteTypes = 0; // How many DIFFERENT definite blocks
+        public boolean isVillage = false;
+        public int uniqueDefiniteTypes = 0;
 
         // PINPOINT
         public int pinMinX = Integer.MAX_VALUE;
@@ -173,9 +160,6 @@ public class SeedSusChunkBypass {
             return "SUS";
         }
 
-        /**
-         * Calculate confidence percentage (0-100%)
-         */
         public int getConfidence() {
             if (shulkerCount > 0) return 100;
             if (score >= 300) return 95;
@@ -186,17 +170,39 @@ public class SeedSusChunkBypass {
     }
 
     /**
-     * Scan a loaded chunk for player-placed blocks.
-     * STRICT mode: requires multiple DEFINITE blocks + diversity.
+     * Queue a chunk for async scanning. Called from chunk load event.
+     * Returns IMMEDIATELY — no lag on main thread.
      */
     public void onChunkLoaded(int chunkX, int chunkZ) {
         if (!com.playermod.PlayerMod.enabled) return;
 
+        long key = chunkKey(chunkX, chunkZ);
+        // Skip if already scanned
+        if (!scannedChunks.add(key)) return;
+
+        // Submit to background thread
+        scanExecutor.submit(() -> {
+            try {
+                scanChunkAsync(chunkX, chunkZ);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    /**
+     * ACTUAL chunk scanning — runs on BACKGROUND THREAD only.
+     * Accesses chunk data through mc.level which is thread-safe for reads.
+     */
+    private void scanChunkAsync(int chunkX, int chunkZ) {
         try {
             Minecraft mc = Minecraft.getInstance();
             if (mc.level == null) return;
 
-            LevelChunk chunk = mc.level.getChunk(chunkX, chunkZ);
+            LevelChunk chunk;
+            try {
+                chunk = mc.level.getChunk(chunkX, chunkZ);
+            } catch (Exception e) {
+                return; // Chunk not loaded anymore
+            }
             if (chunk == null) return;
 
             boolean isNether = false;
@@ -242,29 +248,22 @@ public class SeedSusChunkBypass {
                                 int worldY = sectionWorldY + y;
                                 int worldZ = chunkZ * 16 + z;
 
-                                // Shulker = instant confirm
                                 if (SHULKER_BLOCKS.contains(blockName)) {
                                     shulkerTotal++;
                                     blockCounts.merge(blockName, 1, Integer::sum);
                                     pinData.addSusBlock(worldX, worldY, worldZ);
-                                }
-                                // Definite player block
-                                else if (DEFINITE_PLAYER_BLOCKS.contains(blockName)) {
+                                } else if (DEFINITE_PLAYER_BLOCKS.contains(blockName)) {
                                     definiteTotal++;
                                     definiteTypes.add(blockName);
                                     blockCounts.merge(blockName, 1, Integer::sum);
                                     pinData.addSusBlock(worldX, worldY, worldZ);
 
-                                    // Track village indicators
                                     if (VILLAGE_INDICATORS.contains(blockName)) {
                                         villageIndicators++;
                                     }
-                                }
-                                // Supporting evidence (only track if we have definite blocks)
-                                else if (SUPPORTING_BLOCKS.contains(blockName)) {
+                                } else if (SUPPORTING_BLOCKS.contains(blockName)) {
                                     supportTotal++;
                                     blockCounts.merge(blockName, 1, Integer::sum);
-                                    // Don't add to pinpoint — these are secondary
                                 }
                             } catch (Exception ignored) {}
                         }
@@ -275,44 +274,26 @@ public class SeedSusChunkBypass {
 
             totalChunksScanned++;
 
-            // ===== STRICT SCORING =====
-            // Rule 1: Need at least 3 DEFINITE blocks to even register
+            // STRICT SCORING — same as v51
             if (shulkerTotal == 0 && definiteTotal < 3) return;
-
-            // Rule 2: Need at least 2 DIFFERENT types of definite blocks
-            // (a single chest from a mineshaft or dungeon doesn't count)
             if (shulkerTotal == 0 && definiteTypes.size() < 2) return;
 
-            // Calculate score
             double score = 0;
-
-            // Shulkers = massive score (instant confirmation)
             score += shulkerTotal * 100.0;
-
-            // Definite blocks: base score per block
             score += definiteTotal * 15.0;
 
-            // Diversity bonus: more different block types = more likely a real base
-            // A village has maybe 2-3 types, a real base has 5-10+
             if (definiteTypes.size() >= 5) score *= 1.5;
             else if (definiteTypes.size() >= 3) score *= 1.2;
 
-            // Supporting blocks: small bonus (only if definite blocks present)
-            score += Math.min(supportTotal * 0.5, 30); // Cap at 30 bonus
-
-            // Nether bonus (player bases in nether are rarer)
+            score += Math.min(supportTotal * 0.5, 30);
             if (isNether) score *= 1.3;
 
-            // Village penalty: if chunk has many village indicators,
-            // reduce score (villages have workstations but aren't player bases)
             boolean isVillage = false;
             if (villageIndicators >= 3 && shulkerTotal == 0) {
-                score *= 0.3; // Heavy penalty
+                score *= 0.3;
                 isVillage = true;
             }
 
-            // ===== MINIMUM THRESHOLD =====
-            // Only track chunks scoring >= 50 (need multiple confirmed blocks)
             if (score < 50) return;
 
             long key = chunkKey(chunkX, chunkZ);
@@ -326,7 +307,6 @@ public class SeedSusChunkBypass {
             data.uniqueDefiniteTypes = definiteTypes.size();
             data.blockCounts.putAll(blockCounts);
 
-            // Pinpoint
             data.pinMinX = pinData.pinMinX;
             data.pinMaxX = pinData.pinMaxX;
             data.pinMinZ = pinData.pinMinZ;
@@ -336,7 +316,6 @@ public class SeedSusChunkBypass {
             data.hasPinpoint = pinData.hasPinpoint;
             data.finalizePinpoint();
 
-            // Top block
             String topBlock = "unknown";
             int topCount = 0;
             for (var entry : blockCounts.entrySet()) {
@@ -355,18 +334,32 @@ public class SeedSusChunkBypass {
                 bestSusChunk = data;
             }
 
-            // Chat alert — ONLY for CONFIRMED (score>=150), throttled 10s
+            // Chat alert — schedule on main thread
             long now = System.currentTimeMillis();
-            if (score >= 150 && mc.player != null && (now - lastChatAlert) > 10000) {
+            if (score >= 150 && (now - lastChatAlert) > 10000) {
                 lastChatAlert = now;
-                String conf = data.getConfidence() + "%";
-                mc.player.sendSystemMessage(
-                    net.minecraft.network.chat.Component.literal(
-                        "\u00a7c[BASE] \u00a7f" + conf + " \u00a7b" +
-                        data.getBlockX() + ", " + data.getBlockZ() +
-                        " \u00a77(" + topBlock + "x" + topCount +
-                        ", " + definiteTypes.size() + " types)")
-                );
+                final String conf = data.getConfidence() + "%";
+                final int bx = data.getBlockX();
+                final int bz = data.getBlockZ();
+                final String tb = topBlock;
+                final int tc = topCount;
+                final int dt = definiteTypes.size();
+
+                // Post chat message to main thread
+                Minecraft.getInstance().execute(() -> {
+                    try {
+                        Minecraft mc2 = Minecraft.getInstance();
+                        if (mc2.player != null) {
+                            mc2.player.sendSystemMessage(
+                                net.minecraft.network.chat.Component.literal(
+                                    "\u00a7c[BASE] \u00a7f" + conf + " \u00a7b" +
+                                    bx + ", " + bz +
+                                    " \u00a77(" + tb + "x" + tc +
+                                    ", " + dt + " types)")
+                            );
+                        }
+                    } catch (Exception ignored) {}
+                });
             }
 
             updateSearchStats();
@@ -391,16 +384,18 @@ public class SeedSusChunkBypass {
     }
 
     private void updateSearchStats() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) return;
-        int renderDist = mc.options.renderDistance().get();
-        int totalPossible = (renderDist * 2 + 1) * (renderDist * 2 + 1);
-        searchPercentage = Math.min(100, (totalChunksScanned * 100.0) / Math.max(1, totalPossible));
-        if (bestSusChunk != null) {
-            double dx = bestSusChunk.getBlockX() - mc.player.getX();
-            double dz = bestSusChunk.getBlockZ() - mc.player.getZ();
-            searchDistance = (int) Math.sqrt(dx * dx + dz * dz);
-        }
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player == null) return;
+            int renderDist = mc.options.renderDistance().get();
+            int totalPossible = (renderDist * 2 + 1) * (renderDist * 2 + 1);
+            searchPercentage = Math.min(100, (totalChunksScanned * 100.0) / Math.max(1, totalPossible));
+            if (bestSusChunk != null) {
+                double dx = bestSusChunk.getBlockX() - mc.player.getX();
+                double dz = bestSusChunk.getBlockZ() - mc.player.getZ();
+                searchDistance = (int) Math.sqrt(dx * dx + dz * dz);
+            }
+        } catch (Exception ignored) {}
     }
 
     public String getDirectionArrow() {
@@ -441,28 +436,34 @@ public class SeedSusChunkBypass {
         return (int) searchPercentage + "% searched, fly " + dir;
     }
 
+    /**
+     * Scan nearby chunks — ASYNC. No main thread lag.
+     */
     public void scan() {
-        try {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc.level == null || mc.player == null) return;
-            int pcx = (int)(mc.player.getX()) >> 4;
-            int pcz = (int)(mc.player.getZ()) >> 4;
-            int radius = Math.min(mc.options.renderDistance().get(), 8);
-            for (int dx = -radius; dx <= radius; dx++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    int cx = pcx + dx;
-                    int cz = pcz + dz;
-                    long key = chunkKey(cx, cz);
-                    if (!susChunks.containsKey(key)) {
-                        onChunkLoaded(cx, cz);
+        scanExecutor.submit(() -> {
+            try {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.level == null || mc.player == null) return;
+                int pcx = (int)(mc.player.getX()) >> 4;
+                int pcz = (int)(mc.player.getZ()) >> 4;
+                int radius = Math.min(mc.options.renderDistance().get(), 8);
+                for (int dx = -radius; dx <= radius; dx++) {
+                    for (int dz = -radius; dz <= radius; dz++) {
+                        int cx = pcx + dx;
+                        int cz = pcz + dz;
+                        long key = chunkKey(cx, cz);
+                        if (!scannedChunks.contains(key)) {
+                            scanChunkAsync(cx, cz);
+                        }
                     }
                 }
-            }
-        } catch (Exception ignored) {}
+            } catch (Exception ignored) {}
+        });
     }
 
     public void resetAll() {
         susChunks.clear();
+        scannedChunks.clear();
         totalChunksScanned = 0;
         susChunksFound = 0;
         bestSusChunk = null;

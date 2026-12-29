@@ -49,7 +49,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v41.0 — Full Bypass Suite + W1/W4 Exploits
+ * PlayerMod v53.0 — Full Bypass Suite (ASYNC + OPTIMIZED)
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
@@ -244,7 +244,7 @@ public class PlayerMod implements ClientModInitializer {
                 double px = client.player.getX();
                 double pz = client.player.getZ();
 
-                // Feed position to bypasses every tick
+                // Feed position to bypasses every tick (lightweight)
                 stationaryChunkBypass.updatePlayerPos(px, pz);
                 packetRateBypass.updatePlayerPos(px, pz);
                 chunkRemaskBypass.updatePlayerPos(px, pz);
@@ -254,32 +254,13 @@ public class PlayerMod implements ClientModInitializer {
                 double moved = Math.sqrt((px - lastX) * (px - lastX) + (pz - lastZ) * (pz - lastZ));
 
                 if (moved > 128) {
+                    // RTP detected — set pending, DON'T scan immediately
+                    // Wait for chunks to load first (60 ticks = 3 seconds)
                     rtpPending = true;
                     scanDelay = 60;
-                    amethystBypass.scan();
-                    heightmapBypass.scan();
-                    sunflowerBypass.scan();
-                    sheepBypass.scan();
-                    leavesBypass.scan();
-                    activityFinder.scan();
-                    portalFinder.scan();
-                    entropyBypass.scan();
-                    entityDensityBypass.scan();
-                    mobIdBypass.scan();
-                    particleBypass.scan();
-                    timingBypass.scan();
-                    soundBypass.scan();
-                    keepAliveBypass.scan();
-                    blockUpdateBypass.scan();
-                    gameTickBypass.scan();
-                    entityIdGapBypass.scan();
-                    stationaryChunkBypass.scan();
-                    tablistBypass.scan();
-                    packetRateBypass.scan();
-                    chunkRemaskBypass.scan();
-                    serverResponseBypass.scan();
-                    if (analyzerEnabled) netherRoofAnalyzer.scan();
-                    seedSusChunk.scan();
+                    // SeedSusChunk scans automatically via chunk load events (async)
+                    // No need to call scan() here — it runs on background thread
+                    seedSusChunk.resetAll(); // Clear old area data
                 }
                 lastX = px;
                 lastZ = pz;
@@ -288,32 +269,9 @@ public class PlayerMod implements ClientModInitializer {
                     scanDelay--;
                     if (scanDelay <= 0) {
                         rtpPending = false;
-                        tallGrassBypass.scan();
-                        amethystBypass.scan();
-                        heightmapBypass.scan();
-                        sunflowerBypass.scan();
-                        sheepBypass.scan();
-                        leavesBypass.scan();
-                        activityFinder.scan();
-                        portalFinder.scan();
-                        chunkSizeBypass.scan();
-                        entropyBypass.scan();
-                        entityDensityBypass.scan();
-                        mobIdBypass.scan();
-                        particleBypass.scan();
-                        timingBypass.scan();
-                        soundBypass.scan();
-                        keepAliveBypass.scan();
-                        blockUpdateBypass.scan();
-                        gameTickBypass.scan();
-                        entityIdGapBypass.scan();
-                        stationaryChunkBypass.scan();
-                        tablistBypass.scan();
-                        packetRateBypass.scan();
-                        chunkRemaskBypass.scan();
-                        serverResponseBypass.scan();
-                        if (analyzerEnabled) netherRoofAnalyzer.scan();
-                        seedSusChunk.scan();
+                        // Scan ONCE after chunks are loaded, not twice
+                        // SeedSusChunk already scanned via chunk load events
+                        seedSusChunk.scan(); // Catch any missed chunks (async)
                         activityScore.recalculate();
                     }
                 }

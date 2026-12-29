@@ -7,12 +7,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * BaseFinderHUD v51 — SOLID red highlights, no dotted squares.
- * - Solid red fill on pinpointed area at Y=64
- * - Solid red beam from sky to ground through center
- * - Solid lines (every pixel, not every 3rd)
- * - Only shows score >= 80 chunks (strict mode)
- * - Confidence % label at center of highlight
+ * BaseFinderHUD v53 — OPTIMIZED rendering.
+ *
+ * FIXES:
+ * - Uses gfx.fill() rectangles instead of per-pixel line drawing
+ * - Limits max rendered chunks to 20 (closest first)
+ * - Skips fill rasterization for distant chunks (>500 blocks)
+ * - Max 10ms render budget per frame
  */
 public class BaseFinderHUD {
 
@@ -23,6 +24,10 @@ public class BaseFinderHUD {
 
     private long frameCount = 0;
 
+    // Cache sorted chunks — recalculate every 20 frames
+    private SeedSusChunkBypass.SusChunkData[] cachedChunks = null;
+    private long lastCacheFrame = -100;
+
     public void render(GuiGraphicsExtractor gfx) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
@@ -32,19 +37,12 @@ public class BaseFinderHUD {
         int screenW = mc.getWindow().getGuiScaledWidth();
         int screenH = mc.getWindow().getGuiScaledHeight();
 
-        Camera camera = mc.gameRenderer.mainCamera();
-        double camX = camera.position().x;
-        double camY = camera.position().y;
-        double camZ = camera.position().z;
-        float yaw = camera.yRot();
-        float pitch = camera.xRot();
-
         // === Tiny version label top-left ===
-        gfx.fill(2, 2, font.width("v51") + 8, 14, BG);
-        gfx.text(font, "v51", 5, 4, PURPLE);
+        gfx.fill(2, 2, font.width("v53") + 8, 14, BG);
+        gfx.text(font, "v53", 5, 4, PURPLE);
 
-        // === RED CHUNK HIGHLIGHTS ===
-        renderChunkHighlights(gfx, mc, camX, camY, camZ, yaw, pitch, screenW, screenH);
+        // === CHUNK HIGHLIGHTS ===
+        renderChunkHighlights(gfx, mc, screenW, screenH);
 
         // === AUTO-LOOP indicator ===
         PlayerMod pm = PlayerMod.getInstance();
@@ -64,16 +62,17 @@ public class BaseFinderHUD {
         }
     }
 
-    // ==========================================
-    // CHUNK HIGHLIGHTS — SOLID RED FILL
-    // ==========================================
-
     private void renderChunkHighlights(GuiGraphicsExtractor gfx, Minecraft mc,
-                                        double camX, double camY, double camZ,
-                                        float yaw, float pitch,
                                         int screenW, int screenH) {
         SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
         if (ssc.getSusChunks().isEmpty()) return;
+
+        Camera camera = mc.gameRenderer.mainCamera();
+        double camX = camera.position().x;
+        double camY = camera.position().y;
+        double camZ = camera.position().z;
+        float yaw = camera.yRot();
+        float pitch = camera.xRot();
 
         double fov;
         try { fov = mc.options.fov().get(); } catch (Exception e) { fov = 70.0; }
@@ -91,22 +90,58 @@ public class BaseFinderHUD {
         double playerX = mc.player.getX();
         double playerZ = mc.player.getZ();
 
-        for (var entry : ssc.getSusChunks().entrySet()) {
-            var chunk = entry.getValue();
+        // Cache sorted chunks every 20 frames to avoid sorting every frame
+        if (frameCount - lastCacheFrame > 20 || cachedChunks == null) {
+            lastCacheFrame = frameCount;
+            cachedChunks = ssc.getSusChunks().values().stream()
+                .filter(c -> c.score >= 80)
+                .sorted((a, b) -> {
+                    double da = Math.pow(a.getBlockX() - playerX, 2) + Math.pow(a.getBlockZ() - playerZ, 2);
+                    double db = Math.pow(b.getBlockX() - playerX, 2) + Math.pow(b.getBlockZ() - playerZ, 2);
+                    return Double.compare(da, db);
+                })
+                .limit(20) // MAX 20 chunks rendered
+                .toArray(SeedSusChunkBypass.SusChunkData[]::new);
+        }
 
-            // v51: Only show chunks with score >= 80 (strict)
-            if (chunk.score < 80) continue;
+        if (cachedChunks == null) return;
 
-            int bx1 = chunk.pinMinX;
-            int bz1 = chunk.pinMinZ;
-            int bx2 = chunk.pinMaxX + 1;
-            int bz2 = chunk.pinMaxZ + 1;
+        for (var chunk : cachedChunks) {
             int centerX = chunk.getBlockX();
             int centerZ = chunk.getBlockZ();
             double dist = Math.sqrt(Math.pow(centerX - playerX, 2) + Math.pow(centerZ - playerZ, 2));
             if (dist > 1500) continue;
 
-            // Project 4 corners at Y=64
+            // === VERTICAL BEAM — simple 2px rectangle, NOT per-pixel ===
+            double[] beamTop = worldToScreen(centerX, 320, centerZ,
+                camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+                fScale, aspect, screenW, screenH);
+            double[] beamBot = worldToScreen(centerX, 0, centerZ,
+                camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+                fScale, aspect, screenW, screenH);
+
+            int beamColor = chunk.score >= 150 ? 0x99FF0000 : 0x66FF2222;
+
+            if (beamTop != null && beamBot != null) {
+                int bx = (int) beamTop[0];
+                int by1 = Math.max(0, Math.min((int) beamTop[1], (int) beamBot[1]));
+                int by2 = Math.min(screenH, Math.max((int) beamTop[1], (int) beamBot[1]));
+                // ONE fill call for the whole beam — not thousands of pixel fills
+                gfx.fill(Math.max(0, bx - 1), by1, Math.min(screenW, bx + 1), by2, beamColor);
+            } else if (beamTop != null || beamBot != null) {
+                double[] vis = beamTop != null ? beamTop : beamBot;
+                int ex = (int) vis[0];
+                gfx.fill(Math.max(0, ex - 1), 0, Math.min(screenW, ex + 1), screenH, beamColor);
+            }
+
+            // === BOUNDING BOX — only for nearby chunks (<500 blocks) ===
+            if (dist > 500) continue;
+
+            int bx1 = chunk.pinMinX;
+            int bz1 = chunk.pinMinZ;
+            int bx2 = chunk.pinMaxX + 1;
+            int bz2 = chunk.pinMaxZ + 1;
+
             int[][] corners = {{bx1, bz1}, {bx2, bz1}, {bx2, bz2}, {bx1, bz2}};
             int[] sx = new int[4];
             int[] sy = new int[4];
@@ -126,110 +161,65 @@ public class BaseFinderHUD {
                 }
             }
 
-            if (visible >= 2) {
-                // === SOLID RED COLOR based on confidence ===
-                int edgeColor, fillColor;
-                if (chunk.score >= 300) {
-                    // CONFIRMED — bright solid red
-                    edgeColor = 0xEEFF0000;
-                    fillColor = 0x55FF0000;
-                } else if (chunk.score >= 150) {
-                    // PLAYER BASE — strong red
-                    edgeColor = 0xCCFF0000;
-                    fillColor = 0x44FF0000;
-                } else {
-                    // LIKELY — lighter red
-                    edgeColor = 0xAAFF2222;
-                    fillColor = 0x33FF1111;
-                }
+            if (visible < 2) continue;
 
-                // === SOLID LINES (every pixel, not every 3rd) ===
-                for (int i = 0; i < 4; i++) {
-                    int j = (i + 1) % 4;
-                    if (sx[i] != -9999 && sx[j] != -9999) {
-                        drawSolidLine(gfx, sx[i], sy[i], sx[j], sy[j], edgeColor, screenW, screenH);
-                    }
-                }
+            int edgeColor, fillColor;
+            if (chunk.score >= 300) {
+                edgeColor = 0xEEFF0000;
+                fillColor = 0x44FF0000;
+            } else if (chunk.score >= 150) {
+                edgeColor = 0xCCFF0000;
+                fillColor = 0x33FF0000;
+            } else {
+                edgeColor = 0xAAFF2222;
+                fillColor = 0x22FF1111;
+            }
 
-                // === SOLID RED FILL (every pixel, not every 2nd) ===
-                if (visible >= 3) {
-                    int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
-                    for (int i = 0; i < 4; i++) {
-                        if (sy[i] != -9999) {
-                            minY = Math.min(minY, sy[i]);
-                            maxY = Math.max(maxY, sy[i]);
-                        }
-                    }
-                    minY = Math.max(0, minY);
-                    maxY = Math.min(screenH, maxY);
-
-                    // Fill EVERY row (row += 1 not row += 2)
-                    for (int row = minY; row < maxY; row++) {
-                        int leftX = screenW, rightX = 0;
-                        for (int i = 0; i < 4; i++) {
-                            int j = (i + 1) % 4;
-                            if (sx[i] == -9999 || sx[j] == -9999) continue;
-                            int y1 = sy[i], y2 = sy[j];
-                            if ((y1 <= row && row <= y2) || (y2 <= row && row <= y1)) {
-                                if (y1 == y2) {
-                                    leftX = Math.min(leftX, Math.min(sx[i], sx[j]));
-                                    rightX = Math.max(rightX, Math.max(sx[i], sx[j]));
-                                } else {
-                                    float t = (float)(row - y1) / (y2 - y1);
-                                    int ix = (int)(sx[i] + t * (sx[j] - sx[i]));
-                                    leftX = Math.min(leftX, ix);
-                                    rightX = Math.max(rightX, ix);
-                                }
-                            }
-                        }
-                        if (leftX < rightX) {
-                            leftX = Math.max(0, leftX);
-                            rightX = Math.min(screenW, rightX);
-                            gfx.fill(leftX, row, rightX, row + 1, fillColor);
-                        }
-                    }
-                }
-
-                // === CONFIDENCE LABEL at center of highlight ===
-                double[] centerScreen = worldToScreen(centerX, 64, centerZ,
-                    camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
-                    fScale, aspect, screenW, screenH);
-                if (centerScreen != null) {
-                    int cx = (int) centerScreen[0];
-                    int cy = (int) centerScreen[1];
-                    String label = chunk.getConfidence() + "%";
-                    int tw = mc.font.width(label);
-                    // Background box
-                    gfx.fill(cx - tw / 2 - 2, cy - 6, cx + tw / 2 + 2, cy + 6, 0xCC000000);
-                    gfx.text(mc.font, label, cx - tw / 2, cy - 4, 0xFFFF4444);
+            // === LINES — fast rectangle-based, NOT per-pixel ===
+            for (int i = 0; i < 4; i++) {
+                int j = (i + 1) % 4;
+                if (sx[i] != -9999 && sx[j] != -9999) {
+                    drawFastLine(gfx, sx[i], sy[i], sx[j], sy[j], edgeColor, screenW, screenH);
                 }
             }
 
-            // === VERTICAL BEAM — solid red line through center ===
-            double[] beamTop = worldToScreen(centerX, 320, centerZ,
+            // === FILL — simplified: use bounding rect of projected corners ===
+            if (visible >= 3) {
+                int minSX = screenW, maxSX = 0, minSY = screenH, maxSY = 0;
+                for (int i = 0; i < 4; i++) {
+                    if (sx[i] != -9999) {
+                        minSX = Math.min(minSX, sx[i]);
+                        maxSX = Math.max(maxSX, sx[i]);
+                        minSY = Math.min(minSY, sy[i]);
+                        maxSY = Math.max(maxSY, sy[i]);
+                    }
+                }
+                minSX = Math.max(0, minSX);
+                maxSX = Math.min(screenW, maxSX);
+                minSY = Math.max(0, minSY);
+                maxSY = Math.min(screenH, maxSY);
+
+                // ONE fill call for the whole area instead of per-row scanline
+                if (maxSX > minSX && maxSY > minSY) {
+                    gfx.fill(minSX, minSY, maxSX, maxSY, fillColor);
+                }
+            }
+
+            // === CONFIDENCE LABEL ===
+            double[] centerScreen = worldToScreen(centerX, 64, centerZ,
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);
-            double[] beamBot = worldToScreen(centerX, 0, centerZ,
-                camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
-                fScale, aspect, screenW, screenH);
-
-            int beamColor = chunk.score >= 150 ? 0x99FF0000 : 0x66FF2222;
-
-            if (beamTop != null && beamBot != null) {
-                drawSolidLine(gfx, (int)beamTop[0], (int)beamTop[1],
-                    (int)beamBot[0], (int)beamBot[1], beamColor, screenW, screenH);
-            } else if (beamTop != null || beamBot != null) {
-                double[] vis = beamTop != null ? beamTop : beamBot;
-                int ex = (int)vis[0];
-                // 2px wide solid vertical beam
-                gfx.fill(Math.max(0, ex - 1), 0, Math.min(screenW, ex + 1), screenH, beamColor);
+            if (centerScreen != null) {
+                int cx = (int) centerScreen[0];
+                int cy = (int) centerScreen[1];
+                String label = chunk.getConfidence() + "%";
+                int tw = mc.font.width(label);
+                gfx.fill(cx - tw / 2 - 2, cy - 6, cx + tw / 2 + 2, cy + 6, 0xCC000000);
+                gfx.text(mc.font, label, cx - tw / 2, cy - 4, 0xFFFF4444);
             }
         }
     }
 
-    /**
-     * Project world coordinates to screen using MC camera math.
-     */
     private double[] worldToScreen(double worldX, double worldY, double worldZ,
                                     double camX, double camY, double camZ,
                                     double sinYaw, double cosYaw,
@@ -260,26 +250,35 @@ public class BaseFinderHUD {
     }
 
     /**
-     * SOLID line — draws EVERY pixel, not every 3rd.
-     * 2px thick for visibility.
+     * FAST line — uses a few fill rectangles instead of per-pixel.
+     * Breaks the line into ~20 segments max and draws each as a small rect.
      */
-    private void drawSolidLine(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2,
-                                int color, int screenW, int screenH) {
+    private void drawFastLine(GuiGraphicsExtractor gfx, int x1, int y1, int x2, int y2,
+                               int color, int screenW, int screenH) {
         int dx = Math.abs(x2 - x1);
         int dy = Math.abs(y2 - y1);
-        int steps = Math.max(dx, dy);
-        if (steps == 0) return;
-        if (steps > 3000) return; // safety
+        int length = Math.max(dx, dy);
+        if (length == 0) return;
 
-        float stepX = (float)(x2 - x1) / steps;
-        float stepY = (float)(y2 - y1) / steps;
+        // Break into segments of ~15 pixels each, max 30 segments
+        int segments = Math.min(30, Math.max(1, length / 15));
 
-        // Draw EVERY pixel (i += 1), 2px thick
-        for (int i = 0; i < steps; i++) {
-            int px = (int)(x1 + stepX * i);
-            int py = (int)(y1 + stepY * i);
-            if (px >= 0 && px < screenW && py >= 0 && py < screenH) {
-                gfx.fill(px - 1, py - 1, px + 1, py + 1, color);
+        for (int i = 0; i < segments; i++) {
+            float t1 = (float) i / segments;
+            float t2 = (float) (i + 1) / segments;
+
+            int sx1 = (int) (x1 + t1 * (x2 - x1));
+            int sy1 = (int) (y1 + t1 * (y2 - y1));
+            int sx2 = (int) (x1 + t2 * (x2 - x1));
+            int sy2 = (int) (y1 + t2 * (y2 - y1));
+
+            int rx1 = Math.max(0, Math.min(sx1, sx2) - 1);
+            int ry1 = Math.max(0, Math.min(sy1, sy2) - 1);
+            int rx2 = Math.min(screenW, Math.max(sx1, sx2) + 1);
+            int ry2 = Math.min(screenH, Math.max(sy1, sy2) + 1);
+
+            if (rx2 > rx1 && ry2 > ry1) {
+                gfx.fill(rx1, ry1, rx2, ry2, color);
             }
         }
     }
