@@ -164,7 +164,7 @@ public class PlayerMod implements ClientModInitializer {
                 presenceFinder.setActive(enabled);
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerBypass v54.1] " + (enabled ? "\u00a7aON \u00a7b(Presence + LootDrop)" : "\u00a7cOFF"))
+                        Component.literal("\u00a7d[PlayerBypass v54.2] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
                     );
                 }
             }

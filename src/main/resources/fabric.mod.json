@@ -1,7 +1,7 @@
 {
     "schemaVersion": 1,
     "id": "playermod",
-    "version": "54.1.0",
+    "version": "54.2.0",
     "name": "PlayerMod",
     "description": "Detects hidden players underground by analyzing chunk loading patterns",
     "authors": ["You"],

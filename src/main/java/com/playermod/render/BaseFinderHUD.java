@@ -63,7 +63,7 @@ public class BaseFinderHUD {
         PresenceFinder pf = PresenceFinder.getInstance();
         int zoneCount = pf.getActiveZoneCount();
         int signalCount = pf.getTotalSignalCount();
-        String header = "v54 | " + signalCount + " signals | " + zoneCount + " zones";
+        String header = "v54.2 | " + signalCount + "sig | " + zoneCount + "z";
         int hw = font.width(header);
         gfx.fill(2, 2, hw + 8, 14, BG);
         gfx.text(font, header, 5, 4, zoneCount > 0 ? CYAN : PURPLE);
@@ -96,15 +96,12 @@ public class BaseFinderHUD {
         if (frameCount - lastCacheFrame > 20 || cachedZones == null) {
             lastCacheFrame = frameCount;
 
-            // Cache presence zones (max 10, closest first)
+            // Cache presence zones — max 5, confidence >= 45%, sorted by confidence (highest first)
             var zones = pf.getRankedZones();
             cachedZones = zones.stream()
-                .sorted((a, b) -> {
-                    double da = Math.pow(a.centerX - playerX, 2) + Math.pow(a.centerZ - playerZ, 2);
-                    double db = Math.pow(b.centerX - playerX, 2) + Math.pow(b.centerZ - playerZ, 2);
-                    return Double.compare(da, db);
-                })
-                .limit(10)
+                .filter(z -> z.getConfidence() >= 45)
+                .sorted((a, b) -> Integer.compare(b.getConfidence(), a.getConfidence()))
+                .limit(5)
                 .toArray(PresenceFinder.PresenceZone[]::new);
 
             // Cache sus chunks (max 10, secondary)
@@ -116,7 +113,7 @@ public class BaseFinderHUD {
                     double db = Math.pow(b.getBlockX() - playerX, 2) + Math.pow(b.getBlockZ() - playerZ, 2);
                     return Double.compare(da, db);
                 })
-                .limit(10)
+                .limit(5)
                 .toArray(SeedSusChunkBypass.SusChunkData[]::new);
 
             // Cache loot drop waypoints (max 5)
@@ -132,11 +129,18 @@ public class BaseFinderHUD {
         }
 
         // === 1. PRESENCE ZONES (PRIMARY — cyan beams + labels) ===
+        // Track used label Y positions to avoid overlap
+        int[] usedLabelYs = new int[5];
+        int usedCount = 0;
         if (cachedZones != null) {
             for (var zone : cachedZones) {
-                renderPresenceZone(gfx, mc, zone, camX, camY, camZ,
+                int[] result = renderPresenceZone(gfx, mc, zone, camX, camY, camZ,
                     sinYaw, cosYaw, sinPitch, cosPitch, fScale, aspect,
-                    screenW, screenH, playerX, playerZ);
+                    screenW, screenH, playerX, playerZ, usedLabelYs, usedCount);
+                if (result != null && usedCount < usedLabelYs.length) {
+                    usedLabelYs[usedCount] = result[0];
+                    usedCount++;
+                }
             }
         }
 
@@ -186,16 +190,20 @@ public class BaseFinderHUD {
     // PRESENCE ZONE RENDERING
     // ==========================================
 
-    private void renderPresenceZone(GuiGraphicsExtractor gfx, Minecraft mc,
+    /**
+     * Render a presence zone. Returns label Y position if drawn, null if not.
+     */
+    private int[] renderPresenceZone(GuiGraphicsExtractor gfx, Minecraft mc,
                                      PresenceFinder.PresenceZone zone,
                                      double camX, double camY, double camZ,
                                      double sinYaw, double cosYaw,
                                      double sinPitch, double cosPitch,
                                      double fScale, double aspect,
                                      int screenW, int screenH,
-                                     double playerX, double playerZ) {
+                                     double playerX, double playerZ,
+                                     int[] usedLabelYs, int usedCount) {
         double dist = zone.getDistanceTo(playerX, playerZ);
-        if (dist > 2000) return;
+        if (dist > 2000) return null;
 
         double worldX = zone.bestX != 0 ? zone.bestX : zone.centerX;
         double worldZ = zone.bestZ != 0 ? zone.bestZ : zone.centerZ;
@@ -206,11 +214,11 @@ public class BaseFinderHUD {
         if (zone.getConfidence() >= 80) {
             beamColor = 0xCC00FFFF;  // Bright cyan
             labelColor = CYAN;
-        } else if (zone.getConfidence() >= 50) {
-            beamColor = 0x9900CCCC;  // Medium cyan
+        } else if (zone.getConfidence() >= 60) {
+            beamColor = 0x8800CCCC;  // Medium cyan
             labelColor = CYAN_DIM;
         } else {
-            beamColor = 0x66009999;  // Dim cyan
+            beamColor = 0x44009999;  // Very dim cyan
             labelColor = CYAN_DIM;
         }
 
@@ -221,29 +229,30 @@ public class BaseFinderHUD {
             beamColor = (alpha << 24) | (beamColor & 0x00FFFFFF);
         }
 
-        // === VERTICAL BEAM ===
-        double[] beamTop = worldToScreen(worldX, 320, worldZ,
-            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
-            fScale, aspect, screenW, screenH);
-        double[] beamBot = worldToScreen(worldX, -64, worldZ,
-            camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
-            fScale, aspect, screenW, screenH);
+        // === VERTICAL BEAM — only for 50%+ confidence ===
+        if (zone.getConfidence() >= 50) {
+            double[] beamTop = worldToScreen(worldX, 320, worldZ,
+                camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+                fScale, aspect, screenW, screenH);
+            double[] beamBot = worldToScreen(worldX, -64, worldZ,
+                camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
+                fScale, aspect, screenW, screenH);
 
-        if (beamTop != null && beamBot != null) {
-            int bx = (int) beamTop[0];
-            int by1 = Math.max(0, Math.min((int) beamTop[1], (int) beamBot[1]));
-            int by2 = Math.min(screenH, Math.max((int) beamTop[1], (int) beamBot[1]));
-            // Wider beam for higher confidence (2-4px)
-            int halfW = zone.getConfidence() >= 70 ? 2 : 1;
-            gfx.fill(Math.max(0, bx - halfW), by1, Math.min(screenW, bx + halfW), by2, beamColor);
-        } else if (beamTop != null || beamBot != null) {
-            double[] vis = beamTop != null ? beamTop : beamBot;
-            int ex = (int) vis[0];
-            int halfW = zone.getConfidence() >= 70 ? 2 : 1;
-            gfx.fill(Math.max(0, ex - halfW), 0, Math.min(screenW, ex + halfW), screenH, beamColor);
+            if (beamTop != null && beamBot != null) {
+                int bx = (int) beamTop[0];
+                int by1 = Math.max(0, Math.min((int) beamTop[1], (int) beamBot[1]));
+                int by2 = Math.min(screenH, Math.max((int) beamTop[1], (int) beamBot[1]));
+                int halfW = zone.getConfidence() >= 70 ? 2 : 1;
+                gfx.fill(Math.max(0, bx - halfW), by1, Math.min(screenW, bx + halfW), by2, beamColor);
+            } else if (beamTop != null || beamBot != null) {
+                double[] vis = beamTop != null ? beamTop : beamBot;
+                int ex = (int) vis[0];
+                int halfW = zone.getConfidence() >= 70 ? 2 : 1;
+                gfx.fill(Math.max(0, ex - halfW), 0, Math.min(screenW, ex + halfW), screenH, beamColor);
+            }
         }
 
-        // === LABEL at projected position ===
+        // === COMPACT LABEL at projected position ===
         double[] labelPos = worldToScreen(worldX, 70, worldZ,
             camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
             fScale, aspect, screenW, screenH);
@@ -251,28 +260,34 @@ public class BaseFinderHUD {
             int lx = (int) labelPos[0];
             int ly = (int) labelPos[1];
 
-            // Line 1: label + confidence
-            String line1 = zone.getLabel() + " " + zone.getConfidence() + "%";
-            // Line 2: time ago + distance
-            String line2 = zone.getTimeAgo() + " | " + (int) dist + "b";
-            // Line 3: signal types
-            String line3 = zone.signalCount + " signals";
+            // Anti-overlap: push label down if too close to existing ones
+            for (int i = 0; i < usedCount; i++) {
+                if (Math.abs(ly - usedLabelYs[i]) < 24) {
+                    ly = usedLabelYs[i] + 26;
+                }
+            }
+            // Clamp to screen
+            ly = Math.max(16, Math.min(ly, screenH - 36));
+
+            // Compact 2-line label instead of 3
+            String line1 = zone.getConfidence() + "% | " + (int) dist + "b";
+            String line2 = zone.getTimeAgo() + " | " + zone.signalCount + "sig";
 
             int w1 = mc.font.width(line1);
             int w2 = mc.font.width(line2);
-            int w3 = mc.font.width(line3);
-            int maxW = Math.max(w1, Math.max(w2, w3));
+            int maxW = Math.max(w1, w2);
 
             int boxX = lx - maxW / 2 - 3;
-            int boxY = ly - 4;
-            int boxW = maxW + 6;
+            int boxY = ly - 2;
 
-            gfx.fill(boxX, boxY, boxX + boxW, boxY + 32, BG_ALERT);
+            gfx.fill(boxX, boxY, boxX + maxW + 6, boxY + 22, BG_ALERT);
 
             gfx.text(mc.font, line1, lx - w1 / 2, ly, labelColor);
-            gfx.text(mc.font, line2, lx - w2 / 2, ly + 10, WHITE);
-            gfx.text(mc.font, line3, lx - w3 / 2, ly + 20, CYAN_DIM);
+            gfx.text(mc.font, line2, lx - w2 / 2, ly + 10, CYAN_DIM);
+
+            return new int[]{ly};
         }
+        return null;
     }
 
     // ==========================================
