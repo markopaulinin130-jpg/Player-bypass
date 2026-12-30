@@ -96,36 +96,42 @@ public class BaseFinderHUD {
         if (frameCount - lastCacheFrame > 20 || cachedZones == null) {
             lastCacheFrame = frameCount;
 
-            // Cache presence zones — max 3, confidence >= 80%, sorted by confidence (highest first)
-            var zones = pf.getRankedZones();
-            cachedZones = zones.stream()
-                .filter(z -> z.getConfidence() >= 80)
-                .sorted((a, b) -> Integer.compare(b.getConfidence(), a.getConfidence()))
-                .limit(3)
-                .toArray(PresenceFinder.PresenceZone[]::new);
+            // Cache presence zones — max 1, confidence >= 90%, highest only
+            try {
+                var zones = pf.getRankedZones();
+                cachedZones = zones.stream()
+                    .filter(z -> z.getConfidence() >= 90)
+                    .sorted((a, b) -> Integer.compare(b.getConfidence(), a.getConfidence()))
+                    .limit(1)
+                    .toArray(PresenceFinder.PresenceZone[]::new);
+            } catch (Exception e) { cachedZones = new PresenceFinder.PresenceZone[0]; }
 
-            // Cache sus chunks (max 10, secondary)
-            SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
-            cachedChunks = ssc.getSusChunks().values().stream()
-                .filter(c -> c.score >= 80)
-                .sorted((a, b) -> {
-                    double da = Math.pow(a.getBlockX() - playerX, 2) + Math.pow(a.getBlockZ() - playerZ, 2);
-                    double db = Math.pow(b.getBlockX() - playerX, 2) + Math.pow(b.getBlockZ() - playerZ, 2);
-                    return Double.compare(da, db);
-                })
-                .limit(3)
-                .toArray(SeedSusChunkBypass.SusChunkData[]::new);
+            // Cache sus chunks (max 3, secondary) — wrapped for thread safety
+            try {
+                SeedSusChunkBypass ssc = SeedSusChunkBypass.getInstance();
+                cachedChunks = ssc.getSusChunks().values().stream()
+                    .filter(c -> c.score >= 80)
+                    .sorted((a, b) -> {
+                        double da = Math.pow(a.getBlockX() - playerX, 2) + Math.pow(a.getBlockZ() - playerZ, 2);
+                        double db = Math.pow(b.getBlockX() - playerX, 2) + Math.pow(b.getBlockZ() - playerZ, 2);
+                        return Double.compare(da, db);
+                    })
+                    .limit(3)
+                    .toArray(SeedSusChunkBypass.SusChunkData[]::new);
+            } catch (Exception e) { cachedChunks = new SeedSusChunkBypass.SusChunkData[0]; }
 
-            // Cache loot drop waypoints (max 5)
-            var wps = LootDropFinder.getInstance().getActiveWaypoints();
-            cachedWaypoints = wps.stream()
-                .sorted((a, b) -> {
-                    double da = Math.pow(a.x - playerX, 2) + Math.pow(a.z - playerZ, 2);
-                    double db = Math.pow(b.x - playerX, 2) + Math.pow(b.z - playerZ, 2);
-                    return Double.compare(da, db);
-                })
-                .limit(3)
-                .toArray(LootDropFinder.DropWaypoint[]::new);
+            // Cache loot drop waypoints (max 3) — wrapped for thread safety
+            try {
+                var wps = LootDropFinder.getInstance().getActiveWaypoints();
+                cachedWaypoints = wps.stream()
+                    .sorted((a, b) -> {
+                        double da = Math.pow(a.x - playerX, 2) + Math.pow(a.z - playerZ, 2);
+                        double db = Math.pow(b.x - playerX, 2) + Math.pow(b.z - playerZ, 2);
+                        return Double.compare(da, db);
+                    })
+                    .limit(3)
+                    .toArray(LootDropFinder.DropWaypoint[]::new);
+            } catch (Exception e) { cachedWaypoints = new LootDropFinder.DropWaypoint[0]; }
         }
 
         // === 1. PRESENCE ZONES (PRIMARY — cyan beams + labels) ===
@@ -162,9 +168,9 @@ public class BaseFinderHUD {
             }
         }
 
-        // === 4. BEST ZONE ALERT (bottom center) ===
+        // === 4. BEST ZONE ALERT (bottom center) — only 90%+ ===
         var bestZone = pf.getBestZone();
-        if (bestZone != null && bestZone.getConfidence() >= 40) {
+        if (bestZone != null && bestZone.getConfidence() >= 90) {
             renderAlert(gfx, mc, bestZone, screenW, screenH, playerX, playerZ);
         }
 
@@ -229,8 +235,8 @@ public class BaseFinderHUD {
             beamColor = (alpha << 24) | (beamColor & 0x00FFFFFF);
         }
 
-        // === VERTICAL BEAM — only for 50%+ confidence ===
-        if (zone.getConfidence() >= 80) {
+        // === VERTICAL BEAM — only for 90%+ confidence ===
+        if (zone.getConfidence() >= 90) {
             double[] beamTop = worldToScreen(worldX, 320, worldZ,
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);

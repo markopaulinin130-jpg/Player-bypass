@@ -130,8 +130,8 @@ public class PresenceFinder {
         zone.addSignal(x, y, z, type, detail, weight);
         recalculate();
 
-        // Chat alert for new high-confidence zones
-        if (zone.totalScore >= THRESHOLD_FOUND && !alertedZones.contains(zoneKey)) {
+        // Chat alert ONLY for 90%+ confidence zones
+        if (zone.getConfidence() >= 90 && !alertedZones.contains(zoneKey)) {
             long now = System.currentTimeMillis();
             if (now - lastAlertTime > ALERT_COOLDOWN_MS) {
                 lastAlertTime = now;
