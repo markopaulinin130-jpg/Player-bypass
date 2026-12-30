@@ -96,12 +96,12 @@ public class BaseFinderHUD {
         if (frameCount - lastCacheFrame > 20 || cachedZones == null) {
             lastCacheFrame = frameCount;
 
-            // Cache presence zones — max 5, confidence >= 45%, sorted by confidence (highest first)
+            // Cache presence zones — max 3, confidence >= 80%, sorted by confidence (highest first)
             var zones = pf.getRankedZones();
             cachedZones = zones.stream()
-                .filter(z -> z.getConfidence() >= 45)
+                .filter(z -> z.getConfidence() >= 80)
                 .sorted((a, b) -> Integer.compare(b.getConfidence(), a.getConfidence()))
-                .limit(5)
+                .limit(3)
                 .toArray(PresenceFinder.PresenceZone[]::new);
 
             // Cache sus chunks (max 10, secondary)
@@ -113,7 +113,7 @@ public class BaseFinderHUD {
                     double db = Math.pow(b.getBlockX() - playerX, 2) + Math.pow(b.getBlockZ() - playerZ, 2);
                     return Double.compare(da, db);
                 })
-                .limit(5)
+                .limit(3)
                 .toArray(SeedSusChunkBypass.SusChunkData[]::new);
 
             // Cache loot drop waypoints (max 5)
@@ -124,7 +124,7 @@ public class BaseFinderHUD {
                     double db = Math.pow(b.x - playerX, 2) + Math.pow(b.z - playerZ, 2);
                     return Double.compare(da, db);
                 })
-                .limit(5)
+                .limit(3)
                 .toArray(LootDropFinder.DropWaypoint[]::new);
         }
 
@@ -230,7 +230,7 @@ public class BaseFinderHUD {
         }
 
         // === VERTICAL BEAM — only for 50%+ confidence ===
-        if (zone.getConfidence() >= 50) {
+        if (zone.getConfidence() >= 80) {
             double[] beamTop = worldToScreen(worldX, 320, worldZ,
                 camX, camY, camZ, sinYaw, cosYaw, sinPitch, cosPitch,
                 fScale, aspect, screenW, screenH);
@@ -435,7 +435,7 @@ public class BaseFinderHUD {
             // Pulsing for high confidence
             double pulse = 0.5 + 0.5 * Math.sin(frameCount * 0.2);
             if (pulse > 0.7) alertColor = WHITE;
-        } else if (zone.getConfidence() >= 50) {
+        } else if (zone.getConfidence() >= 80) {
             alertColor = CYAN_DIM;
             bgColor = 0xAA001122;
         } else {
