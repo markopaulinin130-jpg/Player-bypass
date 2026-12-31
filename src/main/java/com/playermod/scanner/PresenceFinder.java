@@ -8,24 +8,25 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * PresenceFinder v55.0 — Specter-style ADVANCED Player Detection
+ * PresenceFinder v54 — Specter-style PACKET-BASED Player Detection
  *
- * UPGRADED with Specter V3 techniques:
- *   1. PER-MOB TRACKING — Track each entity individually (position, head, sleep)
- *   2. HEAD ROTATION ANALYSIS — Mobs looking toward hidden player = pinpoint
- *   3. SLEEP/AWAKE ANALYSIS — Hostile mob AI reveals player proximity
- *   4. NANOSECOND PRECISION — Fine-grained timing for move/head events
- *   5. TRUTH AGGREGATION — Combine all evidence for final verdict
- *   6. WHOLE AREA SCORING — Cross-reference sleep + head data
+ * This is the PRIMARY detection system. It aggregates signals from ALL
+ * packet-based bypasses to find HIDDEN PLAYERS, not bases.
  *
- * Detection hierarchy:
- *   - HeadWatch: Multiple mobs' heads converging on same point → PINPOINT
- *   - AwakeWatch: Hostile mobs active without visible players → ZONE
- *   - PacketSignals: Sounds, blocks, particles → ZONE
- *   - ChunkSignals: Stationary loads, timing, remask → AREA
+ * DonutSMP hides players below y=0 with ~3 block render distance.
+ * But the server STILL sends packets around hidden players:
+ *   - Sound packets (footsteps, chest opens, block breaks)
+ *   - Block update packets (interactions, door toggles)
+ *   - Block destruction packets (mining cracks)
+ *   - Particle packets (sprinting, campfire, enchanting)
+ *   - Chunk load anomalies (stationary loads, timing spikes)
+ *   - KeepAlive latency spikes (server processing more near players)
+ *   - Chunk re-masking (server re-hiding chunks = someone moved)
+ *   - Packet rate anomalies (burst of packets = player activity)
  *
- * Based on decompiled analysis of Specter V3's PresenceFinder, HeadWatch,
- * SleepWatch, AwakeWatch, WholeArea, HeadVeto, and Truth classes.
+ * Each signal type adds to a PRESENCE ZONE.
+ * Multiple signals in the same area = "PLAYER FOUND"
+ * Shows "Player was here Xm ago" with timestamps + beams.
  */
 public class PresenceFinder {
 
@@ -33,54 +34,46 @@ public class PresenceFinder {
     public static PresenceFinder getInstance() { return INSTANCE; }
 
     // === PRESENCE ZONES ===
+    // A zone is a 64x64 block area where packet signals cluster
     private final ConcurrentHashMap<Long, PresenceZone> zones = new ConcurrentHashMap<>();
     private final List<PresenceZone> rankedZones = new CopyOnWriteArrayList<>();
     private PresenceZone bestZone = null;
     private boolean active = false;
 
-    // === MOB TRACKER — Specter-style per-mob tracking ===
-    private final MobTracker mobTracker = MobTracker.getInstance();
-
     // Zone grid: 64 blocks per zone
     private static final int ZONE_SIZE = 64;
     // Zones expire after 10 minutes
     private static final long ZONE_EXPIRE_MS = 600_000;
+    // Signal types — weight for each
+    private static final int W_SOUND = 30;           // Footsteps, chest open = definite player
+    private static final int W_BLOCK_BREAK = 40;     // Mining = definite player activity
+    private static final int W_BLOCK_PLACE = 35;     // Placing blocks = player
+    private static final int W_BLOCK_UPDATE = 20;    // Generic block state change
+    private static final int W_PARTICLE = 15;        // Sprint/break particles
+    private static final int W_STATIONARY_CHUNK = 25;// Chunk loaded without player movement
+    private static final int W_TIMING_SPIKE = 20;    // Chunk arrived unusually fast
+    private static final int W_LATENCY_SPIKE = 15;   // KeepAlive RTT spike
+    private static final int W_REMASK = 35;          // Server re-hiding chunks = player moved away
+    private static final int W_PACKET_BURST = 10;    // Burst of packets in area
 
-    // === SIGNAL WEIGHTS ===
-    // Direct player evidence (sounds, blocks)
-    private static final int W_SOUND = 30;
-    private static final int W_BLOCK_BREAK = 40;
-    private static final int W_BLOCK_PLACE = 35;
-    private static final int W_BLOCK_UPDATE = 20;
-    private static final int W_PARTICLE = 15;
-    // Chunk-level signals
-    private static final int W_STATIONARY_CHUNK = 25;
-    private static final int W_TIMING_SPIKE = 20;
-    private static final int W_LATENCY_SPIKE = 15;
-    private static final int W_REMASK = 35;
-    private static final int W_PACKET_BURST = 10;
-    // v55.0 — MOB BEHAVIOR SIGNALS (from Specter analysis)
-    private static final int W_HEAD_TRACK = 45;     // Mob head pointing at hidden player
-    private static final int W_MOB_AWAKE = 35;      // Hostile mob active without visible player
-    private static final int W_HEAD_CONVERGE = 60;  // Multiple mobs looking at same spot
-
-    // Thresholds
+    // Minimum score to consider as "player detected"
     private static final int THRESHOLD_LIKELY = 50;
     private static final int THRESHOLD_FOUND = 100;
 
-    // Chat alert throttling
+    // Chat alert throttling — max 1 alert per 10 seconds
     private long lastAlertTime = 0;
     private static final long ALERT_COOLDOWN_MS = 10_000;
+    // Track which zones we already alerted about
     private final Set<Long> alertedZones = ConcurrentHashMap.newKeySet();
-
-    // v55.0 — Mob analysis tick counter (run every 40 ticks = 2 seconds)
-    private int mobAnalysisTicks = 0;
-    private static final int MOB_ANALYSIS_INTERVAL = 40;
 
     // ========================================
     // SIGNAL INTAKE — called from bypasses
     // ========================================
 
+    /**
+     * Direct player activity signal — sound, block break, etc.
+     * These are HIGH CONFIDENCE because they're caused by a player.
+     */
     public void onPlayerSignal(double x, double y, double z, SignalType type, String detail) {
         if (!active) return;
 
@@ -108,15 +101,15 @@ public class PresenceFinder {
             case LATENCY_SPIKE -> W_LATENCY_SPIKE;
             case CHUNK_REMASK -> W_REMASK;
             case PACKET_BURST -> W_PACKET_BURST;
-            // v55.0 — Mob behavior signals
-            case MOB_HEAD_TRACK -> W_HEAD_TRACK;
-            case MOB_AWAKE -> W_MOB_AWAKE;
-            case MOB_HEAD_CONVERGE -> W_HEAD_CONVERGE;
         };
 
         addSignal(x, y, z, type, detail, weight);
     }
 
+    /**
+     * Chunk-level signal — from bypasses that detect at chunk granularity.
+     * Position is chunk center.
+     */
     public void onChunkSignal(int chunkX, int chunkZ, SignalType type, String detail) {
         if (!active) return;
         double worldX = chunkX * 16 + 8;
@@ -145,126 +138,20 @@ public class PresenceFinder {
                 alertedZones.add(zoneKey);
                 Minecraft mc = Minecraft.getInstance();
                 if (mc.player != null) {
-                    int d = (int) Math.sqrt(Math.pow(mc.player.getX() - zone.centerX, 2)
+                    int dist = (int) Math.sqrt(Math.pow(mc.player.getX() - zone.centerX, 2)
                         + Math.pow(mc.player.getZ() - zone.centerZ, 2));
-                    String mobInfo = zone.hasMobEvidence ? " \u00a7a[MOB AI]" : "";
                     mc.execute(() -> {
                         if (mc.player != null) {
                             mc.player.sendSystemMessage(Component.literal(
                                 "\u00a7b[PresenceFinder] \u00a7f" + zone.getLabel()
-                                + " \u00a7b" + zone.getConfidence() + "%" + mobInfo
-                                + " \u00a77\u2014 " + d + "b away"
+                                + " \u00a7b" + zone.getConfidence() + "% \u00a77— "
+                                + dist + "b away — " + zone.signalTypes.size() + " signal types"
                             ));
                         }
                     });
                 }
             }
         }
-    }
-
-    // ========================================
-    // v55.0 — MOB BEHAVIOR ANALYSIS (Specter-style)
-    // ========================================
-
-    /**
-     * Run mob behavior analysis — called every 2 seconds from tick handler.
-     * This is the core of the Specter-style upgrade:
-     *
-     * 1. HEAD WATCH — Find mobs tracking a hidden player with head rotation
-     * 2. AWAKE WATCH — Find hostile mobs active without visible players
-     * 3. WHOLE AREA — Cross-reference both for high-confidence detection
-     */
-    public void analyzeMobBehavior() {
-        if (!active) return;
-
-        // === HEAD WATCH (Specter: HeadWatch + HeadBlock) ===
-        List<MobTracker.HeadTrackResult> headResults = mobTracker.analyzeHeadTracking();
-
-        // Check for HEAD CONVERGENCE — multiple mobs looking at same point
-        // This is Specter's strongest signal (WholeArea.best())
-        if (headResults.size() >= 2) {
-            // Group by look-at target (within 32 blocks)
-            List<List<MobTracker.HeadTrackResult>> clusters = clusterHeadResults(headResults);
-
-            for (List<MobTracker.HeadTrackResult> cluster : clusters) {
-                if (cluster.size() >= 2) {
-                    // Multiple mobs looking at same spot — VERY strong signal
-                    double avgX = cluster.stream().mapToDouble(r -> r.lookAtX()).average().orElse(0);
-                    double avgZ = cluster.stream().mapToDouble(r -> r.lookAtZ()).average().orElse(0);
-                    double avgY = cluster.stream().mapToDouble(r -> r.lookAtY()).average().orElse(0);
-                    double avgScore = cluster.stream().mapToDouble(r -> r.score()).average().orElse(0);
-
-                    String detail = cluster.size() + " mobs converging (score=" + String.format("%.2f", avgScore) + ")";
-                    onPlayerSignal(avgX, avgY, avgZ, SignalType.MOB_HEAD_CONVERGE, detail);
-
-                    // Mark zone as having mob evidence
-                    long zoneKey = getZoneKey(avgX, avgZ);
-                    PresenceZone zone = zones.get(zoneKey);
-                    if (zone != null) {
-                        zone.hasMobEvidence = true;
-                        zone.headConvergeX = avgX;
-                        zone.headConvergeZ = avgZ;
-                    }
-                }
-            }
-        }
-
-        // Individual head tracking signals
-        for (MobTracker.HeadTrackResult r : headResults) {
-            if (r.score() > 0.5) { // Only strong signals
-                String detail = r.mob().type + " tracking (yaw-var=" + String.format("%.1f", (1.0 - r.score()) * 30) + "\u00b0)";
-                onPlayerSignal(r.lookAtX(), r.lookAtY(), r.lookAtZ(), SignalType.MOB_HEAD_TRACK, detail);
-            }
-        }
-
-        // === AWAKE WATCH (Specter: AwakeWatch + SleepWatch + SleepDoubt) ===
-        List<MobTracker.AwakeResult> awakeResults = mobTracker.analyzeAwakeMobs();
-
-        for (MobTracker.AwakeResult r : awakeResults) {
-            if (r.score() > 0.4) { // Filter low confidence
-                String detail = r.mob().type + " awake (moves=" + r.moveCount()
-                    + " heads=" + r.headTurnCount() + ")";
-                onPlayerSignal(r.mob().x, r.mob().y, r.mob().z, SignalType.MOB_AWAKE, detail);
-            }
-        }
-
-        // === Tick mob tracker cleanup ===
-        mobTracker.tick();
-    }
-
-    /**
-     * Cluster head tracking results — find mobs looking at same point.
-     * This implements Specter's WholeArea.promising() logic.
-     */
-    private List<List<MobTracker.HeadTrackResult>> clusterHeadResults(List<MobTracker.HeadTrackResult> results) {
-        List<List<MobTracker.HeadTrackResult>> clusters = new ArrayList<>();
-        boolean[] used = new boolean[results.size()];
-
-        for (int i = 0; i < results.size(); i++) {
-            if (used[i]) continue;
-            List<MobTracker.HeadTrackResult> cluster = new ArrayList<>();
-            cluster.add(results.get(i));
-            used[i] = true;
-
-            for (int j = i + 1; j < results.size(); j++) {
-                if (used[j]) continue;
-                // Check if look-at points are close (within 32 blocks)
-                double dist = Math.sqrt(
-                    Math.pow(results.get(i).lookAtX() - results.get(j).lookAtX(), 2) +
-                    Math.pow(results.get(i).lookAtZ() - results.get(j).lookAtZ(), 2)
-                );
-                if (dist < 32) {
-                    cluster.add(results.get(j));
-                    used[j] = true;
-                }
-            }
-
-            if (cluster.size() >= 2) {
-                clusters.add(cluster);
-            }
-        }
-
-        return clusters;
     }
 
     // ========================================
@@ -296,13 +183,12 @@ public class PresenceFinder {
     }
 
     /**
-     * Called every ~20 ticks from main mod tick handler.
-     * Collects from bypass scanners + runs mob analysis.
+     * Called from tick handler every ~20 ticks to aggregate bypass detections.
      */
     public void collectFromBypasses() {
         if (!active) return;
 
-        // === Existing bypass collection ===
+        // Collect from StationaryChunkBypass
         StationaryChunkBypass scb = StationaryChunkBypass.getInstance();
         if (scb.hasDetections()) {
             for (var det : scb.getDetections()) {
@@ -311,6 +197,7 @@ public class PresenceFinder {
             }
         }
 
+        // Collect from ChunkLoadTimingBypass
         ChunkLoadTimingBypass clt = ChunkLoadTimingBypass.getInstance();
         if (clt.hasDetections()) {
             for (var det : clt.getDetections()) {
@@ -319,6 +206,7 @@ public class PresenceFinder {
             }
         }
 
+        // Collect from KeepAliveLatencyBypass
         KeepAliveLatencyBypass kal = KeepAliveLatencyBypass.getInstance();
         if (kal.hasDetections()) {
             for (var det : kal.getDetections()) {
@@ -328,6 +216,7 @@ public class PresenceFinder {
             }
         }
 
+        // Collect from ChunkRemaskBypass
         ChunkRemaskBypass crb = ChunkRemaskBypass.getInstance();
         if (crb.hasDetections()) {
             for (var det : crb.getDetections()) {
@@ -336,6 +225,7 @@ public class PresenceFinder {
             }
         }
 
+        // Collect from BlockUpdateLeakBypass
         BlockUpdateLeakBypass bul = BlockUpdateLeakBypass.getInstance();
         if (bul.hasDetections()) {
             for (var det : bul.getDetections()) {
@@ -344,19 +234,13 @@ public class PresenceFinder {
             }
         }
 
+        // Collect from PacketRateBypass
         PacketRateBypass prb = PacketRateBypass.getInstance();
         if (prb.hasDetections()) {
             for (var det : prb.getDetections()) {
                 onChunkSignal(det.chunkX, det.chunkZ, SignalType.PACKET_BURST,
                     "Packet burst (peak:" + det.peakRate + " base:" + String.format("%.0f", det.baselineRate) + ")");
             }
-        }
-
-        // === v55.0 — MOB BEHAVIOR ANALYSIS (every 2 seconds) ===
-        mobAnalysisTicks++;
-        if (mobAnalysisTicks >= MOB_ANALYSIS_INTERVAL) {
-            mobAnalysisTicks = 0;
-            analyzeMobBehavior();
         }
     }
 
@@ -372,8 +256,6 @@ public class PresenceFinder {
         rankedZones.clear();
         bestZone = null;
         alertedZones.clear();
-        mobTracker.clear();
-        mobAnalysisTicks = 0;
     }
 
     // ========================================
@@ -386,10 +268,9 @@ public class PresenceFinder {
         .filter(z -> z.totalScore >= THRESHOLD_LIKELY).count(); }
     public int getTotalSignalCount() { return zones.values().stream()
         .mapToInt(z -> z.signals.size()).sum(); }
-    public int getTrackedMobCount() { return mobTracker.getTrackedMobCount(); }
 
     // ========================================
-    // SIGNAL TYPES — v55.0 adds MOB signals
+    // SIGNAL TYPES
     // ========================================
 
     public enum SignalType {
@@ -402,11 +283,7 @@ public class PresenceFinder {
         // Chunk-level signals
         STATIONARY_CHUNK, TIMING_SPIKE, CHUNK_REMASK,
         // Network signals
-        LATENCY_SPIKE, PACKET_BURST,
-        // v55.0 — Mob behavior signals
-        MOB_HEAD_TRACK,     // Mob head tracking toward hidden player
-        MOB_AWAKE,          // Hostile mob active without visible player
-        MOB_HEAD_CONVERGE   // Multiple mobs looking at same point
+        LATENCY_SPIKE, PACKET_BURST
     }
 
     // ========================================
@@ -424,7 +301,7 @@ public class PresenceFinder {
     public static class PresenceZone {
         public final long key;
         public double centerX, centerZ;
-        public double bestX, bestY, bestZ;
+        public double bestX, bestY, bestZ; // Most precise location within zone
         public int totalScore;
         public int signalCount;
         public long firstSignalTime;
@@ -432,13 +309,9 @@ public class PresenceFinder {
         public final List<Signal> signals = new ArrayList<>();
         public final Set<SignalType> signalTypes = new HashSet<>();
 
-        // v55.0 — Mob evidence tracking
-        public boolean hasMobEvidence = false;
-        public double headConvergeX, headConvergeZ; // Where mobs are looking
-
-        // Confidence
+        // Confidence label
         private String label = "ACTIVITY";
-        private int confidence = 0;
+        private int confidence = 0; // 0-100%
 
         PresenceZone(long key, double seedX, double seedZ) {
             this.key = key;
@@ -468,44 +341,32 @@ public class PresenceFinder {
             centerX = (centerX * (signalCount - 1) + x) / signalCount;
             centerZ = (centerZ * (signalCount - 1) + z) / signalCount;
 
-            // Track best position — head convergence is most precise
-            if (type == SignalType.MOB_HEAD_CONVERGE) {
+            // Track best (most precise) position — sounds and block events have exact coords
+            if (type == SignalType.SOUND_FOOTSTEP || type == SignalType.SOUND_CHEST
+                || type == SignalType.BLOCK_BREAK || type == SignalType.BLOCK_DESTRUCTION
+                || type == SignalType.BLOCK_PLACE) {
                 bestX = x;
                 bestY = y;
                 bestZ = z;
-            } else if (type == SignalType.MOB_HEAD_TRACK
-                || type == SignalType.SOUND_FOOTSTEP || type == SignalType.SOUND_CHEST
-                || type == SignalType.BLOCK_BREAK || type == SignalType.BLOCK_DESTRUCTION
-                || type == SignalType.BLOCK_PLACE) {
-                // Only update if no head convergence data
-                if (!hasMobEvidence || bestY == 0) {
-                    bestX = x;
-                    bestY = y;
-                    bestZ = z;
-                }
             }
         }
 
         void recalculate(long now) {
+            // Remove signals older than 10 minutes
             signals.removeIf(s -> now - s.timestamp > ZONE_EXPIRE_MS);
 
+            // Recalculate score with time decay
             totalScore = 0;
             signalTypes.clear();
-            hasMobEvidence = false;
-
             for (Signal s : signals) {
-                double age = (now - s.timestamp) / 1000.0;
+                // Time decay: full weight for first 30s, linear decay to 20% over 10 minutes
+                double age = (now - s.timestamp) / 1000.0; // seconds
                 double decay = age < 30 ? 1.0 : Math.max(0.2, 1.0 - (age - 30) / 570.0);
                 totalScore += (int) (s.weight * decay);
                 signalTypes.add(s.type);
-
-                if (s.type == SignalType.MOB_HEAD_TRACK || s.type == SignalType.MOB_AWAKE
-                    || s.type == SignalType.MOB_HEAD_CONVERGE) {
-                    hasMobEvidence = true;
-                }
             }
 
-            // === v55.0 TRUTH — Enhanced confidence with mob evidence ===
+            // Calculate confidence
             int typeCount = signalTypes.size();
             boolean hasDirect = signalTypes.contains(SignalType.SOUND_FOOTSTEP)
                 || signalTypes.contains(SignalType.SOUND_CHEST)
@@ -513,29 +374,12 @@ public class PresenceFinder {
                 || signalTypes.contains(SignalType.BLOCK_BREAK)
                 || signalTypes.contains(SignalType.BLOCK_DESTRUCTION);
 
-            boolean hasHeadConverge = signalTypes.contains(SignalType.MOB_HEAD_CONVERGE);
-            boolean hasHeadTrack = signalTypes.contains(SignalType.MOB_HEAD_TRACK);
-            boolean hasAwake = signalTypes.contains(SignalType.MOB_AWAKE);
-
-            // Head convergence = strongest signal (Specter's Truth verdict)
-            if (hasHeadConverge && (hasDirect || typeCount >= 3)) {
-                label = "PLAYER PINPOINTED";
-                confidence = Math.min(100, 75 + typeCount * 5);
-            } else if (hasHeadConverge) {
-                label = "PLAYER FOUND (AI)";
-                confidence = Math.min(95, 65 + typeCount * 5);
-            } else if (hasDirect && hasMobEvidence && typeCount >= 3) {
-                label = "PLAYER FOUND";
-                confidence = Math.min(100, 60 + typeCount * 10);
-            } else if (hasDirect && typeCount >= 3) {
+            if (hasDirect && typeCount >= 3) {
                 label = "PLAYER FOUND";
                 confidence = Math.min(100, 60 + typeCount * 10);
             } else if (hasDirect) {
                 label = "PLAYER LIKELY";
                 confidence = Math.min(90, 40 + typeCount * 15);
-            } else if (hasMobEvidence && totalScore >= THRESHOLD_FOUND) {
-                label = "PRESENCE (MOB AI)";
-                confidence = Math.min(85, 45 + typeCount * 10);
             } else if (totalScore >= THRESHOLD_FOUND) {
                 label = "PRESENCE DETECTED";
                 confidence = Math.min(80, 30 + typeCount * 12);
