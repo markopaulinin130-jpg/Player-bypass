@@ -63,7 +63,8 @@ public class BaseFinderHUD {
         PresenceFinder pf = PresenceFinder.getInstance();
         int zoneCount = pf.getActiveZoneCount();
         int signalCount = pf.getTotalSignalCount();
-        String header = "v54.2 | " + signalCount + "sig | " + zoneCount + "z";
+        int mobCount = pf.getTrackedMobCount();
+        String header = "v55 | " + signalCount + "sig | " + zoneCount + "z | " + mobCount + "mob";
         int hw = font.width(header);
         gfx.fill(2, 2, hw + 8, 14, BG);
         gfx.text(font, header, 5, 4, zoneCount > 0 ? CYAN : PURPLE);

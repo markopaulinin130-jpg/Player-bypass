@@ -27,6 +27,7 @@ import com.playermod.scanner.TablistBypass;
 import com.playermod.scanner.PacketRateBypass;
 import com.playermod.scanner.ChunkRemaskBypass;
 import com.playermod.scanner.ServerResponseBypass;
+import com.playermod.scanner.MobTracker;
 // NetherRoofAnalyzer REMOVED in v54.1
 import com.playermod.scanner.SeedSusChunkBypass;
 import com.playermod.scanner.LootDropFinder;
