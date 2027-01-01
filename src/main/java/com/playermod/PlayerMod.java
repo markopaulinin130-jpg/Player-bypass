@@ -31,7 +31,6 @@ import com.playermod.scanner.ServerResponseBypass;
 import com.playermod.scanner.SeedSusChunkBypass;
 import com.playermod.scanner.LootDropFinder;
 import com.playermod.scanner.PresenceFinder;
-import com.playermod.scanner.MobBodyRotationBypass;
 import com.playermod.render.BaseFinderHUD;
 
 import com.playermod.anticheat.TranslationGuard;
@@ -51,11 +50,8 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v55.0 — MOB BODY ROTATION BYPASS
+ * PlayerMod v54.1 — PRESENCE FINDER + LOOT DROP FINDER
  *
- * NEW: MobBodyRotationBypass — detects hidden players via mob body yaw tracking
- *   Mobs consistently turn body toward nearest player target.
- *   Triangulates 2+ biased mobs to get exact hidden player coordinates.
  * PRIMARY: PresenceFinder — detects PLAYERS via packet analysis
  * SECONDARY: SeedSusChunkBypass — finds BASES via block scanning
  * LOOT DROP: Chat waypoint beams + seed prediction
@@ -101,7 +97,6 @@ public class PlayerMod implements ClientModInitializer {
     private static final SeedSusChunkBypass seedSusChunk = SeedSusChunkBypass.getInstance();
     private static final LootDropFinder lootDropFinder = LootDropFinder.getInstance();
     private static final PresenceFinder presenceFinder = PresenceFinder.getInstance();
-    private static final MobBodyRotationBypass mobBodyRotBypass = MobBodyRotationBypass.getInstance();
     private static final ActivityScore activityScore = ActivityScore.getInstance();
     private static final BaseFinderHUD hud = new BaseFinderHUD();
 
@@ -169,7 +164,7 @@ public class PlayerMod implements ClientModInitializer {
                 presenceFinder.setActive(enabled);
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerBypass v55.0] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
+                        Component.literal("\u00a7d[PlayerBypass v54.2] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
                     );
                 }
             }
@@ -223,7 +218,6 @@ public class PlayerMod implements ClientModInitializer {
                 serverResponseBypass.resetAll();
                 seedSusChunk.resetAll();
                 presenceFinder.resetAll();
-                mobBodyRotBypass.resetAll();
                 activityFinder.resetAll();
                 portalFinder.resetAll();
                 activityScore.resetAll();
@@ -237,9 +231,6 @@ public class PlayerMod implements ClientModInitializer {
             if (enabled && client.level != null && client.player != null) {
                 double px = client.player.getX();
                 double pz = client.player.getZ();
-
-                // Mob body rotation tracking — every tick (lightweight)
-                try { mobBodyRotBypass.tick(); } catch (Exception ignored) {}
 
                 // Feed position to bypasses every tick (lightweight)
                 stationaryChunkBypass.updatePlayerPos(px, pz);
@@ -259,8 +250,6 @@ public class PlayerMod implements ClientModInitializer {
                     blockUpdateBypass.scan();
                     chunkRemaskBypass.scan();
                     packetRateBypass.scan();
-                    // Mob body rotation analysis (every second)
-                    mobBodyRotBypass.scan();
                     // Aggregate all bypass results into PresenceFinder
                     presenceFinder.collectFromBypasses();
                 }
