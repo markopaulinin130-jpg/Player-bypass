@@ -5,6 +5,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.npc.Villager;
 import net.minecraft.network.chat.Component;
 
 import java.util.*;
@@ -369,9 +370,7 @@ public class MobBodyRotationBypass {
         if (!mob.isAlive()) return false;
         if (mob.isBaby()) return false;
         // Track hostile mobs, villagers, and animals
-        // Track all Mob subclasses — Monster, Animal, and anything else with AI
-        // Villager class may be renamed in MC 26.3, so just check Mob base class
-        return true;
+        return (mob instanceof Monster || mob instanceof Villager || mob instanceof Animal);
     }
 
     public void resetAll() {
