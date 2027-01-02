@@ -108,6 +108,12 @@ public class SeedSusChunkBypass {
         public boolean isSurface = false;  // All sus blocks above Y=50
         public int deepBlockCount = 0;     // Blocks below Y=50
 
+        // RAID DETECTION v2.0
+        public boolean isRaided = false;
+        public RaidDetector.RaidStatus raidStatus = RaidDetector.RaidStatus.CLEAN;
+        public int raidConfidence = 0;
+        public String raidReason = "";
+
         // PINPOINT
         public int pinMinX = Integer.MAX_VALUE;
         public int pinMaxX = Integer.MIN_VALUE;
@@ -158,6 +164,17 @@ public class SeedSusChunkBypass {
         public int getPinDepth() { return pinMaxZ - pinMinZ + 1; }
 
         public String getLabel() {
+            if (isRaided) {
+                String tag = switch (raidStatus) {
+                    case BLOWN_UP -> "RAIDED-TNT";
+                    case FLOODED -> "RAIDED-FLOOD";
+                    case EXPOSED -> "RAIDED-DUG";
+                    case MINED_OUT -> "RAIDED-MINED";
+                    case SCATTERED -> "RAIDED-LOOTED";
+                    default -> "RAIDED";
+                };
+                return tag + " " + raidConfidence + "%";
+            }
             if (score >= 300) return "CONFIRMED BASE";
             if (score >= 150) return "PLAYER BASE";
             if (score >= 80) return "LIKELY BASE";
@@ -165,6 +182,12 @@ public class SeedSusChunkBypass {
         }
 
         public int getConfidence() {
+            // Raided bases get low confidence
+            if (isRaided) {
+                if (raidConfidence >= 80) return 5;
+                if (raidConfidence >= 60) return 15;
+                return 25;
+            }
             // Surface blocks get LOW confidence regardless of block type
             if (isSurface) {
                 if (score >= 150) return 40;
@@ -363,6 +386,28 @@ public class SeedSusChunkBypass {
 
             if (score < 50) return;
 
+            // === RAID DETECTION — check if base has been raided ===
+            RaidDetector.RaidResult raidResult;
+            try {
+                raidResult = RaidDetector.analyze(chunkX, chunkZ);
+            } catch (Exception e) {
+                raidResult = new RaidDetector.RaidResult(RaidDetector.RaidStatus.CLEAN, 0, "error");
+            }
+
+            // If raided with high confidence, heavily penalize score
+            if (raidResult.isRaided()) {
+                if (raidResult.confidence >= 80) {
+                    score *= 0.05;  // 95% penalty — almost invisible
+                } else if (raidResult.confidence >= 60) {
+                    score *= 0.15;  // 85% penalty
+                } else {
+                    score *= 0.30;  // 70% penalty
+                }
+            }
+
+            // Re-check after raid penalty
+            if (score < 50) return;
+
             long key = chunkKey(chunkX, chunkZ);
             SusChunkData data = new SusChunkData(chunkX, chunkZ);
             data.definiteCount = definiteTotal;
@@ -375,6 +420,12 @@ public class SeedSusChunkBypass {
             data.deepBlockCount = deepBlocks;
             data.uniqueDefiniteTypes = definiteTypes.size();
             data.blockCounts.putAll(blockCounts);
+
+            // Store raid info
+            data.isRaided = raidResult.isRaided();
+            data.raidStatus = raidResult.status;
+            data.raidConfidence = raidResult.confidence;
+            data.raidReason = raidResult.reason;
 
             data.pinMinX = pinData.pinMinX;
             data.pinMaxX = pinData.pinMaxX;
@@ -413,18 +464,21 @@ public class SeedSusChunkBypass {
                 final String tb = topBlock;
                 final int tc = topCount;
                 final int dt = definiteTypes.size();
+                final boolean raided = data.isRaided;
+                final String raidTag = raided ? " \u00a7c[RAIDED:" + data.raidReason + "]" : "";
 
                 // Post chat message to main thread
                 Minecraft.getInstance().execute(() -> {
                     try {
                         Minecraft mc2 = Minecraft.getInstance();
                         if (mc2.player != null) {
+                            String prefix = raided ? "\u00a78[RAIDED] " : "\u00a7c[BASE] ";
                             mc2.player.sendSystemMessage(
                                 net.minecraft.network.chat.Component.literal(
-                                    "\u00a7c[BASE] \u00a7f" + conf + " \u00a7b" +
+                                    prefix + "\u00a7f" + conf + " \u00a7b" +
                                     bx + ", " + bz +
                                     " \u00a77(" + tb + "x" + tc +
-                                    ", " + dt + " types)")
+                                    ", " + dt + " types)" + raidTag)
                             );
                         }
                     } catch (Exception ignored) {}
