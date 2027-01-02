@@ -50,15 +50,15 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
 
 /**
- * PlayerMod v55.0 — RAID FILTER UPDATE
+ * PlayerMod v54.1 — PRESENCE FINDER + LOOT DROP FINDER
  *
- * PRIMARY: SeedSusChunkBypass — finds UNRAIDED BASES via block scanning
- * RAID FILTER: RaidDetector v2 — filters blown-up/flooded/mined bases
+ * PRIMARY: PresenceFinder — detects PLAYERS via packet analysis
+ * SECONDARY: SeedSusChunkBypass — finds BASES via block scanning
  * LOOT DROP: Chat waypoint beams + seed prediction
  *
  * Controls:
  *   Right Shift = toggle ON/OFF
- *   J = auto-RTP (skips raided bases)
+ *   J = auto-RTP
  *   K = clear all data
  *   L = show loot drop predictions + beams
  */
@@ -164,7 +164,7 @@ public class PlayerMod implements ClientModInitializer {
                 presenceFinder.setActive(enabled);
                 if (client.player != null) {
                     client.player.sendSystemMessage(
-                        Component.literal("\u00a7d[PlayerBypass v55.0] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
+                        Component.literal("\u00a7d[PlayerBypass v54.2] " + (enabled ? "\u00a7aON" : "\u00a7cOFF"))
                     );
                 }
             }
@@ -282,37 +282,32 @@ public class PlayerMod implements ClientModInitializer {
 
                 // Auto-RTP loop
                 if (autoLoop && !autoLoopFoundBase && !rtpPending) {
-                    // v55: SCBY is PRIMARY — skip raided bases
+                    // v54: PresenceFinder is PRIMARY detection
+                    var bestPresence = presenceFinder.getBestZone();
                     activityScore.recalculate();
                     var bestActivity = activityScore.getBestCluster();
-                    var bestSus = seedSusChunk.getBestSusChunk();
+                    var bestPlayer = playerFinder.getBestCluster();
 
-                    // PRIMARY: SeedSusChunk (block scanning) — NOT RAIDED
-                    // SECONDARY: ActivityScore clusters
-                    boolean found = false;
-                    if (bestSus != null && !bestSus.isRaided && bestSus.getConfidence() >= 60) {
-                        found = true;
-                    } else if (bestActivity != null && bestActivity.totalScore >= 50) {
-                        found = true;
-                    }
+                    // PRIMARY: PresenceFinder (packet-based)
+                    // SECONDARY: ActivityScore (block-based) or PacketPlayerFinder clusters
+                    boolean found = (bestPresence != null && bestPresence.getConfidence() >= 50)
+                        || (bestPlayer != null && bestPlayer.flagCount >= 3)
+                        || (bestActivity != null && bestActivity.totalScore >= 50);
 
                     if (found) {
                         autoLoopFoundBase = true;
                         autoLoop = false;
                         if (client.player != null) {
                             String info;
-                            if (bestSus != null && !bestSus.isRaided && bestSus.getConfidence() >= 60) {
-                                int dist = (int) Math.sqrt(
-                                    Math.pow(bestSus.getBlockX() - px, 2) +
-                                    Math.pow(bestSus.getBlockZ() - pz, 2));
-                                info = bestSus.getLabel() + " " + bestSus.getConfidence()
-                                    + "% — " + bestSus.topBlock + "x" + bestSus.topBlockCount
-                                    + " — " + dist + "b";
+                            if (bestPresence != null && bestPresence.getConfidence() >= 50) {
+                                int dist = bestPresence.getDistanceTo(px, pz);
+                                info = bestPresence.getLabel() + " " + bestPresence.getConfidence()
+                                    + "% — " + bestPresence.getTimeAgo() + " — " + dist + "b";
                             } else {
-                                info = "Activity score:" + (bestActivity != null ? bestActivity.totalScore : 0);
+                                info = "PLAYER FLAGS:" + (bestPlayer != null ? bestPlayer.flagCount : 0);
                             }
                             client.player.sendSystemMessage(
-                                Component.literal("\u00a7c\u00a7l[BASE FOUND] \u00a7fUNRAIDED! \u00a7f" + info +
+                                Component.literal("\u00a7b\u00a7l[PresenceFinder] PLAYER DETECTED! \u00a7f" + info +
                                     " \u00a77| RTP #" + autoLoopRtpCount)
                             );
                             try {
